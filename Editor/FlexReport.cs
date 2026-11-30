@@ -207,7 +207,7 @@ namespace FlexLab.Live
             var w = GetWindow<FeedbackWindow>(true, "Feedback to the FlexLab team", true);
             w.minSize = w.maxSize = new Vector2(420, 300); w.result = "";
         }
-        void Update() { if (sending != null && sending.IsCompleted) { result = sending.IsFaulted ? "not sent: " + sending.Exception?.InnerException?.Message : sending.Result; sending = null; if (result.StartsWith("sent")) text = ""; Repaint(); } }
+        void Update() { Blink(this); if (sending != null && sending.IsCompleted) { result = sending.IsFaulted ? "not sent: " + sending.Exception?.InnerException?.Message : sending.Result; sending = null; if (result.StartsWith("sent")) text = ""; Repaint(); } }
         void OnGUI()
         {
             Init();

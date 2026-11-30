@@ -61,6 +61,16 @@ namespace FlexLab.Live
         public static void IconPlus(Rect r, Color c) { Box(Center(r, 12, 1.6f), c, 0.8f); Box(Center(r, 1.6f, 12), c, 0.8f); }
         /// A git commit: a dot on a line.
         public static void IconCommit(Rect r, Color c) { Box(Center(r, 16, 1.6f), c, 0.8f); var o = Center(r, 8, 8); Box(o, bg, 4); Frame(o, c, 4, 1.6f); }
+        /// The text cursor blinks only if the window repaints: while typing in a focused window, repaint twice a second.
+        static double nextBlink;
+        public static void Blink(EditorWindow w)
+        {
+            if (!w || !w.hasFocus || !EditorGUIUtility.editingTextField) return;
+            var now = EditorApplication.timeSinceStartup;
+            if (now < nextBlink) return;
+            nextBlink = now + 0.25; w.Repaint();
+        }
+
         public static bool IconButton(Rect r, Action<Rect, Color> icon, string tip)
         {
             bool hov = Over(r);

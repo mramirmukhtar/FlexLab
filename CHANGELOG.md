@@ -1,5 +1,9 @@
 # What's new in FlexLab
 
+## 0.6.8 — 2026-11-30
+- Report a problem: Ctrl/Cmd+V of a screenshot or files attaches them (not their names as text); attachments show above the text like in a chat — picture thumbnails, file chips, ✕ to remove.
+- The text cursor blinks in every FlexLab text field.
+
 ## 0.6.7 — 2026-11-30
 - "Game restart needed" window: a 12-second countdown, then the game restarts by itself at the same spot (the Scene view camera stays too). "Not now" keeps you playing; FlexLab AI waits.
 - "Report a problem or an idea" sits above Settings with a text field right there; attach screenshots or any file with + or Ctrl/Cmd+V.

@@ -38,12 +38,26 @@ namespace FlexLab.Live
         void OnDisable() { LiveSession.Changed -= Repaint; CodeGate.Changed -= Repaint; LiveAgent.Changed -= Repaint; FlexGit.Changed -= Repaint; FlexVoice.Changed -= Repaint; FlexReport.Changed -= Repaint; FlexUpdate.Changed -= Repaint; FlexSetup.Changed -= Repaint; RoomHistory.Changed -= Repaint; FlexTunnel.Changed -= Repaint; EditorApplication.playModeStateChanged -= Changed; }
         void Changed(PlayModeStateChange _) => Repaint();
         void OnInspectorUpdate() => Repaint();
+        void Update() => Blink(this);
+        bool fbFocused;   // the report text had the cursor on the last repaint (names aren't known yet early in a command event)
 
         static readonly Color Green = Hex("#6CC27A"), Orange = Hex("#E8A33D"), Red = Hex("#E5685A");
 
         void OnGUI()
         {
             Init();
+            {   // Ctrl/Cmd+V of a screenshot or files into the report text → attached, not their names as text
+                var ev = Event.current;
+                if ((ev.type == EventType.ValidateCommand || ev.type == EventType.ExecuteCommand) && ev.commandName == "Paste" && fbFocused && FlexSystem.ClipboardHasFilesOrImage())
+                {
+                    if (ev.type == EventType.ExecuteCommand)
+                    {
+                        var got = FlexSystem.ClipboardFiles(FeedbackDir);
+                        foreach (var f in got) if (!fbFiles.Contains(f)) fbFiles.Add(f);
+                    }
+                    ev.Use();
+                }
+            }
             var e = Event.current;
             if (e.type == EventType.MouseMove) Repaint();
             float W = position.width, H = position.height;
@@ -201,15 +215,10 @@ namespace FlexLab.Live
                     fbFiles.Clear();
                 }
             }
-            // Ctrl/Cmd+V of a screenshot or files while typing here → attached (text pastes as usual)
-            var ev = Event.current;
-            if (ev.type == EventType.ExecuteCommand && ev.commandName == "Paste" && GUI.GetNameOfFocusedControl() == "fbText")
-            {
-                var got = FlexSystem.ClipboardFiles(FeedbackDir);
-                if (got.Count > 0) { fbFiles.AddRange(got.Where(f => !fbFiles.Contains(f))); ev.Use(); }
-            }
+
             int errs = FlexReport.PendingCount;
-            float h = 172 + (fbFiles.Count > 0 ? 28 : 0);
+            float attH = fbFiles.Count > 0 ? 58 : 0;
+            float h = 172 + attH, y0 = y;
             var card = new Rect(x, y, cw, h);
             Box(card, field, 12); Frame(card, errs > 0 ? new Color(Red.r, Red.g, Red.b, 0.55f) : line, 12, errs > 0 ? 1.5f : 1);
             GUI.Label(new Rect(x + 14, y + 10, cw - 80, 20), "Report a problem or an idea", new GUIStyle(sTitle) { fontSize = 13 });
@@ -220,25 +229,32 @@ namespace FlexLab.Live
                 Box(new Rect(card.xMax - 14 - bw, y + 10, bw, 20), Red, 10);
                 GUI.Label(new Rect(card.xMax - 14 - bw, y + 10, bw, 20), new GUIContent(bt, "errors in the Console"), badge);
             }
+            if (fbFiles.Count > 0)
+            {   // attached, above the text — like in a chat: pictures as thumbnails, other files as chips; ✕ removes
+                float ax = x + 12, ay = y + 36;
+                foreach (var f in fbFiles.ToList())
+                {
+                    var name = Path.GetFileName(f);
+                    var tex = FlexSystem.IsImage(f) ? LiveAgentWindow.Thumb(f) : null;
+                    float tw = tex ? 50 : Mathf.Min(180, sChip.CalcSize(new GUIContent(name)).x + 52);
+                    var tile = new Rect(ax, ay, tw, 50);
+                    if (tile.xMax > card.xMax - 12) break;
+                    Box(tile, bg, 8); Frame(tile, line, 8);
+                    if (tex) GUI.DrawTexture(new Rect(tile.x + 2, tile.y + 2, tile.width - 4, tile.height - 4), tex, ScaleMode.ScaleAndCrop);
+                    else { IconFile(new Rect(tile.x + 4, tile.y, 22, tile.height), muted); GUI.Label(new Rect(tile.x + 26, tile.y, tile.width - 44, tile.height), Fit(name, sChip, tile.width - 44), sChip); }
+                    var x2 = new Rect(tile.xMax - 17, tile.y + 1, 16, 16);
+                    Box(x2, new Color(0, 0, 0, 0.55f), 8);
+                    if (GUI.Button(x2, new GUIContent("✕", name), new GUIStyle(sChip) { fontSize = 9, alignment = TextAnchor.MiddleCenter, normal = { textColor = Color.white } })) fbFiles.Remove(f);
+                    ax += tw + 6;
+                }
+                y += attH;
+            }
             var box = new Rect(x + 12, y + 38, cw - 24, 66);
             Box(box, bg, 8); Frame(box, line, 8);
             GUI.SetNextControlName("fbText");
             fbText = EditorGUI.TextArea(new Rect(box.x + 8, box.y + 6, box.width - 16, box.height - 12), fbText, sInput);
+            if (Event.current.type == EventType.Repaint) fbFocused = GUI.GetNameOfFocusedControl() == "fbText";
             if (fbText.Length == 0) GUI.Label(new Rect(box.x + 8, box.y + 6, box.width - 16, 18), "What broke, or what you'd like… (Ctrl/Cmd+V a screenshot)", sHint);
-            if (fbFiles.Count > 0)
-            {   // attached files as chips: click ✕ to drop one
-                float cx = x + 12, cy = y + 110;
-                foreach (var f in fbFiles.ToList())
-                {
-                    var name = Path.GetFileName(f); var st = new GUIStyle(sChip); float w = Mathf.Min(160, st.CalcSize(new GUIContent(name)).x + 30);
-                    var chip = new Rect(cx, cy, w, 22); if (chip.xMax > card.xMax - 12) break;
-                    Box(chip, bg, 11); Frame(chip, line, 11);
-                    GUI.Label(new Rect(chip.x + 8, chip.y, w - 26, 22), Fit(name, st, w - 26), st);
-                    if (GUI.Button(new Rect(chip.xMax - 20, chip.y + 2, 18, 18), "✕", new GUIStyle(sChip) { alignment = TextAnchor.MiddleCenter })) fbFiles.Remove(f);
-                    cx += w + 6;
-                }
-                y += 28;
-            }
             fbErrors = Switch(new Rect(x + 6, y + 110, cw - 170, 30), errs > 0 ? $"Attach Console errors ({errs})" : "Attach Console errors", fbErrors);
             var send = new Rect(card.xMax - 12 - 100, y + 112, 100, 28);
             if (Pill(send, fbSending != null ? "Sending…" : "Send", true) && fbSending == null && fbText.Trim().Length > 0) fbSending = FlexReport.SendFeedback(fbText, fbErrors, fbFiles.ToList());
@@ -252,7 +268,7 @@ namespace FlexLab.Live
             }
             var msg = fbResult.Length > 0 ? fbResult : FlexReport.Status.Length > 0 ? FlexReport.Status : "goes straight to the FlexLab team";
             GUI.Label(new Rect(x + 14, y + 146, cw - 28, 18), Fit(msg, sSideSub, cw - 28), new GUIStyle(sSideSub) { normal = { textColor = fbResult.StartsWith("sent") ? Green : muted } });
-            return y + h;
+            return y0 + h;
         }
 
         /// What is happening now: a short head, a hint, its color; live = the game runs and takes edits.

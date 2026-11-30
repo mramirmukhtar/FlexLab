@@ -62,6 +62,7 @@ namespace FlexLab.Live
                 if (ai != null && ai.items.Count > 0 && !touched && !committed && !FlexGit.Busy) { plan = ai; if (message.Length == 0) message = ai.message; }
             }
             if (making != null || naming != null) Repaint();   // the "…" moves
+            if (editorWindow) Blink(editorWindow);   // the text cursor blinks in the message field
         }
 
         public override void OnGUI(Rect r)

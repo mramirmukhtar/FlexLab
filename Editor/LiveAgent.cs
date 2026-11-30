@@ -760,6 +760,7 @@ namespace FlexLab.Live
         {
             LiveAgent.RefreshInfo();
             if (LiveAgent.Busy && EditorApplication.timeSinceStartup - lastPaint > 0.05) Repaint();
+            Blink(this);
         }
 
         void OnGUI()
@@ -1521,7 +1522,7 @@ namespace FlexLab.Live
             else if (File.Exists(a) || Directory.Exists(a)) EditorUtility.RevealInFinder(a);
         }
 
-        static Texture2D Thumb(string path)
+        internal static Texture2D Thumb(string path)
         {
             if (thumbs.TryGetValue(path, out var t) && t != null) return t;
             if (!File.Exists(path)) return null;
