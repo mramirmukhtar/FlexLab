@@ -1,5 +1,11 @@
 # What's new in FlexLab
 
+## 0.6.1 — 2026-11-30
+- Team: two clear blocks. "Host a room": make up a key, open the room — the room code appears right under the button, send it with the key. "Join a room": paste the code, type the key, join.
+- The join field starts empty with a hint (no more 127.0.0.1).
+- "Join the room of this branch" is gone: no more room issues in the game's GitHub repo, no "become the host". Rooms are joined by code only.
+- Feedback, Check for updates, What's new are real buttons now: bigger, highlighted under the mouse.
+
 ## 0.6.0 — 2026-11-30
 - Commit button at the top of FlexLab AI: the changes as points with ticks, FlexLab AI names them and writes the message; commit only what's ticked.
 - Unity junk (Library, Temp, .csproj, .vscode, crash recovery scenes…) is never committed.
