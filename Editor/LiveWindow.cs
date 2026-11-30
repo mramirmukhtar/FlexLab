@@ -96,7 +96,25 @@ namespace FlexLab.Live
             GUI.Label(new Rect(ai.x + 44, ai.y + 27, cw - 60, 16), Fit(LiveAgent.Busy ? "working: " + (LiveAgent.Now ?? "thinking") + "…" : "tell it what to make — it builds and checks it in the game", sSideSub, cw - 60),
                 new GUIStyle(sSideSub) { normal = { textColor = new Color(1, 1, 1, 0.85f) } });
             if (GUI.Button(ai, GUIContent.none, GUIStyle.none)) LiveAgentWindow.Open();
-            y += 52 + 10;
+            y += 52 + 8;
+
+            // ── report a problem: big, right under FlexLab AI ──
+            var fb = new Rect(x, y, cw, 46);
+            int errs = FlexReport.PendingCount;
+            bool fbHov = Over(fb);
+            Box(fb, fbHov ? hover : field, 12); Frame(fb, errs > 0 ? new Color(Red.r, Red.g, Red.b, 0.6f) : line, 12, errs > 0 ? 1.5f : 1);
+            GUI.Label(new Rect(fb.x + 14, fb.y, 26, fb.height), "✉", new GUIStyle(sBtn) { fontSize = 16, alignment = TextAnchor.MiddleCenter, normal = { textColor = errs > 0 ? Red : accent } });
+            GUI.Label(new Rect(fb.x + 46, fb.y + 6, cw - 140, 18), "Report a problem or an idea", new GUIStyle(sTitle) { fontSize = 13 });
+            GUI.Label(new Rect(fb.x + 46, fb.y + 25, cw - 140, 16), Fit(FlexReport.Status.Length > 0 ? FlexReport.Status : errs > 0 ? $"{errs} error{(errs == 1 ? "" : "s")} in the Console — they're attached, add what you did" : "what broke or what you'd like — goes straight to the FlexLab team", sSideSub, cw - 140), sSideSub);
+            if (errs > 0)
+            {
+                var badge = new GUIStyle(sBtn) { fontSize = 11, alignment = TextAnchor.MiddleCenter, normal = { textColor = Color.white } };
+                var bt = errs > 99 ? "99+" : errs.ToString(); float bw = Mathf.Max(22, badge.CalcSize(new GUIContent(bt)).x + 12);
+                Box(new Rect(fb.xMax - 14 - bw, fb.y + 12, bw, 22), Red, 11);
+                GUI.Label(new Rect(fb.xMax - 14 - bw, fb.y + 12, bw, 22), bt, badge);
+            }
+            if (GUI.Button(fb, GUIContent.none, GUIStyle.none)) FeedbackWindow.Open();
+            y += 46 + 10;
 
             // ── what is happening now: one line ──
             var hs = new GUIStyle(sMuted) { fontSize = 12, wordWrap = true };
@@ -146,13 +164,11 @@ namespace FlexLab.Live
 
             // ── footer: small links ──
             float fx = x;
-            if (Link(ref fx, y, "Feedback")) FeedbackWindow.Open();
             if (Link(ref fx, y, FlexUpdate.Available != null ? "Update" : "Check for updates", FlexUpdate.Available != null)) { if (FlexUpdate.Available != null) FlexUpdate.Update(); else FlexUpdate.CheckNow(); }
             if (Link(ref fx, y, "What's new")) showLog = !showLog;
             y += 38;
             if (FlexUpdate.Asked && FlexUpdate.Note.Length > 0)   // the answer to "Check for updates", right here instead of a popup
                 y = Note(x + 4, y, cw - 4, FlexUpdate.UpToDate ? $"FlexLab {FlexUpdate.Version} is the newest version." : FlexUpdate.Available != null ? "A new version is out — press Update (what's new is at the top)." : FlexUpdate.Note, FlexUpdate.UpToDate ? Green : Orange) + 8;
-            if (FlexReport.Status.Length > 0) y = Hint(x + 4, y, cw - 4, FlexReport.Status);
             if (showLog) foreach (var c in FlexUpdate.Local.Take(3)) y = Hint(x + 4, y + 4, cw - 4, c.version + "\n" + c.text) + 4;
 
             if (Paint) contentH = y + 20;

@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.6 — 2026-11-30
+- A big "Report a problem or an idea" button right under FlexLab AI; it shows how many Console errors will be attached.
+
 ## 0.6.5 — 2026-11-30
 - Windows: pasting a screenshot or files into FlexLab AI with Ctrl+V works more reliably (slow PowerShell start no longer cuts it off).
 
