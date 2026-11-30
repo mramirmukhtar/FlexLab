@@ -206,6 +206,7 @@ namespace FlexLab.Live
         bool PutBack(Object o, string key)
         {
             var go = o is GameObject g ? g : o is Component c ? c.gameObject : null;
+            if (EditorApplication.timeSinceStartup < quietUntil) return false;   // FlexLab's own writes right after Play (kept tweaks) aren't the person's edits
             var who = LiveSession.HeldByOther(go);
             if (who == null) return false;
             if (snap.TryGetValue(key, out var was))
@@ -217,27 +218,29 @@ namespace FlexLab.Live
             return true;
         }
 
-        /// A delete / move / component change of a held object: undo it right away (checked: if the undo didn't bring it back, it is redone and sent).
-        bool UndoHeld(GameObject go, int instanceId, Func<bool> back, Action send)
+        /// A delete / move / component change of a held object goes through, with a warning. It used to be undone with
+        /// Undo.PerformUndo — but the top of the undo stack is often a teammate's edit that just arrived, so the wrong thing
+        /// was undone, sent back, undone there… two editors duplicated objects in a loop. Only values are put back (PutBack).
+        void WarnHeld(GameObject go)
         {
-            var who = LiveSession.HeldByOther(go);
-            if (who == null) return false;
-            EditorApplication.delayCall += () =>
-            {
-                echo.Add(instanceId); structureEcho.Add(instanceId);   // the undo puts it back as the others have it: nothing to send
-                Undo.PerformUndo();
-                if (back()) { Blocked(who, go); return; }
-                echo.Remove(instanceId); structureEcho.Remove(instanceId);
-                Undo.PerformRedo(); send();   // not our undo — let it go through
-            };
-            return true;
+            if (LiveSession.HeldByOther(go) is string who) Blocked(who, go, false);
         }
 
-        void Blocked(string who, GameObject go)
+        // right after Play FlexLab writes the kept tweaks back into the scene: not the person's edits, never put back
+        double quietUntil;
+        public void Quiet(double seconds) => quietUntil = EditorApplication.timeSinceStartup + seconds;
+
+        readonly Dictionary<string, double> noted = new();
+        void Blocked(string who, GameObject go, bool undone = true)
         {
-            LastNote = $"{who} is working on {(go ? go.name : "this")} — your change was undone. Ask them to let go (deselect).";
+            var name = go ? go.name : "this";
+            LastNote = undone ? $"{who} is working on {name} — your change was undone. Ask them to let go (deselect)." : $"{who} is working on {name} — you changed it too";
+            // once per object and person in 10 s, not a line per frame of a drag
+            var k = who + "|" + name; var now = EditorApplication.timeSinceStartup;
+            if (noted.TryGetValue(k, out var t) && now - t < 10) return;
+            noted[k] = now;
             LiveSession.Note(LastNote);
-            if (go) SceneView.lastActiveSceneView?.ShowNotification(new GUIContent($"🔒 {who} is working on {go.name}"), 2);
+            if (go) SceneView.lastActiveSceneView?.ShowNotification(new GUIContent($"🔒 {who} is working on {name}"), 2);
         }
 
         /// One history line for a change of mine ("changed Barrel"); with FlexLab AI working, the object shows as its.
@@ -410,7 +413,7 @@ namespace FlexLab.Live
                             {
                                 void SendIt() { if (!go) return; Send(new JObject { ["op"] = "structure", ["id"] = Id(go), ["comps"] = Comps(go) }); Mine("changed components of", go, Id(go)); }
                                 var was = shape.TryGetValue(go.GetInstanceID(), out var sh) ? sh.comps : null;
-                                if (UndoHeld(go, e.instanceId, () => go && CompList(go) == was, SendIt)) break;
+                                WarnHeld(go);
                                 SendIt();
                             }
                             break;
@@ -430,18 +433,8 @@ namespace FlexLab.Live
                             {
                                 var gid = id; var iid = e.instanceId;
                                 void SendIt() { Send(new JObject { ["op"] = "destroy", ["id"] = gid }); Mine("deleted", null, gid); }
-                                // the object is gone already: is it (or its parent) held? — by number
-                                if (LiveSession.Selected.ContainsKey(gid) && LiveSession.HeldByOtherId(gid) is string who)
-                                {
-                                    EditorApplication.delayCall += () =>
-                                    {
-                                        echo.Add(iid);   // it comes back here only: not a new object for the others
-                                        Undo.PerformUndo();
-                                        if (EditorUtility.InstanceIDToObject(iid) is GameObject back && back) { Blocked(who, back); return; }
-                                        echo.Remove(iid); Undo.PerformRedo(); SendIt();
-                                    };
-                                    break;
-                                }
+                                // the object is gone already: is it held? — by number (warned, not undone: see WarnHeld)
+                                if (LiveSession.Selected.ContainsKey(gid) && LiveSession.HeldByOtherId(gid) is string who) Blocked(who, null, false);
                                 SendIt();
                             }
                             break;
@@ -454,7 +447,7 @@ namespace FlexLab.Live
                             {
                                 void SendIt() { if (!go) return; Send(new JObject { ["op"] = "parent", ["id"] = Id(go), ["parent"] = go.transform.parent ? Id(go.transform.parent.gameObject) : "", ["sibling"] = go.transform.GetSiblingIndex(), ["props"] = Diff("c:" + CompKey(go.transform), go.transform, true) }); Mine("moved", go, Id(go)); }
                                 var wasParent = shape.TryGetValue(go.GetInstanceID(), out var sh) ? sh.parent : null;
-                                if (shape.ContainsKey(go.GetInstanceID()) && UndoHeld(go, e.instanceId, () => go && go.transform.parent == wasParent, SendIt)) break;
+                                if (shape.ContainsKey(go.GetInstanceID())) WarnHeld(go);
                                 SendIt();
                             }
                             break;

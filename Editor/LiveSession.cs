@@ -48,6 +48,8 @@ namespace FlexLab.Live
             Selection.selectionChanged += OnSelectionChanged;
             UnityEditor.SceneManagement.EditorSceneManager.sceneOpened += (scene, _) => { if (Active) { Sync?.SceneOpened(scene); SendSelection(); } };
             UnityEditor.SceneManagement.EditorSceneManager.activeSceneChangedInEditMode += (_, _) => { if (Active) SendSelection(); };
+            // leaving Play, FlexLab puts the kept tweaks back into the scene — not the person's edits: no lock put-backs for a moment
+            EditorApplication.playModeStateChanged += s => { if (s == PlayModeStateChange.EnteredEditMode) Sync?.Quiet(5); };
             AssemblyReloadEvents.beforeAssemblyReload += () => { if (Net != null) { Sync?.SaveIds(); Net.Stop(); Sync?.Stop(); } };
             EditorApplication.quitting += () => SessionState.EraseString(Resume);
             var r = SessionState.GetString(Resume, "");
@@ -379,12 +381,13 @@ namespace FlexLab.Live
         /// Top of the Inspector: "🔒 Nail is working on it" — edits here won't stick.
         static void InspectorNote(Editor ed)
         {
-            if (!LiveSession.Active || ed.target is not GameObject go) return;
+            if (!LiveSession.Active || EditorApplication.isPlaying || ed.target is not GameObject go) return;
             var who = LiveSession.HeldByOther(go);
             if (who != null) EditorGUILayout.HelpBox($"🔒 {who} is working on this object. Your changes are undone until they let go (deselect it).", MessageType.Info);
         }
         static void Draw(int instanceId, Rect rect)
         {
+            if (EditorApplication.isPlaying) return;   // in Play nothing is held: everyone plays their own copy
             if (!LiveSession.Active || LiveSession.Selected.Count == 0 || LiveSession.Sync == null) return;
             if (EditorUtility.InstanceIDToObject(instanceId) is not GameObject go) return;
             if (!LiveSession.Selected.TryGetValue(LiveSession.Sync.Id(go), out var who)) return;

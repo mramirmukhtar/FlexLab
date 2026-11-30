@@ -1,5 +1,10 @@
 # What's new in FlexLab
 
+## 0.6.13 — 2026-11-30
+- Fixed: two people in a room could start duplicating objects in a loop (Barrel (5)…(25)) and Unity froze. Changes to an object a teammate holds are no longer undone with Undo — only its values are put back; a delete, move or component change goes through with a warning.
+- Leaving Play no longer counts FlexLab's own restore of your Play tweaks as your edit (no more "your change was undone" flood).
+- "X is working on …" shows once per object in 10 s, not per frame; no lock marks in Play.
+
 ## 0.6.12 — 2026-11-30
 - Joining a room goes to the host's scene by itself; Team shows which scene each person is in, with Open for another one.
 - Joining while the host (or you) is in Play: no more "cannot be used during play mode" error — the host's scene comes when Play ends.
