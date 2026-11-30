@@ -1,0 +1,14 @@
+{
+    "name": "FlexLab.Live.Pipeline",
+    "rootNamespace": "FlexLab.Live",
+    "references": ["FlexLab.Live.Editor", "Unity.Pipeline", "Unity.Pipeline.Attributes", "Unity.Pipeline.Editor"],
+    "includePlatforms": ["Editor"],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": ["FLEXLAB_PIPELINE"],
+    "versionDefines": [{ "name": "com.unity.pipeline", "expression": "1.0.0", "define": "FLEXLAB_PIPELINE" }],
+    "noEngineReferences": false
+}

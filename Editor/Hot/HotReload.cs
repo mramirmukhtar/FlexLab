@@ -1,0 +1,1408 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using Unity.Collections.LowLevel.Unsafe;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.LowLevel;
+using Object = UnityEngine.Object;
+
+namespace FlexLab.Live.Hot
+{
+    /// Code editing in Play without a Unity recompile. Save a .cs — the changed files are compiled in memory (Roslyn),
+    /// and methods of running classes are redirected to the new ones. You can: change methods, add fields, methods, properties,
+    /// classes and components. Unity compiles everything for real after leaving Play.
+    [InitializeOnLoad]
+    public static class HotReload
+    {
+        const string LockKey = "FlexLab.Hot.Locked";
+        public static bool Enabled { get => EditorPrefs.GetBool("FlexLab.Hot.On", true); set => EditorPrefs.SetBool("FlexLab.Hot.On", value); }
+        public static bool Active { get; private set; }
+        public static string Status = "";
+        public static int Applied, Failed;
+        public static event Action<string, bool> Done; // file(s), success
+        /// Per-file result of an edit: compiled / with errors (for FlexLab: only working code goes to teammates).
+        public static event Action<string[], Dictionary<string, string>> FilesChecked;
+        /// The agent's in-game check (run.cs) passed without errors.
+        public static event Action RunPassed;
+        /// Extra lines in hot-status.txt (e.g. what wasn't sent to teammates).
+        /// Extra lines in hot-status (SHARE, VERSION…): each module adds its own source.
+        public static readonly List<Func<IEnumerable<string>>> ExtraStatus = new();
+
+        static FileSystemWatcher watcher;
+        static readonly ConcurrentQueue<string> queue = new();
+        static readonly Dictionary<string, string> sources = new();   // path → code (everything changed since Play started)
+        static readonly Dictionary<string, string> hashes = new();
+        static readonly HashSet<string> pending = new();
+        static double due;
+        static int gen;
+        static readonly Dictionary<Type, Type> latest = new();        // old type → latest new version
+        static readonly List<string> hotDlls = new();
+        static readonly Dictionary<(Type, string), Action<object>> runners = new();
+        static readonly Dictionary<Type, (double at, Object[] list)> instances = new();
+
+        static double nextRunLook;
+        /// run.cs written by an agent outside Play (no Unity CLI): run it in the editor too, not only in the game.
+        static void WatchRunOutsidePlay()
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode || runTcs != null) return;
+            var now = EditorApplication.timeSinceStartup;
+            if (running == null && now < nextRunLook) return;
+            nextRunLook = now + 0.3;
+            WatchRun();
+        }
+
+        static HotReload()
+        {
+            EditorApplication.update += WatchRunOutsidePlay;
+            UnityEditor.Compilation.CompilationPipeline.compilationStarted += CompileStarted;
+            UnityEditor.Compilation.CompilationPipeline.assemblyCompilationFinished += AssemblyCompiled;
+            UnityEditor.Compilation.CompilationPipeline.compilationFinished += CompileFinished;
+            EditorApplication.update += WatchRestart;
+            if (Enabled) NoInline();
+            // Script reload after Play — keep ticking until the work is done (window without focus).
+            if (!EditorApplication.isPlaying && SessionState.GetFloat(TickUntilKey, 0) > EditorApplication.timeSinceStartup) { exitedTickAt = EditorApplication.timeSinceStartup; EditorApplication.delayCall += BindPump; }
+            EditorApplication.playModeStateChanged += s =>
+            {
+                if (s == PlayModeStateChange.ExitingEditMode && Enabled) BackupScenes();
+                if (s == PlayModeStateChange.EnteredPlayMode) { RestoreOptions(); Begin(); HotState.BeginRestore(); }
+                else if (s == PlayModeStateChange.ExitingPlayMode) { HotKeep.Exiting(); End(); }
+                else if (s == PlayModeStateChange.EnteredEditMode && SessionState.GetBool(ReenterKey, false))
+                {
+                    // Unity compiles the scripts changed in Play now; enter Play after compiling (or after 2 s if there's nothing to compile).
+                    exitedAt = EditorApplication.timeSinceStartup;
+                    AssetDatabase.Refresh(); // Unity compiles only the changed assemblies
+                }
+            };
+            if (EditorApplication.isPlaying) EditorApplication.delayCall += Begin;
+            else if (SessionState.GetBool(LockKey, false)) { SessionState.SetBool(LockKey, false); EditorApplication.UnlockReloadAssemblies(); }
+        }
+
+        // Mono's JIT inlines short methods (get => x, Damage() => 10) into the caller — then a swapped method isn't seen
+        // by old code. We turn inlining off before Play loads the game code (every Play entry is a new domain).
+        // Barely affects speed in the editor; game builds are unaffected.
+        static bool noInline;
+        static void NoInline()
+        {
+            if (noInline) return;
+            noInline = true;
+            try
+            {
+                if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) MonoWin(1, new[] { "--optimize=-inline" });
+                else MonoUnix(1, new[] { "--optimize=-inline" });
+            }
+            catch (Exception e) { Debug.LogWarning("[hot] could not turn off Mono inlining: " + e.Message); }
+        }
+        [DllImport("mono-2.0-bdwgc", EntryPoint = "mono_jit_parse_options")] static extern void MonoWin(int argc, string[] argv);
+        [DllImport("libmonobdwgc-2.0", EntryPoint = "mono_jit_parse_options")] static extern void MonoUnix(int argc, string[] argv);
+
+        /// Safety net: copies of unsaved scenes before entering Play (if the editor crashes, scene edits aren't lost).
+        public const string SceneBackupDir = "Library/FlexLabLive/SceneBackups";
+        static void BackupScenes()
+        {
+            try
+            {
+                for (int i = 0; i < UnityEngine.SceneManagement.SceneManager.sceneCount; i++)
+                {
+                    var sc = UnityEngine.SceneManagement.SceneManager.GetSceneAt(i);
+                    if (!sc.isLoaded || !sc.isDirty) continue;
+                    Directory.CreateDirectory(SceneBackupDir);
+                    var name = (sc.path.Length > 0 ? Path.GetFileNameWithoutExtension(sc.path) : "Untitled") + ".unity";
+                    UnityEditor.SceneManagement.EditorSceneManager.SaveScene(sc, Path.Combine(SceneBackupDir, name), true);
+                }
+            }
+            catch (Exception e) { Debug.LogWarning("[hot] scene backup before Play: " + e.Message); }
+        }
+
+        // ── the game doesn't freeze without focus: the editor ticks (SignalTick), Run In Background — during Play ──
+        public static bool KeepTicking { get => EditorPrefs.GetBool("FlexLab.Hot.KeepTicking", true); set => EditorPrefs.SetBool("FlexLab.Hot.KeepTicking", value); }
+        static Action signalTick; static double tickAt;
+        static bool pumping;
+        const string TickUntilKey = "FlexLab.Hot.TickUntil";
+        static void Pump()
+        {
+            var now = EditorApplication.timeSinceStartup;
+            // After Play — keep ticking while FlexLab finishes its work (compile, "keep after Play", restart), but no longer than 2 min.
+            if (!EditorApplication.isPlayingOrWillChangePlaymode)
+            {
+                bool busy = EditorApplication.isCompiling || EditorApplication.isUpdating || SessionState.GetString("FlexLab.Hot.KeepData", "").Length > 0
+                            || SessionState.GetBool(ReenterKey, false) || SessionState.GetBool("FlexLab.Hot.KeepReenter", false);
+                var until = SessionState.GetFloat(TickUntilKey, 0);
+                if (now > until || (!busy && now - exitedTickAt > 15)) { StopPump(); return; }
+            }
+            // SignalTick runs an editor frame right away (and calls us again) — no more often than 16 ms and without re-entry.
+            if (signalTick == null || pumping || now - tickAt < 0.016) return;
+            tickAt = now;
+            pumping = true;
+            try
+            {
+                if (EditorApplication.isPlaying) EditorApplication.QueuePlayerLoopUpdate();   // a game frame — even if the window has never had focus
+                signalTick();
+            }
+            catch { } finally { pumping = false; }
+        }
+        static double exitedTickAt;
+        static void BindPump()
+        {
+            try
+            {
+                var m = typeof(EditorApplication).GetMethod("SignalTick", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+                if (m != null) { signalTick = (Action)Delegate.CreateDelegate(typeof(Action), m); EditorApplication.update -= Pump; EditorApplication.update += Pump; }
+            }
+            catch { }
+        }
+        static void StopPump()
+        {
+            EditorApplication.update -= Pump; signalTick = null;
+            SessionState.SetFloat(TickUntilKey, 0);
+            NoNap(false);
+        }
+
+        // macOS App Nap: the system nearly stops waking a background app on timers — and editor frames stall.
+        // During Play — a "user activity", like a foreground app.
+        static IntPtr napToken;
+        [System.Runtime.InteropServices.DllImport("/usr/lib/libobjc.A.dylib")] static extern IntPtr objc_getClass(string name);
+        [System.Runtime.InteropServices.DllImport("/usr/lib/libobjc.A.dylib")] static extern IntPtr sel_registerName(string name);
+        [System.Runtime.InteropServices.DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")] static extern IntPtr Msg(IntPtr o, IntPtr sel);
+        [System.Runtime.InteropServices.DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")] static extern IntPtr Msg(IntPtr o, IntPtr sel, ulong opts, IntPtr reason);
+        [System.Runtime.InteropServices.DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")] static extern IntPtr Msg(IntPtr o, IntPtr sel, IntPtr arg);
+        [System.Runtime.InteropServices.DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")] static extern IntPtr MsgStr(IntPtr o, IntPtr sel, string utf8);
+        static void NoNap(bool on)
+        {
+            if (Application.platform != RuntimePlatform.OSXEditor) return;
+            if (napToken == IntPtr.Zero) napToken = new IntPtr(long.TryParse(SessionState.GetString("FlexLab.Hot.NapToken", "0"), out var t) ? t : 0);   // after a script reload
+            try
+            {
+                var info = Msg(objc_getClass("NSProcessInfo"), sel_registerName("processInfo"));
+                if (on && napToken == IntPtr.Zero)
+                {
+                    var reason = MsgStr(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), "FlexLab: Play");
+                    // NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical: no App Nap, but the Mac can still sleep.
+                    const ulong userInitiatedAllowingSleep = 0x00EFFFFFUL, latencyCritical = 0xFF00000000UL;
+                    napToken = Msg(info, sel_registerName("beginActivityWithOptions:reason:"), userInitiatedAllowingSleep | latencyCritical, reason);
+                    if (napToken != IntPtr.Zero) { Msg(napToken, sel_registerName("retain")); SessionState.SetString("FlexLab.Hot.NapToken", napToken.ToInt64().ToString()); }
+                }
+                else if (!on && napToken != IntPtr.Zero)
+                {
+                    Msg(info, sel_registerName("endActivity:"), napToken);
+                    Msg(napToken, sel_registerName("release"));
+                    napToken = IntPtr.Zero; SessionState.SetString("FlexLab.Hot.NapToken", "0");
+                }
+            }
+            catch { }
+        }
+        static void StartTicking()
+        {
+            if (!KeepTicking) return;
+            BindPump();
+            // Only for this Play: project settings on disk are untouched (after Play Unity restores the value from PlayerSettings).
+            Application.runInBackground = true;
+            NoNap(true);
+        }
+        static void StopTicking()
+        {
+            // Not right away: after Play FlexLab still compiles code and restores what was made — without focus that would stall otherwise.
+            if (!KeepTicking) { StopPump(); return; }
+            SessionState.SetFloat(TickUntilKey, (float)(EditorApplication.timeSinceStartup + 120));
+            exitedTickAt = EditorApplication.timeSinceStartup;
+        }
+
+        static void Begin()
+        {
+            if (Active || !Enabled || !EditorApplication.isPlaying) return;
+            Active = true;
+            StartTicking();
+            if (!SessionState.GetBool(LockKey, false)) { EditorApplication.LockReloadAssemblies(); SessionState.SetBool(LockKey, true); }
+            try
+            {
+                watcher = new FileSystemWatcher(Application.dataPath, "*.*") { IncludeSubdirectories = true, NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size };
+                FileSystemEventHandler h = (_, e) => queue.Enqueue(e.FullPath);
+                watcher.Changed += h; watcher.Created += h;
+                watcher.Renamed += (_, e) => queue.Enqueue(e.FullPath);
+                watcher.EnableRaisingEvents = true;
+            }
+            catch (Exception e) { Debug.LogWarning("[hot] not watching files: " + e.Message); }
+            EditorApplication.update += Tick;
+            Application.logMessageReceivedThreaded += OnLog;
+            InstallLoop(true);
+            Snapshot();
+            EditorApplication.delayCall += () => { NetBridge(); Prewarm(); };
+            Status = "Play: live code editing (no recompile) is on";
+            Report("OK", Status, new string[0]);
+        }
+
+        static void End()
+        {
+            StopTicking();
+            if (!Active) return;
+            Active = false;
+            watcher?.Dispose(); watcher = null;
+            EditorApplication.update -= Tick;
+            Application.logMessageReceivedThreaded -= OnLog;
+            lock (gameErrors) { gameErrors.Clear(); errorsBefore.Clear(); }
+            InstallLoop(false);
+            assetsChanged.Clear();
+            messages.Clear(); attached.Clear(); proxyTargets.Clear(); proxyStarted.Clear();
+            runners.Clear(); instances.Clear(); sources.Clear(); hashes.Clear(); pending.Clear(); latest.Clear(); history.Clear();
+            rpcRecv.Clear(); ifaceNames.Clear(); undoStack.Clear(); prevText.Clear();
+            editorFiles.Clear();
+            refAsms.Clear(); refTried.Clear(); snapshot = null; snapshotTask = null; asmInfo = null; baseHooks.Clear();
+            HotFields.Clear();
+            bool had = Applied > 0;
+            if (SessionState.GetBool(LockKey, false)) { SessionState.SetBool(LockKey, false); EditorApplication.UnlockReloadAssemblies(); }
+            if (had)
+            {
+                Debug.Log("[hot] Play ended — Unity will compile the changed code as usual");
+                // Without focus (agent) and in batchmode Unity won't notice changed files by itself — ask it to compile right away.
+                // (End runs while Play is still exiting — wait until it has fully exited, then ask)
+                EditorApplication.CallbackFunction after = null;
+                after = () =>
+                {
+                    if (EditorApplication.isPlayingOrWillChangePlaymode) return;
+                    EditorApplication.update -= after;
+                    AssetDatabase.Refresh();
+                };
+                EditorApplication.update += after;
+            }
+            Applied = Failed = 0;
+            Status = "";
+            Report("OK", "Not in Play: Unity compiles .cs changes as usual (the compile result will appear here)", new string[0]);
+        }
+
+        public static string StatusText() { try { return File.Exists(StatusFile) ? File.ReadAllText(StatusFile) : "no result yet"; } catch { return ""; } }
+        /// Nothing is waiting to be applied (for "wait until the edit is applied").
+        public static bool Idle => queue.IsEmpty && pending.Count == 0 && assetsChanged.Count == 0 && running == null;
+
+        /// A file changed (saved, or arrived from a teammate) — pick it up. Works without the file watcher too.
+        public static void Touch(string path) { if (Active) queue.Enqueue(Path.GetFullPath(path)); }
+
+        static void Tick()
+        {
+            while (queue.TryDequeue(out var full))
+            {
+                var rel = Rel(full);
+                if (rel != null && !rel.EndsWith(".cs") && DataAsset(rel) && File.Exists(full)) { assetsChanged.Add(rel); assetsDue = EditorApplication.timeSinceStartup + 0.3; continue; }
+                // Assets/FlexLabRoom — room scripts of the FlexLab sandbox; the room compiles them itself.
+                if (rel == null || !rel.EndsWith(".cs") || rel.StartsWith("Assets/FlexLabRoom") || !File.Exists(full)) continue;
+                string text;
+                try { text = File.ReadAllText(full); } catch { due = EditorApplication.timeSinceStartup + 0.3; queue.Enqueue(full); break; }
+                var h = Hash(text);
+                if (hashes.TryGetValue(rel, out var old) && old == h) continue;
+                if (!prevText.ContainsKey(rel)) prevText[rel] = sources.TryGetValue(rel, out var was) ? was : snapshot != null && snapshot.TryGetValue(rel, out var orig0) ? orig0 : null;
+                hashes[rel] = h; sources[rel] = text; pending.Add(rel);
+                foreach (var sib in PartialSiblings(rel, text)) { if (!sources.ContainsKey(sib)) sources[sib] = File.ReadAllText(sib); pending.Add(sib); }
+                due = EditorApplication.timeSinceStartup + 0.25;
+            }
+            if (pending.Count > 0 && EditorApplication.timeSinceStartup >= due) Apply();
+            if (assetsChanged.Count > 0 && EditorApplication.timeSinceStartup >= assetsDue) ReimportAssets();
+            if (EditorApplication.isPaused) HotFields.NewFrame();
+            FlushGameErrors();
+            CheckRollback();
+            WatchRun();
+            if (File.Exists(UndoFile)) { try { File.Delete(UndoFile); } catch { } UndoLast(); }
+        }
+
+        // a partial class across several files — compile all its parts.
+        static IEnumerable<string> PartialSiblings(string rel, string text)
+        {
+            var names = System.Text.RegularExpressions.Regex.Matches(text, @"\bpartial\s+(?:class|struct)\s+(\w+)").Cast<System.Text.RegularExpressions.Match>().Select(m => m.Groups[1].Value).Distinct().ToList();
+            if (names.Count == 0) yield break;
+            var re = new System.Text.RegularExpressions.Regex(@"\bpartial\s+(?:class|struct)\s+(?:" + string.Join("|", names) + @")\b");
+            // Only files of the same assembly (parts of one class can't be in different assemblies).
+            var same = asmInfo?.Values.Select(v => v.files).FirstOrDefault(fs => fs.Contains(rel));
+            foreach (var f in same ?? Directory.EnumerateFiles("Assets", "*.cs", SearchOption.AllDirectories))
+            {
+                var r = f.Replace('\\', '/');
+                if (r == rel || r.StartsWith("Assets/FlexLabRoom")) continue;
+                string t;
+                try { t = File.ReadAllText(f); } catch { continue; }
+                if (re.IsMatch(t)) yield return r;
+            }
+        }
+
+        // ── agent checks: Library/FlexLabLive/run.cs (C# lines) → run in the game → run-result.txt ──
+        public const string RunFile = "Library/FlexLabLive/run.cs", RunResult = "Library/FlexLabLive/run-result.txt";
+        static int runGen;
+        static System.Collections.IEnumerator running; static double runWaitUntil, runStarted; static readonly List<string> runLog = new();
+
+        static void WatchRun()
+        {
+            if (running != null) { StepRun(); return; }
+            if (!File.Exists(RunFile)) return;
+            string code;
+            try { code = File.ReadAllText(RunFile); File.Delete(RunFile); } catch { return; }
+            runLog.Clear(); global::Hot.Out.Clear(); global::Hot.PendingShots.Clear(); HotFields.NewFrame(); runFrame0 = Time.frameCount;
+            runStarted = EditorApplication.timeSinceStartup;
+            try
+            {
+                var lines = code.Replace("\r", "").Split('\n').ToList();
+                var usings = lines.TakeWhile(l => l.TrimStart().StartsWith("using ") || l.Trim().Length == 0).ToList();
+                var body = string.Join("\n", lines.Skip(usings.Count));
+                bool iter = System.Text.RegularExpressions.Regex.IsMatch(body, @"\byield\s+(return|break)\b");
+                var cls = "__HotRun" + (++runGen);
+                var src = "using System; using System.Linq; using System.Collections; using System.Collections.Generic; using UnityEngine; using UnityEditor; using UnityEditor.SceneManagement;\nusing Object = UnityEngine.Object;\n" +
+                          string.Join("\n", usings) + "\npublic static class " + cls + " { public static " + (iter ? "IEnumerator" : "object") + " Run() {\n#line 1 \"run.cs\"\n" +
+                          body + "\n#line default\n" + (iter ? "yield break;" : "return null;") + " } }";
+                var compile = Compiler();
+                var dir = Path.Combine("Library", "FlexLabLive", "Hot");
+                Directory.CreateDirectory(dir);
+                var dll = Path.GetFullPath(Path.Combine(dir, $"run{runGen}_{Guid.NewGuid().ToString("N").Substring(0, 6)}.dll"));
+                var known = latest.Select(kv => kv.Key.FullName + "|" + kv.Value.FullName).Concat(ifaceNames.Select(n => "iface|" + n)).ToArray();
+                var args = new object[] { "FlexLabRun" + runGen, new[] { "run.cs" }, new[] { src }, References().ToArray(),
+                    EditorUserBuildSettings.activeScriptCompilationDefines, "__run" + runGen, dll, Path.ChangeExtension(dll, ".pdb"), known, null, null };
+                var err = (string)compile.Invoke(null, args);
+                if (err != null) { WriteRun("ERROR", "did not compile:\n" + err); return; }
+                var asm = Assembly.Load(File.ReadAllBytes(dll), File.ReadAllBytes(Path.ChangeExtension(dll, ".pdb")));
+                Application.logMessageReceived += RunLog;
+                object result;
+                try { result = asm.GetType(cls).GetMethod("Run").Invoke(null, null); }
+                finally { Application.logMessageReceived -= RunLog; }
+                if (result is System.Collections.IEnumerator e) { running = e; runWaitUntil = 0; return; }
+                WriteRun("OK", Show(result));
+            }
+            catch (Exception e) { WriteRun("ERROR", Exc(e)); }
+        }
+
+        static object waitToken; static double waitStarted; static int stepsLeft, stepAsked, runFrame0;
+        static System.Threading.Tasks.TaskCompletionSource<string> runTcs;
+
+        /// For commands (unity command flexlab run): run C# lines in the game and wait for the result.
+        public static System.Threading.Tasks.Task<string> RunAsync(string code)
+        {
+            if ((running != null || runTcs != null) && EditorApplication.timeSinceStartup - runStarted > 150)
+            { running = null; waitToken = null; runTcs?.TrySetResult("ERROR the previous check hung — dropped it"); runTcs = null; }   // never stuck for good
+            if (running != null || runTcs != null) return System.Threading.Tasks.Task.FromResult("ERROR another check is already running");
+            runTcs = new System.Threading.Tasks.TaskCompletionSource<string>();
+            Directory.CreateDirectory(Path.GetDirectoryName(RunFile));
+            File.WriteAllText(RunFile, code);
+            var t = runTcs.Task;
+            if (!Active)   // outside Play — run in the editor (no game), waits go by editor frames
+            {
+                EditorApplication.CallbackFunction step = null;
+                step = () => { if (runTcs == null) { EditorApplication.update -= step; return; } WatchRun(); };
+                EditorApplication.update += step;
+            }
+            return t;
+        }
+
+        static bool StepWaitDone()
+        {
+            if (waitToken is global::Hot.UntilWait u)
+            {
+                bool ok = false;
+                try { ok = u.Cond(); } catch (Exception e) { global::Hot.Out.Add("until: condition threw " + e.GetType().Name + ": " + e.Message); ok = false; waitToken = null; global::Hot.Ok = false; return true; }
+                var el = EditorApplication.timeSinceStartup - waitStarted;
+                if (ok || el > u.Timeout)
+                {
+                    global::Hot.Ok = ok;
+                    global::Hot.Out.Add(ok ? $"until: {u.What ?? "condition"} — yes, after {el:F2} s ({Time.frameCount - untilFrame0} frames)" : $"until: {u.What ?? "condition"} — NOT reached in {u.Timeout:0.##} s ({Time.frameCount - untilFrame0} frames)");
+                    waitToken = null; return true;
+                }
+                return false;
+            }
+            if (waitToken is global::Hot.StepWait)
+            {
+                if (!EditorApplication.isPlaying) { waitToken = null; return true; }
+                if (!EditorApplication.isPaused) EditorApplication.isPaused = true;
+                // Exactly n frames from the yield: the target is a frame number, not a count of Step presses.
+                if (Time.frameCount >= stepsLeft) { waitToken = null; return true; }
+                if (Time.frameCount != stepAsked) { stepAsked = Time.frameCount; EditorApplication.Step(); }
+                return false;
+            }
+            return true;
+        }
+        static int untilFrame0;
+
+        static void StepRun()
+        {
+            if (waitToken != null && !StepWaitDone()) return;
+            if (EditorApplication.timeSinceStartup < runWaitUntil) return;
+            if (EditorApplication.timeSinceStartup - runStarted > 120) { running = null; waitToken = null; WriteRun("ERROR", "check ran longer than 120 s — stopped it"); return; }
+            Application.logMessageReceived += RunLog;
+            try
+            {
+                if (!running.MoveNext()) { running = null; WriteRun("OK", ""); return; }
+                var c = running.Current;
+                if (c is global::Hot.UntilWait || c is global::Hot.StepWait)
+                {
+                    waitToken = c; waitStarted = EditorApplication.timeSinceStartup; untilFrame0 = Time.frameCount;
+                    if (c is global::Hot.StepWait sw) { EditorApplication.isPaused = true; stepsLeft = Time.frameCount + sw.Frames; stepAsked = -1; }
+                    return;
+                }
+                double wait = c is float f ? f : c is double d ? d : c is int i ? i : 0;
+                if (c is WaitForSeconds w) wait = (float)typeof(WaitForSeconds).GetField("m_Seconds", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(w);
+                runWaitUntil = EditorApplication.timeSinceStartup + wait;
+                if (c is string str) global::Hot.Out.Add(str);
+            }
+            catch (Exception e) { running = null; WriteRun("ERROR", Exc(e)); }
+            finally { Application.logMessageReceived -= RunLog; }
+        }
+
+        static void RunLog(string m, string st, LogType t) { if (!m.StartsWith("[hot]")) runLog.Add((t == LogType.Log ? "log: " : t + ": ") + m.Split('\n')[0]); }
+
+        static string Exc(Exception e)
+        {
+            e = e is TargetInvocationException && e.InnerException != null ? e.InnerException : e;
+            var at = System.Text.RegularExpressions.Regex.Matches(e.StackTrace ?? "", @"in (?:.*/)?(run\.cs|Assets/[^:]+):(\d+)").Cast<System.Text.RegularExpressions.Match>().Select(m => m.Groups[1].Value + ":" + m.Groups[2].Value).FirstOrDefault();
+            return System.Text.RegularExpressions.Regex.Replace(e.GetType().Name + ": " + e.Message + (at != null ? " — " + at : ""), @"__hot\d+", "");
+        }
+
+        static string Show(object o)
+        {
+            if (o == null) return "";
+            if (o is string s) return "return: " + s;
+            if (o is System.Collections.IEnumerable list) return "return:\n" + string.Join("\n", list.Cast<object>().Take(200).Select(x => "  " + (x?.ToString() ?? "null")));
+            return "return: " + o;
+        }
+
+        static void WriteRun(string kind, string text)
+        {
+            // A screenshot with UI is written at the end of the frame — wait for the files (up to 3 s).
+            if (global::Hot.PendingShots.Any(p => !File.Exists(p)) && EditorApplication.timeSinceStartup - runStarted < 60)
+            {
+                var until = EditorApplication.timeSinceStartup + 3;
+                EditorApplication.CallbackFunction w = null;
+                w = () => { if (global::Hot.PendingShots.All(File.Exists) || EditorApplication.timeSinceStartup > until) { EditorApplication.update -= w; global::Hot.PendingShots.Clear(); WriteRun(kind, text); } };
+                EditorApplication.update += w;
+                return;
+            }
+            if (kind == "OK") EditorApplication.delayCall += () => RunPassed?.Invoke();
+            int frames = Time.frameCount - runFrame0;
+            var secs = EditorApplication.timeSinceStartup - runStarted;
+            var sb = new StringBuilder($"{DateTime.Now:HH:mm:ss} {kind} check took {secs:F1} s, game frames: {frames}" +
+                (EditorApplication.isPlaying && frames == 0 && secs > 0.3 && !EditorApplication.isPaused ? " — WARNING: the game is frozen (no frames ran), result is unreliable" : "") + "\n");
+            foreach (var l in global::Hot.Out) sb.AppendLine("say: " + l);
+            foreach (var l in runLog.Take(100)) sb.AppendLine(l);
+            if (text.Length > 0) sb.AppendLine(text);
+            try { File.WriteAllText(RunResult, sb.ToString()); } catch { }
+            var tcs = runTcs; runTcs = null; tcs?.TrySetResult(sb.ToString());
+        }
+
+        // ── data in Play: assets changed on disk (.asset settings, prefabs, materials…) are reimported by Unity right away ──
+        static readonly HashSet<string> assetsChanged = new();
+        static double assetsDue;
+        static readonly string[] DataExt = { ".asset", ".prefab", ".mat", ".json", ".txt", ".csv", ".bytes", ".xml", ".anim", ".controller", ".physicMaterial", ".shadergraph", ".shader", ".png", ".jpg", ".wav", ".ogg", ".mp3" };
+        static bool DataAsset(string rel) => rel.StartsWith("Assets/") && !rel.StartsWith("Assets/FlexLabRoom") && !rel.EndsWith(".unity") && DataExt.Any(e => rel.EndsWith(e, StringComparison.OrdinalIgnoreCase));
+
+        static void ReimportAssets()
+        {
+            var list = assetsChanged.ToList(); assetsChanged.Clear();
+            foreach (var a in list)
+                try { AssetDatabase.ImportAsset(a, ImportAssetOptions.ForceUpdate); } catch (Exception e) { Debug.LogWarning("[hot] could not reimport " + a + ": " + e.Message); }
+            var label = string.Join(", ", list.Select(Path.GetFileName));
+            Status = $"✓ data reloaded in the game: {label}";
+            Debug.Log("[hot] " + Status);
+            Report("OK", Status, new string[0]);
+        }
+
+        static string Rel(string full)
+        {
+            var root = Path.GetFullPath(Path.Combine(Application.dataPath, "..")).Replace('\\', '/').TrimEnd('/') + "/";
+            var f = full.Replace('\\', '/');
+            return f.StartsWith(root) ? f.Substring(root.Length) : null;
+        }
+
+        // ── compile and swap ──
+        // ── undo: "as it was before the last edit" (button in the FlexLab window or the file Library/FlexLabLive/undo) ──
+        public const string UndoFile = "Library/FlexLabLive/undo";
+        static readonly Dictionary<string, string> prevText = new();            // file text before the current (not yet applied) edit
+        static readonly Stack<Dictionary<string, string>> undoStack = new();    // per edit: file → text before it
+        static bool undoing, undoingApplied;
+
+        public static bool CanUndo => undoStack.Count > 0;
+        public static void UndoLast()
+        {
+            if (undoStack.Count == 0) { Report("OK", "nothing to undo", new string[0]); return; }
+            var step = undoStack.Pop();
+            undoing = true;
+            foreach (var kv in step.Where(kv => kv.Value != null)) { File.WriteAllText(kv.Key, kv.Value); queue.Enqueue(Path.GetFullPath(kv.Key)); }
+            Debug.Log("[hot] undid the last edit: " + string.Join(", ", step.Keys.Select(Path.GetFileName)));
+        }
+
+        static void Apply()
+        {
+            ResetGameErrors();
+            if (!undoing) { var step = new Dictionary<string, string>(); foreach (var p in pending) if (prevText.TryGetValue(p, out var t)) step[p] = t; if (step.Count > 0) undoStack.Push(step); }
+            undoingApplied = undoing; undoing = false; prevText.Clear();
+            var files = pending.ToList(); pending.Clear();
+            var label = string.Join(", ", files.Select(Path.GetFileName));
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                warmTask?.Wait(20000); warmTask = null;
+                var compile = Compiler();
+                gen++;
+                var dir = Path.Combine("Library", "FlexLabLive", "Hot");
+                Directory.CreateDirectory(dir);
+                var name = $"FlexLabHot{gen}"; // name without a random part: the game's reference assembly grants internal access to exactly these names
+                var dll = Path.GetFullPath(Path.Combine(dir, $"{name}_{Guid.NewGuid().ToString("N").Substring(0, 6)}.dll"));
+                var pdb = Path.ChangeExtension(dll, ".pdb");
+                // Only this edit's files are compiled; previous hot versions are then redirected to the new ones.
+                var paths = files.Where(sources.ContainsKey).ToArray();
+                var known = latest.Select(kv => kv.Key.FullName + "|" + kv.Value.FullName).Concat(baseHooks.Values)
+                    .Concat(NetBridge() != null ? new[] { "net|1" } : new string[0]).Concat(ifaceNames.Select(n => "iface|" + n)).ToArray();
+                var args = new object[] { name, paths, paths.Select(p => sources[p]).ToArray(), References().ToArray(),
+                    EditorUserBuildSettings.activeScriptCompilationDefines, "__hot" + gen, dll, pdb, known, null, null };
+                var err = (string)compile.Invoke(null, args);
+                // New override of a non-empty method: compile the base class too (its source comes from the snapshot taken on entering Play).
+                for (int tries = 0; err != null && err.StartsWith("NEEDBASE|") && tries < 3; tries++)
+                {
+                    var add = new List<string>();
+                    foreach (var meta in err.Substring(9).Split(','))
+                    {
+                        var file = SourceOf(meta);
+                        if (file == null) continue;
+                        if (!sources.ContainsKey(file)) sources[file] = File.ReadAllText(file);
+                        add.Add(file);
+                    }
+                    // No base source (class from a package/DLL) — compile without it; such an override needs a restart.
+                    if (add.Count == 0) known = known.Concat(err.Substring(9).Split(',').Select(m => "nobase|" + m)).ToArray();
+                    args[8] = known;
+                    paths = paths.Concat(add).Distinct().ToArray();
+                    args[1] = paths; args[2] = paths.Select(p => sources[p]).ToArray(); args[9] = args[10] = null;
+                    err = (string)compile.Invoke(null, args);
+                }
+                // game internal classes in new code: build a reference assembly with internal access and retry.
+                if (err != null && System.Text.RegularExpressions.Regex.IsMatch(err, @"error CS00(5\d|6[01])") && BuildRefs(paths))
+                {
+                    args[3] = References().ToArray(); args[9] = args[10] = null;
+                    err = (string)compile.Invoke(null, args);
+                }
+                if (err != null)
+                {
+                    Failed++;
+                    var lines = err.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+                    foreach (var line in lines) Debug.LogError("[hot] " + line);
+                    var broken = new Dictionary<string, string>();
+                    foreach (var line in lines) { var m = System.Text.RegularExpressions.Regex.Match(line, @"^(Assets/[^(]+)\("); if (m.Success && !broken.ContainsKey(m.Groups[1].Value)) broken[m.Groups[1].Value] = line; }
+                    try { FilesChecked?.Invoke(files.Where(f => !broken.ContainsKey(f)).ToArray(), broken.Count > 0 ? broken : files.ToDictionary(f => f, f => lines.FirstOrDefault() ?? "error")); } catch { }
+                    Status = $"✗ {label}: error — the game keeps running the old code";
+                    Report("ERROR", Status, lines);
+                    Done?.Invoke(label, false);
+                    return;
+                }
+                var map = (string[])args[9];
+                var notes = (string[])args[10];
+                Assembly asm;
+                try { asm = Assembly.Load(File.ReadAllBytes(dll), File.ReadAllBytes(pdb)); }
+                catch { asm = Assembly.Load(File.ReadAllBytes(dll)); }
+                hotDlls.Add(dll);
+
+                int methods = 0, types = 0; var bad = new List<string>();
+                // "old type → new" pairs of this assembly: needed so nested types count as the same.
+                twins.Clear();
+                var pairs = new List<(Type orig, Type hot, string name)>();
+                foreach (var line in map)
+                {
+                    var parts = line.Split('|');
+                    bool twinOnly = parts[0] == "twin";
+                    if (parts[0] is "copy" or "rpc" or "keep" or "override" or "iface" or "generic") continue;
+                    var on = twinOnly ? parts[1] : parts[0];
+                    var hn = twinOnly ? parts[2] : parts[1];
+                    var orig = FindType(on, asm);
+                    var hot = asm.GetType(hn);
+                    if (orig == null || hot == null) { bad.Add(on + ": not found"); continue; }
+                    twins[orig] = hot;
+                    if (!twinOnly) pairs.Add((orig, hot, on));
+                }
+                foreach (var (orig, hot, on) in pairs)
+                {
+                    if (!SameLayout(orig, hot, out var why)) { bad.Add($"RESTART: {orig.Name}: {why} — this edit will work after restarting Play"); continue; }
+                    latest.TryGetValue(orig, out var prev);
+                    CopyStatics(prev ?? orig, hot, map, on);
+                    methods += Redirect(orig, hot, map, on);
+                    // Previous hot versions (called by code from earlier edits) — redirect them to the new one too.
+                    if (!history.TryGetValue(orig, out var olds)) history[orig] = olds = new List<Type>();
+                    foreach (var o in olds) RedirectHot(o, hot);
+                    olds.Add(hot);
+                    latest[orig] = hot;
+                    types++;
+                }
+                foreach (var line in map.Where(l => l.StartsWith("override|"))) methods += HookOverride(line.Split('|'), asm, bad);
+                // New interface on a class whose objects are already in the game: adapter; files that already mention the interface get recompiled.
+                foreach (var line in map.Where(l => l.StartsWith("iface|")))
+                {
+                    var q = line.Split('|'); // iface|old type|interface|adapter
+                    var orig = FindType(q[1], asm); var at = asm.GetType(q[3]);
+                    var ctor = at?.GetConstructor(new[] { typeof(object) });
+                    if (orig == null || ctor == null) continue;
+                    HotFields.adapters[(orig, q[2])] = o => ctor.Invoke(new[] { o });
+                    if (ifaceNames.Add(q[2])) Dependents(q[2], files);
+                }
+                var restart = bad.Where(b => b.StartsWith("RESTART")).Concat(notes.Where(n => n.StartsWith("RESTART"))).Select(r => r.Replace("RESTART: ", "")).ToList();
+                foreach (var b in bad) Debug.LogWarning("[hot] " + b);
+                foreach (var n in notes) Debug.Log("[hot] " + n);
+                var newTypes = asm.GetTypes().Count(t => t.Namespace != "System.Runtime.CompilerServices" && !t.Name.Contains("__hot") && t.DeclaringType == null && !t.Name.StartsWith("<"));
+                // Brand-new network class: FishNet generates RPC/SyncVar code and registers spawning only during a Unity compile.
+                foreach (var nt in asm.GetTypes().Where(t => !t.Name.Contains("__hot") && t.DeclaringType == null && !t.Name.StartsWith("<")))
+                {
+                    bool net = false;
+                    for (var b = nt.BaseType; b != null; b = b.BaseType) if (b.FullName == "FishNet.Object.NetworkBehaviour") { net = true; break; }
+                    if (net && !latest.Values.Contains(nt) && NetBridge() == null)
+                        restart.Add($"{nt.Name}: new network class — the FlexLab bridge to FishNet did not compile, so networked RPC/SyncVar work after restarting Play");
+                }
+                Applied++;
+                Status = $"✓ {label}: {methods} methods in {types} classes" + (newTypes > 0 ? $", {newTypes} new classes" : "") + $" · {sw.ElapsedMilliseconds} ms";
+                Debug.Log("[hot] " + Status);
+                if (restart.Count > 0) Status += " · some of it only after restarting Play";
+                try { FilesChecked?.Invoke(files.ToArray(), new Dictionary<string, string>()); } catch { }
+                appliedAt = EditorApplication.timeSinceStartup; newErrors = 0; firstNew = null; rollbackArmed = !undoingApplied;
+                if (undoingApplied && rollbackReason != null) { Report("ROLLBACK", Status, new[] { rollbackReason }); rollbackReason = null; undoingApplied = false; goto reported; }
+                undoingApplied = false;
+                Report(restart.Count > 0 ? "RESTART" : "OK", Status, restart.Select(r => "RESTART: " + r).Concat(bad.Where(b => !b.StartsWith("RESTART"))).Concat(notes.Where(n => !n.StartsWith("RESTART"))));
+                reported:
+                Done?.Invoke(label, bad.Count == 0);
+            }
+            catch (Exception e)
+            {
+                Failed++;
+                Status = $"✗ {label}: {e.GetBaseException().Message}";
+                Debug.LogError("[hot] " + e);
+                Report("ERROR", Status, new[] { e.ToString() });
+                Done?.Invoke(label, false);
+            }
+        }
+
+        // ── warm-up: the first edit in a Play session is as fast as the next ones (Roslyn and references are prepared in the background) ──
+        static System.Threading.Tasks.Task warmTask;
+        static void Prewarm()
+        {
+            if (!Active) return;
+            try
+            {
+                var compile = Compiler();
+                var refs = References().ToArray();
+                var defines = EditorUserBuildSettings.activeScriptCompilationDefines;
+                var dir = Path.GetFullPath(Path.Combine("Library", "FlexLabLive", "Hot"));
+                Directory.CreateDirectory(dir);
+                warmTask = System.Threading.Tasks.Task.Run(() =>
+                {
+                    try
+                    {
+                        compile.Invoke(null, new object[] { "FlexLabWarm", new[] { "warm.cs" }, new[] { "public static class __FlexLabWarm { public static int X() => 1; }" }, refs,
+                            defines, "__warm", Path.Combine(dir, "warm.dll"), Path.Combine(dir, "warm.pdb"), new string[0], null, null });
+                    }
+                    catch { }
+                });
+            }
+            catch (Exception e) { Debug.LogWarning("[hot] warm-up: " + e.Message); }
+        }
+
+        static Type FindType(string name, Assembly except)
+        {
+            foreach (var a in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                if (a == except || a.IsDynamic) continue;
+                var t = a.GetType(name, false);
+                if (t != null) return t;
+            }
+            return null;
+        }
+
+        const BindingFlags All = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+
+        static bool SameLayout(Type a, Type b, out string why)
+        {
+            why = null;
+            if (!Equivalent(a.BaseType, b.BaseType)) { why = $"base class changed ({a.BaseType?.Name} → {b.BaseType?.Name})"; return false; }
+            var fa = a.GetFields(All).Where(f => !f.IsStatic).Select(f => (UnsafeUtility.GetFieldOffset(f), f.FieldType, f.Name)).OrderBy(x => x.Item1).ToList();
+            var fb = b.GetFields(All).Where(f => !f.IsStatic).Select(f => (UnsafeUtility.GetFieldOffset(f), f.FieldType, f.Name)).OrderBy(x => x.Item1).ToList();
+            if (fa.Count != fb.Count) { why = $"fields {fa.Count} → {fb.Count}"; return false; }
+            for (int i = 0; i < fa.Count; i++)
+                if (fa[i].Item1 != fb[i].Item1 || !SameSlot(fa[i].FieldType, fb[i].FieldType)) { why = $"field {fa[i].Name} changed type"; return false; }
+            return true;
+        }
+
+        // Same slot in memory: the same (or paired) type; any two reference types (a pointer); an enum and its number.
+        static bool SameSlot(Type a, Type b)
+        {
+            if (Equivalent(a, b)) return true;
+            if (!a.IsValueType && !b.IsValueType) return true;
+            Type U(Type t) => t.IsEnum ? Enum.GetUnderlyingType(t) : t;
+            return (a.IsEnum || b.IsEnum) && U(a) == U(b);
+        }
+
+        static void CopyStatics(Type from, Type to, string[] map, string origName)
+        {
+            foreach (var line in map.Where(l => l.StartsWith("copy|" + origName + "|")))
+            {
+                var field = line.Substring(line.LastIndexOf('|') + 1);
+                var a = from.GetField(field, All); var b = to.GetField(field, All);
+                if (a != null && b != null && SameSlot(a.FieldType, b.FieldType) && a.IsStatic && b.IsStatic)
+                    try { b.SetValue(null, a.GetValue(null)); } catch { }
+            }
+        }
+
+        static readonly string[] Loops = { "Update", "LateUpdate", "FixedUpdate" };
+
+        static int Redirect(Type orig, Type hot, string[] map, string origName)
+        {
+            int n = 0;
+            var keep = new HashSet<string>(map.Where(l => l.StartsWith("keep|" + origName + "|")).Select(l => l.Substring(l.LastIndexOf('|') + 1)));
+            var rpcs = new HashSet<string>(map.Where(l => l.StartsWith("rpc|" + origName + "|")).Select(l => l.Substring(l.LastIndexOf('|') + 1)));
+            var hotMethods = hot.GetMethods(All).Where(m => !m.IsAbstract && !m.ContainsGenericParameters).ToList();
+            var origMethods = orig.GetMethods(All);
+            MethodInfo Twin(string name, MethodInfo like) => hotMethods.FirstOrDefault(h => h.Name == name && h.IsStatic == like.IsStatic && Equivalent(like.ReturnType, h.ReturnType) && Same(like.GetParameters(), h.GetParameters()));
+            foreach (var m in origMethods)
+            {
+                if (m.IsAbstract || m.ContainsGenericParameters || m.GetMethodBody() == null || keep.Contains(m.Name)) continue;
+                // Code added by a generator at build time (FishNet: RpcWriter___, RpcReader___, NetworkInitialize___…) is left alone.
+                if (m.Name.Contains("___") || m.Name.StartsWith("Awake_UserLogic_")) continue;
+                MethodBase target = m;
+                MethodInfo twin;
+                if (rpcs.Contains(m.Name))
+                {
+                    // RPC: the old method sends over the network — it stays; we swap its logic (RpcLogic___…) with the new body.
+                    target = origMethods.FirstOrDefault(x => x.Name.StartsWith("RpcLogic___" + m.Name + "___") && Same(x.GetParameters(), m.GetParameters()));
+                    twin = Twin("__rpclogic_" + m.Name, m);
+                }
+                else
+                {
+                    // FishNet moves the user's Awake into Awake_UserLogic_… and keeps Awake itself for network initialization.
+                    if (m.Name == "Awake") target = origMethods.FirstOrDefault(x => x.Name.StartsWith("Awake_UserLogic_") && x.GetParameters().Length == 0) ?? (MethodBase)m;
+                    twin = Twin(m.Name, m);
+                }
+                if (target != null && twin != null && Detour.Redirect(target, twin)) n++;
+            }
+            // Constructors of network objects (FishNet) are left alone: the generator adds to them.
+            if (!Networked(orig))
+                foreach (var c in orig.GetConstructors(All))
+                {
+                    if (c.IsStatic || c.GetMethodBody() == null) continue;
+                    var twin = hot.GetConstructors(All).FirstOrDefault(h => !h.IsStatic && Same(h.GetParameters(), c.GetParameters()));
+                    if (twin != null && Detour.Redirect(c, twin)) n++;
+                }
+            // New messages (Start, Awake, OnTriggerEnter…): via the hidden HotMessages relay on the object.
+            if (typeof(MonoBehaviour).IsAssignableFrom(orig))
+            {
+                if (!messages.TryGetValue(orig, out var reg)) messages[orig] = reg = new Dictionary<string, Action<object, object>>();
+                var before = new HashSet<string>(reg.Keys);
+                reg.Clear();
+                foreach (var msg in Messages)
+                {
+                    if (HasMessage(orig, msg)) continue;
+                    var hm = hot.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
+                        .FirstOrDefault(x => x.Name == msg && x.GetParameters().Length <= 1);
+                    if (hm == null) continue;
+                    reg[msg] = Invoker2(hm);
+                    n++;
+                }
+                if (reg.Count == 0) messages.Remove(orig);
+                // Awake/OnEnable/Start was added and the relay is already there — call it now, since Unity won't call it anymore.
+                foreach (var kv in proxyTargets.ToArray())
+                {
+                    if (!kv.Key) continue;
+                    foreach (var c in kv.Value.Where(c => c && orig.IsInstanceOfType(c)).ToArray())
+                        foreach (var life in new[] { "Awake", "OnEnable", "Start" })
+                            if (reg.ContainsKey(life) && !before.Contains(life) && (life != "Start" || proxyStarted.Contains(kv.Key)) && (life != "OnEnable" || ((Behaviour)c).isActiveAndEnabled))
+                                Call(reg[life], c, null);
+                }
+            }
+            // New Update/LateUpdate/FixedUpdate: Unity doesn't know about them — we call them ourselves.
+            if (typeof(MonoBehaviour).IsAssignableFrom(orig))
+                foreach (var loop in Loops)
+                {
+                    if (HasMessage(orig, loop)) continue;
+                    var hm = hot.GetMethod(loop, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
+                    if (hm == null) { runners.Remove((orig, loop)); continue; }
+                    runners[(orig, loop)] = Invoker(hm);
+                    n++;
+                }
+            return n;
+        }
+
+        static readonly Dictionary<Type, List<Type>> history = new();
+        static readonly HashSet<string> ifaceNames = new();
+
+        /// Game files that mention the name (interface, generic class) go into the next edit: their code will go through the new versions.
+        static void Dependents(string meta, IEnumerable<string> already)
+        {
+            if (snapshot == null) { snapshotTask?.Wait(10000); if (snapshot == null) return; }
+            var name = meta.Substring(meta.LastIndexOf('.') + 1).Split('`')[0];
+            var re = new System.Text.RegularExpressions.Regex(@"\b" + name + @"\b");
+            int n = 0;
+            foreach (var kv in snapshot)
+            {
+                if (already.Contains(kv.Key) || editorFiles.Contains(kv.Key) || !File.Exists(kv.Key)) continue;
+                var text = File.ReadAllText(kv.Key);
+                if (!re.IsMatch(text)) continue;
+                sources[kv.Key] = text; hashes[kv.Key] = Hash(text); pending.Add(kv.Key); n++;
+            }
+            if (n > 0) { due = EditorApplication.timeSinceStartup + 0.05; Debug.Log($"[hot] {name}: recompiling {n} more file(s) that mention it"); }
+        }
+
+        // FishNet: new OnStart* on already spawned objects — call once (as Unity would at startup).
+        static readonly Dictionary<string, string> startLike = new()
+        {
+            ["OnStartNetwork"] = "IsSpawned", ["OnStartServer"] = "IsServerInitialized", ["OnStartClient"] = "IsClientInitialized",
+        };
+
+        static readonly Dictionary<string, string> baseHooks = new(); // key → "hook|base|method|key|n" (base with an override check)
+
+        /// The file that declares the type (from the source snapshot taken on entering Play).
+        static string SourceOf(string meta)
+        {
+            if (snapshot == null) { snapshotTask?.Wait(10000); if (snapshot == null) return null; }
+            var name = meta.Substring(meta.LastIndexOf('.') + 1).Split('`')[0];
+            var ns = meta.Contains(".") ? meta.Substring(0, meta.LastIndexOf('.')) : "";
+            var re = new System.Text.RegularExpressions.Regex(@"\b(class|struct)\s+" + name + @"\b");
+            // First the file named after the class, then game code, editor files last (there the class may just appear in a string).
+            return snapshot.Where(kv => re.IsMatch(kv.Value) && (ns.Length == 0 || kv.Value.Contains(ns)))
+                .OrderBy(kv => Path.GetFileNameWithoutExtension(kv.Key) == name ? 0 : editorFiles.Contains(kv.Key) ? 2 : 1)
+                .Select(kv => kv.Key).FirstOrDefault();
+        }
+
+        static int HookOverride(string[] p, Assembly asm, List<string> bad)
+        {
+            // override|old type|method|key|dispatcher class (empty — the base checks itself)|parameter count[|base]
+            var orig = FindType(p[1], asm); var mn = p[2]; var key = p[3]; int argc = int.Parse(p[5]);
+            var hot = orig != null && latest.TryGetValue(orig, out var h) ? h : null;
+            if (orig == null || hot == null) return 0;
+            if (p[4].Length == 0)
+            {
+                var w = hot.GetMethod("__ovr_" + mn, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                if (w == null) { bad.Add($"RESTART: {orig.Name}.{mn}: new override — after restarting Play"); return 0; }
+                var ts = w.GetParameters().Select(x => x.ParameterType).Concat(new[] { w.ReturnType }).ToArray();
+                var d = Delegate.CreateDelegate(System.Linq.Expressions.Expression.GetDelegateType(ts), w);
+                if (!HotFields.overrides.TryGetValue(key, out var l)) HotFields.overrides[key] = l = new List<(Type, Delegate)>();
+                l.RemoveAll(x => x.type == orig); l.Add((orig, d));
+                baseHooks[key] = $"hook|{p[6]}|{mn}|{key}|{argc}";
+                return 1;
+            }
+            MethodInfo baseImpl = null;
+            for (var t = orig.BaseType; t != null && baseImpl == null; t = t.BaseType)
+                baseImpl = t.GetMethods(All).FirstOrDefault(m => m.Name == mn && m.IsVirtual && m.GetParameters().Length == argc);
+            var wrapper = hot.GetMethod("__ovr_" + mn, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (baseImpl == null || wrapper == null) { bad.Add($"RESTART: {orig.Name}.{mn}: new override — after restarting Play"); return 0; }
+            var il = baseImpl.GetMethodBody()?.GetILAsByteArray();
+            bool empty = il != null && il.All(b => b == 0x00 || b == 0x2A); // only nop and ret
+            if (!empty && !HotFields.hooked.Contains(key))
+            {
+                bad.Add($"RESTART: {orig.Name}.{mn}: new override, but {baseImpl.DeclaringType.Name}.{mn} is not empty — calls through the base class work after restarting Play (direct calls work now)");
+                return 0;
+            }
+            var types = wrapper.GetParameters().Select(x => x.ParameterType).Concat(new[] { typeof(void) }).ToArray();
+            var call = Delegate.CreateDelegate(System.Linq.Expressions.Expression.GetDelegateType(types), wrapper);
+            if (!HotFields.overrides.TryGetValue(key, out var list)) HotFields.overrides[key] = list = new List<(Type, Delegate)>();
+            bool fresh = !list.Any(x => x.type == orig);
+            list.RemoveAll(x => x.type == orig);
+            list.Add((orig, call));
+            if (HotFields.hooked.Add(key))
+            {
+                var disp = asm.GetType(p[4])?.GetMethod("D");
+                if (disp == null || !Detour.Redirect(baseImpl, disp)) { HotFields.hooked.Remove(key); bad.Add($"RESTART: {orig.Name}.{mn}: could not hook up the override"); return 0; }
+            }
+            // Objects already running: new OnStartClient/OnStartServer — once, now.
+            if (fresh && argc == 0 && startLike.TryGetValue(mn, out var cond))
+                foreach (var o in Object.FindObjectsByType(orig, FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+                    if (orig.GetProperty(cond)?.GetValue(o) is bool b && b)
+                        try { call.DynamicInvoke(o); } catch (Exception e) { Debug.LogException(e.InnerException ?? e, o); }
+            return 1;
+        }
+
+        // ── Play restart on request from the agent (or a button): exit, let Unity compile, enter again ──
+        public const string RestartFile = "Library/FlexLabLive/restart-play";
+        const string ReenterKey = "FlexLab.Hot.Reenter", OptionsKey = "FlexLab.Hot.PlayOptions";
+
+        static void RestoreOptions()
+        {
+            var o = SessionState.GetString(OptionsKey, "");
+            if (o.Length == 0) return;
+            SessionState.EraseString(OptionsKey);
+            var q = o.Split('|');
+            EditorSettings.enterPlayModeOptionsEnabled = q[0] == "1";
+            EditorSettings.enterPlayModeOptions = (EnterPlayModeOptions)int.Parse(q[1]);
+        }
+
+        static void WatchRestart()
+        {
+            if (File.Exists(RestartFile))
+            {
+                try { File.Delete(RestartFile); } catch { }
+                if (EditorApplication.isPlaying)
+                {
+                    try { HotState.Capture(); } catch (Exception e) { Debug.LogWarning("[hot] could not save the game state: " + e.Message); }
+                    SessionState.SetBool(ReenterKey, true);
+                    Report("RESTARTING", "restarting Play: exiting, Unity compiles the code, entering again", new string[0]);
+                    EditorApplication.ExitPlaymode();
+                }
+                else EditorApplication.EnterPlaymode();
+            }
+            if (!EditorApplication.isPlaying && !EditorApplication.isPlayingOrWillChangePlaymode && SessionState.GetBool(ReenterKey, false)
+                && !EditorApplication.isCompiling && !EditorApplication.isUpdating && EditorApplication.timeSinceStartup - exitedAt > 2)
+            {
+                SessionState.SetBool(ReenterKey, false);
+                if (compileFailed) Report("ERROR", "Play not started: Unity could not compile the code (errors below)", compileErrors);
+                else
+                {
+                    // The domain was just reloaded by the compile — a second reload on entering Play adds nothing: skip it
+                    // (only for this entry; project settings are restored right after).
+                    if (!EditorSettings.enterPlayModeOptionsEnabled || (EditorSettings.enterPlayModeOptions & EnterPlayModeOptions.DisableDomainReload) == 0)
+                    {
+                        SessionState.SetString(OptionsKey, (EditorSettings.enterPlayModeOptionsEnabled ? "1" : "0") + "|" + (int)EditorSettings.enterPlayModeOptions);
+                        EditorSettings.enterPlayModeOptionsEnabled = true;
+                        EditorSettings.enterPlayModeOptions |= EnterPlayModeOptions.DisableDomainReload;
+                    }
+                    EditorApplication.EnterPlaymode();
+                }
+            }
+        }
+
+        // ── result of a normal Unity compile (outside Play) — into the same file for the agent ──
+        static readonly List<string> compileErrors = new();
+        static bool compileFailed; static double lastCompile, exitedAt;
+        static void CompileStarted(object _) { compileErrors.Clear(); compileFailed = false; }
+        static void AssemblyCompiled(string asm, UnityEditor.Compilation.CompilerMessage[] msgs)
+        {
+            foreach (var m in msgs.Where(m => m.type == UnityEditor.Compilation.CompilerMessageType.Error)) { compileErrors.Add(m.message); compileFailed = true; }
+        }
+        static void CompileFinished(object _)
+        {
+            lastCompile = EditorApplication.timeSinceStartup;
+            if (EditorApplication.isPlaying) return;
+            if (compileFailed) Report("ERROR", "Unity could not compile the code — fix the errors (Unity will recompile by itself)", compileErrors.Take(30));
+            else Report("OK", "Unity compiled the code" + (SessionState.GetBool(ReenterKey, false) ? ", entering Play" : ""), new string[0]);
+        }
+
+        static void RedirectHot(Type old, Type hot)
+        {
+            var hm = hot.GetMethods(All).Where(m => !m.IsAbstract && !m.ContainsGenericParameters).ToList();
+            foreach (var m in old.GetMethods(All))
+            {
+                if (m.IsAbstract || m.ContainsGenericParameters || m.Name.StartsWith("<") || m.GetMethodBody() == null) continue;
+                var twin = hm.FirstOrDefault(h => h.Name == m.Name && h.IsStatic == m.IsStatic && Equivalent(m.ReturnType, h.ReturnType) && Same(m.GetParameters(), h.GetParameters()));
+                if (twin != null) Detour.Redirect(m, twin);
+            }
+        }
+
+        static bool Networked(Type t)
+        {
+            for (; t != null; t = t.BaseType) if (t.FullName == "FishNet.Object.NetworkBehaviour") return true;
+            return false;
+        }
+
+        // Old and new type are "the same" for layout and signatures: equal, a pair from this assembly, or built from such.
+        static readonly Dictionary<Type, Type> twins = new();
+        static bool Equivalent(Type a, Type b)
+        {
+            if (a == b) return true;
+            if (a == null || b == null) return false;
+            if (twins.TryGetValue(a, out var t) && t == b) return true;
+            if ((a.IsByRef && b.IsByRef) || (a.IsPointer && b.IsPointer) || (a.IsArray && b.IsArray && a.GetArrayRank() == b.GetArrayRank()))
+                return Equivalent(a.GetElementType(), b.GetElementType());
+            if (a.IsGenericType && b.IsGenericType && !a.IsGenericTypeDefinition && !b.IsGenericTypeDefinition)
+            {
+                if (a.GetGenericTypeDefinition() != b.GetGenericTypeDefinition()) return false;
+                var x = a.GetGenericArguments(); var y = b.GetGenericArguments();
+                return x.Length == y.Length && x.Zip(y, Equivalent).All(z => z);
+            }
+            return false;
+        }
+
+        static readonly string[] Messages =
+        {
+            "Awake", "OnEnable", "Start", "OnDisable", "OnDestroy",
+            "OnTriggerEnter", "OnTriggerStay", "OnTriggerExit", "OnCollisionEnter", "OnCollisionStay", "OnCollisionExit",
+            "OnTriggerEnter2D", "OnTriggerStay2D", "OnTriggerExit2D", "OnCollisionEnter2D", "OnCollisionStay2D", "OnCollisionExit2D",
+            "OnControllerColliderHit", "OnParticleCollision", "OnJointBreak",
+            "OnMouseDown", "OnMouseUp", "OnMouseUpAsButton", "OnMouseEnter", "OnMouseExit", "OnMouseOver", "OnMouseDrag",
+            "OnBecameVisible", "OnBecameInvisible", "OnApplicationFocus", "OnApplicationPause", "OnTransformParentChanged", "OnTransformChildrenChanged",
+        };
+        static readonly Dictionary<Type, Dictionary<string, Action<object, object>>> messages = new();
+        static readonly HashSet<Component> attached = new();
+        static readonly Dictionary<MonoBehaviour, List<Component>> proxyTargets = new();
+        static readonly HashSet<MonoBehaviour> proxyStarted = new();
+        static double proxyAt;
+        static Type proxyType;
+
+        /// The relay (FlexLab.Live.HotRuntime.HotMessages) got a message — pass it to the new class versions on this object.
+        public static void Send(MonoBehaviour p, string msg, object arg)
+        {
+            if (msg == "Start") proxyStarted.Add(p);
+            if (!proxyTargets.TryGetValue(p, out var targets)) return;
+            foreach (var c in targets)
+            {
+                if (!c) continue;
+                for (var t = c.GetType(); t != null && t != typeof(MonoBehaviour); t = t.BaseType)
+                    if (messages.TryGetValue(t, out var reg) && reg.TryGetValue(msg, out var a)) { Call(a, c, arg); break; }
+            }
+        }
+
+        static void Call(Action<object, object> a, object target, object arg)
+        {
+            try { a(target, arg); }
+            catch (Exception e) { if (EditorApplication.timeSinceStartup - lastError > 1) { lastError = EditorApplication.timeSinceStartup; Debug.LogException(e, target as Object); } }
+        }
+
+        // Objects with new messages (and ones created later) get the relay; new Awake/OnEnable run right away, Start comes from the relay.
+        static void AttachProxies()
+        {
+            if (messages.Count == 0 || EditorApplication.timeSinceStartup - proxyAt < 0.1) return;
+            proxyAt = EditorApplication.timeSinceStartup;
+            foreach (var kv in messages.ToArray())
+                foreach (var o in Object.FindObjectsByType(kv.Key, FindObjectsInactive.Include, FindObjectsSortMode.None))
+                {
+                    var c = (Component)o;
+                    if (!c || !attached.Add(c)) continue;
+                    var pt = ProxyType();
+                    if (pt == null) return;
+                    var p = (MonoBehaviour)c.GetComponent(pt);
+                    if (!p) { p = (MonoBehaviour)c.gameObject.AddComponent(pt); p.hideFlags = HideFlags.HideInInspector | HideFlags.DontSave; proxyTargets[p] = new List<Component>(); }
+                    proxyTargets[p].Add(c);
+                    if (kv.Value.TryGetValue("Awake", out var aw)) Call(aw, c, null);
+                    if (kv.Value.TryGetValue("OnEnable", out var en) && ((Behaviour)c).isActiveAndEnabled) Call(en, c, null);
+                    if (proxyStarted.Contains(p) && kv.Value.TryGetValue("Start", out var st)) Call(st, c, null);
+                }
+        }
+
+        // ── bridge to FishNet for new RPCs (compiled only if the project has FishNet) ──
+        static string netDll; static Type netType; static bool netTried; static double netPrepAt;
+
+        static Type NetBridge()
+        {
+            if (netType != null || netTried) return netType;
+            netTried = true;
+            if (!AppDomain.CurrentDomain.GetAssemblies().Any(a => a.GetName().Name == "FishNet.Runtime")) return null;
+            try
+            {
+                var src = File.ReadAllText(Path.Combine(PackageDir(), "Editor", "Hot", "Compiler~", "HotNet.cs"));
+                var dll = Path.GetFullPath(Path.Combine("Library", "FlexLabLive", "HotNet-" + Hash(src + Application.unityVersion) + ".dll"));
+                if (!File.Exists(dll))
+                {
+                    Roslyn.Load();
+                    var err = Roslyn.Build(src, References().Concat(Roslyn.Files).ToArray(), dll, "FlexLabHotNet");
+                    if (err != null) { Debug.LogWarning("[hot] FishNet bridge did not compile (new RPCs need a restart): " + err); return null; }
+                }
+                netType = Assembly.Load(File.ReadAllBytes(dll)).GetType("FlexLab.Live.HotRuntime.HotNet");
+                netDll = dll;
+                netType.GetField("Receive").SetValue(null, new Func<object, string, object, object, bool>(NetReceive));
+            }
+            catch (Exception e) { Debug.LogWarning("[hot] FishNet bridge: " + e.Message); }
+            return netType;
+        }
+
+        static readonly Dictionary<(Type, string), MethodInfo> rpcRecv = new();
+        static bool NetReceive(object self, string method, object reader, object conn)
+        {
+            for (var t = self.GetType(); t != null; t = t.BaseType)
+            {
+                // Brand-new class (not in the game assembly) — its RPCs are in the class itself.
+                var hot = latest.TryGetValue(t, out var h) ? h : t.Assembly.GetName().Name.StartsWith("FlexLabHot") ? t : null;
+                if (hot == null) continue;
+                if (!rpcRecv.TryGetValue((hot, method), out var m))
+                    rpcRecv[(hot, method)] = m = hot.GetMethod("__rpcrecv_" + method, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                if (m == null) continue;
+                m.Invoke(null, new[] { self, reader, conn });
+                return true;
+            }
+            return false;
+        }
+
+        static void PrepareNet()
+        {
+            if (netType == null || EditorApplication.timeSinceStartup - netPrepAt < 1) return;
+            netPrepAt = EditorApplication.timeSinceStartup;
+            try { netType.GetMethod("Prepare").Invoke(null, null); } catch { }
+        }
+
+        static Type ProxyType()
+        {
+            if (proxyType != null) return proxyType;
+            try
+            {
+                var src = File.ReadAllText(Path.Combine(PackageDir(), "Editor", "Hot", "Compiler~", "HotMessages.cs"));
+                var dll = Path.Combine("Library", "FlexLabLive", "HotMessages-" + Hash(src + Application.unityVersion) + ".dll");
+                if (!File.Exists(dll))
+                {
+                    Roslyn.Load();
+                    var err = Roslyn.Build(src, References().Concat(Roslyn.Files).ToArray(), dll, "FlexLabHotMessages");
+                    if (err != null) { Debug.LogWarning("[hot] message relay did not compile: " + err); return null; }
+                }
+                proxyType = Assembly.Load(File.ReadAllBytes(dll)).GetType("FlexLab.Live.HotRuntime.HotMessages");
+            }
+            catch (Exception e) { Debug.LogWarning("[hot] message relay: " + e.Message); }
+            return proxyType;
+        }
+
+        static Action<object, object> Invoker2(MethodInfo m)
+        {
+            var ps = m.GetParameters();
+            var dm = new DynamicMethod("hot_msg_" + m.Name, null, new[] { typeof(object), typeof(object) }, m.Module, true);
+            var il = dm.GetILGenerator();
+            il.Emit(OpCodes.Ldarg_0);
+            if (ps.Length == 1)
+            {
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(ps[0].ParameterType.IsValueType ? OpCodes.Unbox_Any : OpCodes.Castclass, ps[0].ParameterType);
+            }
+            il.Emit(OpCodes.Call, m);
+            if (m.ReturnType != typeof(void)) il.Emit(OpCodes.Pop);
+            il.Emit(OpCodes.Ret);
+            return (Action<object, object>)dm.CreateDelegate(typeof(Action<object, object>));
+        }
+
+        static bool HasMessage(Type t, string name)
+        {
+            for (; t != null && t != typeof(MonoBehaviour); t = t.BaseType)
+                if (t.GetMethods(All).Any(m => m.Name == name)) return true;
+            return false;
+        }
+
+        static bool Same(ParameterInfo[] a, ParameterInfo[] b) => a.Length == b.Length && a.Zip(b, (x, y) => Equivalent(x.ParameterType, y.ParameterType)).All(x => x);
+
+        // ── result for the agent: Claude Code / Codex reads the file and sees whether the edit applied and what errors there are ──
+        public const string StatusFile = "Library/FlexLabLive/hot-status.txt";
+        /// kind: OK — applied; RESTART — applied except the RESTART lines (needs a Play restart: RestartFile);
+        /// ERROR — did not compile (the game keeps running the old code); then come errors and notes.
+        internal static void Report(string kind, string status, IEnumerable<string> lines)
+        {
+            lastHead = $"{DateTime.Now:HH:mm:ss} {kind} {status}";
+            lastLines = lines.ToList();
+            WriteStatus();
+        }
+
+        static string lastHead = ""; static List<string> lastLines = new();
+        static void WriteStatus()
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(StatusFile));
+                var sb = new StringBuilder();
+                sb.AppendLine(lastHead);
+                lock (gameErrors)
+                    foreach (var e in gameErrors.Values.OrderByDescending(x => x.count).Take(8))
+                        sb.AppendLine($"GAME_ERROR ({e.count}x{(e.old ? ", also before the edit" : "")}): {e.text}");
+                foreach (var l in lastLines) sb.AppendLine(l);
+                foreach (var src in ExtraStatus.ToList()) { try { foreach (var l in src()) sb.AppendLine(l); } catch { } }
+                File.WriteAllText(StatusFile, sb.ToString());
+            }
+            catch { }
+        }
+
+        // ── game errors after an edit: the agent sees its code failing in the game (not just that it compiled) ──
+        static readonly Dictionary<string, (int count, string text, bool old)> gameErrors = new();
+        static readonly HashSet<string> errorsBefore = new();
+        static volatile bool errorsDirty;
+        static double errorsWrittenAt;
+
+        static void OnLog(string message, string stack, LogType type)
+        {
+            if (type != LogType.Exception && type != LogType.Error && type != LogType.Assert) return;
+            if (message.StartsWith("[hot]") || message.StartsWith("[live]")) return;
+            var where = System.Text.RegularExpressions.Regex.Match(stack ?? "", @"\(at (Assets/[^:)]+):(\d+)\)");
+            var msg = System.Text.RegularExpressions.Regex.Replace(message.Split('\n')[0], @"__hot\d+", "");
+            var text = msg + (where.Success ? $" — {where.Groups[1].Value}:{where.Groups[2].Value}" : "");
+            lock (gameErrors)
+            {
+                gameErrors.TryGetValue(text, out var e);
+                bool old = errorsBefore.Contains(text);
+                gameErrors[text] = (e.count + 1, text, old);
+                if (!old && rollbackArmed) { newErrors++; firstNew ??= text; }
+                if (gameErrors.Count > 200) gameErrors.Remove(gameErrors.Keys.First());
+            }
+            errorsDirty = true;
+        }
+
+        // ── auto-rollback: an edit that makes the game spew new errors right away is undone automatically ──
+        public static bool AutoRollback { get => EditorPrefs.GetBool("FlexLab.Hot.AutoRollback", true); set => EditorPrefs.SetBool("FlexLab.Hot.AutoRollback", value); }
+        static double appliedAt; static int newErrors; static string firstNew; static bool rollbackArmed;
+
+        static void CheckRollback()
+        {
+            if (!rollbackArmed) return;
+            if (EditorApplication.timeSinceStartup - appliedAt > 3) { rollbackArmed = false; return; }
+            if (newErrors < 30 || !AutoRollback || !CanUndo) return;
+            rollbackArmed = false;
+            var why = firstNew;
+            LastRollbackAt = EditorApplication.timeSinceStartup;
+            UndoLast();
+            rollbackReason = $"ROLLBACK: the edit caused errors right away ({newErrors} in {(EditorApplication.timeSinceStartup - appliedAt):F1} s) — rolled back: {why}";
+            Debug.LogWarning("[hot] " + rollbackReason);
+        }
+        static string rollbackReason;
+        /// When the last auto-rollback happened (FlexLab doesn't send teammates an edit that triggered one).
+        public static double LastRollbackAt { get; private set; } = -1;
+
+        /// New edit: errors are counted from scratch (earlier ones are marked "also before the edit").
+        static void ResetGameErrors()
+        {
+            lock (gameErrors) { foreach (var k in gameErrors.Keys) errorsBefore.Add(k); gameErrors.Clear(); }
+        }
+
+        static void FlushGameErrors()
+        {
+            if (!errorsDirty || EditorApplication.timeSinceStartup - errorsWrittenAt < 0.5) return;
+            errorsDirty = false; errorsWrittenAt = EditorApplication.timeSinceStartup;
+            WriteStatus();
+        }
+
+        static Action<object> Invoker(MethodInfo m)
+        {
+            var dm = new DynamicMethod("hot_call_" + m.Name, null, new[] { typeof(object) }, m.Module, true);
+            var il = dm.GetILGenerator();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, m);
+            il.Emit(OpCodes.Ret);
+            return (Action<object>)dm.CreateDelegate(typeof(Action<object>));
+        }
+
+        // ── our own Update/LateUpdate/FixedUpdate for new methods ──
+        struct HotUpdate { } struct HotLate { } struct HotFixed { } struct HotFrame { }
+
+        static void InstallLoop(bool on)
+        {
+            var root = PlayerLoop.GetCurrentPlayerLoop();
+            for (int i = 0; i < root.subSystemList.Length; i++)
+            {
+                var sys = root.subSystemList[i];
+                var list = sys.subSystemList?.Where(s => s.type != typeof(HotUpdate) && s.type != typeof(HotLate) && s.type != typeof(HotFixed) && s.type != typeof(HotFrame)).ToList() ?? new List<PlayerLoopSystem>();
+                if (on)
+                {
+                    if (sys.type == typeof(UnityEngine.PlayerLoop.Initialization)) list.Insert(0, new PlayerLoopSystem { type = typeof(HotFrame), updateDelegate = HotFields.NewFrame });
+                    if (sys.type == typeof(UnityEngine.PlayerLoop.Update)) list.Add(new PlayerLoopSystem { type = typeof(HotUpdate), updateDelegate = () => Run("Update") });
+                    else if (sys.type == typeof(UnityEngine.PlayerLoop.PreLateUpdate)) list.Add(new PlayerLoopSystem { type = typeof(HotLate), updateDelegate = () => Run("LateUpdate") });
+                    else if (sys.type == typeof(UnityEngine.PlayerLoop.FixedUpdate)) list.Add(new PlayerLoopSystem { type = typeof(HotFixed), updateDelegate = () => Run("FixedUpdate") });
+                }
+                sys.subSystemList = list.ToArray();
+                root.subSystemList[i] = sys;
+            }
+            PlayerLoop.SetPlayerLoop(root);
+        }
+
+        static double lastError;
+        static void Run(string loop)
+        {
+            if (loop == "Update" && EditorApplication.isPlaying) { AttachProxies(); PrepareNet(); }
+            if (runners.Count == 0 || !EditorApplication.isPlaying || EditorApplication.isPaused) return;
+            foreach (var kv in runners)
+            {
+                if (kv.Key.Item2 != loop) continue;
+                var type = kv.Key.Item1;
+                if (!instances.TryGetValue(type, out var c) || EditorApplication.timeSinceStartup - c.at > 0.5)
+                    instances[type] = c = (EditorApplication.timeSinceStartup, Object.FindObjectsByType(type, FindObjectsInactive.Exclude, FindObjectsSortMode.None));
+                foreach (var o in c.list)
+                {
+                    if (o is not Behaviour b || !b || !b.isActiveAndEnabled) continue;
+                    try { kv.Value(o); }
+                    catch (Exception e)
+                    {
+                        if (EditorApplication.timeSinceStartup - lastError > 1) { lastError = EditorApplication.timeSinceStartup; Debug.LogException(e, o); }
+                    }
+                }
+            }
+        }
+
+        // ── game reference assemblies (internal access) ──
+        static readonly Dictionary<string, string> refAsms = new();           // assembly name → path of the reference copy
+        static readonly HashSet<string> refTried = new();
+        static Dictionary<string, (string[] files, string[] defines, bool unsafeCode)> asmInfo;
+        static Dictionary<string, string> snapshot;
+        static readonly HashSet<string> editorFiles = new();                 // files of editor assemblies — not the game                          // sources on entering Play (before edits)
+        static System.Threading.Tasks.Task snapshotTask;
+
+        static void Snapshot()
+        {
+            try
+            {
+                asmInfo = new();
+                foreach (var a in UnityEditor.Compilation.CompilationPipeline.GetAssemblies(UnityEditor.Compilation.AssembliesType.Editor))
+                {
+                    var files = a.sourceFiles.Where(f => f.StartsWith("Assets/")).ToArray();
+                    if (files.Length == 0 || files.Length != a.sourceFiles.Length) continue;
+                    asmInfo[a.name] = (files, a.defines, a.compilerOptions.AllowUnsafeCode);
+                    if ((a.flags & UnityEditor.Compilation.AssemblyFlags.EditorAssembly) != 0) foreach (var f in files) editorFiles.Add(f);
+                }
+                var all = asmInfo.Values.SelectMany(v => v.files).ToArray();
+                snapshotTask = System.Threading.Tasks.Task.Run(() =>
+                {
+                    var d = new Dictionary<string, string>();
+                    foreach (var f in all) try { d[f] = File.ReadAllText(f); } catch { }
+                    snapshot = d;
+                });
+            }
+            catch (Exception e) { Debug.LogWarning("[hot] could not snapshot sources: " + e.Message); }
+        }
+
+        static bool BuildRefs(IEnumerable<string> changed)
+        {
+            if (asmInfo == null || snapshotTask == null) return false;
+            snapshotTask.Wait(10000);
+            if (snapshot == null) return false;
+            var need = asmInfo.Where(kv => kv.Value.files.Intersect(changed).Any() && !refTried.Contains(kv.Key)).Select(kv => kv.Key).ToList();
+            if (need.Count == 0) return false;
+            var build = Compiler().DeclaringType.GetMethod("BuildRef");
+            bool any = false;
+            foreach (var n in need)
+            {
+                refTried.Add(n);
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                var (files, defines, unsafeCode) = asmInfo[n];
+                var dir = Path.GetFullPath(Path.Combine("Library", "FlexLabLive", "Hot", "ref"));
+                Directory.CreateDirectory(dir);
+                var outDll = Path.Combine(dir, n + ".dll");
+                var refs = References().Where(r => Path.GetFileNameWithoutExtension(r) != n).ToArray();
+                var err = (string)build.Invoke(null, new object[] { n, files, files.Select(f => snapshot.TryGetValue(f, out var t) ? t : "").ToArray(), refs, defines, unsafeCode, 5000, outDll });
+                if (err != null) { Debug.LogWarning($"[hot] reference assembly {n} did not compile (internal classes in new code — after Play):\n{err}"); continue; }
+                refAsms[n] = outDll; any = true;
+                Debug.Log($"[hot] reference assembly {n} with internal access: {sw.ElapsedMilliseconds} ms (once per Play)");
+            }
+            return any;
+        }
+
+        // ── compiler ──
+        static MethodInfo compiler;
+
+        static MethodInfo Compiler()
+        {
+            if (compiler != null) return compiler;
+            var src = File.ReadAllText(Path.Combine(PackageDir(), "Editor", "Hot", "Compiler~", "HotCompiler.cs"));
+            Roslyn.Load();
+            var cacheDir = Path.Combine("Library", "FlexLabLive");
+            Directory.CreateDirectory(cacheDir);
+            var cached = Path.Combine(cacheDir, "HotCompiler-" + Hash(src + Application.unityVersion) + ".dll");
+            if (!File.Exists(cached))
+            {
+                var err = Roslyn.Build(src, References().Concat(Roslyn.Files).ToArray(), cached);
+                if (err != null) throw new Exception("hot-edit compiler did not compile:\n" + err);
+            }
+            var asm = Assembly.Load(File.ReadAllBytes(cached));
+            compiler = asm.GetType("FlexLab.Live.HotCompiler.Compiler").GetMethod("Compile");
+            return compiler;
+        }
+
+        static string PackageDir()
+        {
+            var info = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(HotReload).Assembly);
+            return info != null ? info.resolvedPath : Path.GetFullPath("Packages/com.flexlab.live");
+        }
+
+        static List<string> References()
+        {
+            var seen = new HashSet<string>();
+            var list = new List<string>();
+            foreach (var a in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                if (a.IsDynamic) continue;
+                string loc;
+                try { loc = a.Location; } catch { continue; }
+                if (string.IsNullOrEmpty(loc) || !File.Exists(loc)) continue;
+                var n = a.GetName().Name;
+                if (n.StartsWith("FlexLabHot") || n.StartsWith("HotCompiler") || !seen.Add(n)) continue;
+                list.Add(loc);
+            }
+            foreach (var f in Roslyn.Facades()) if (seen.Add(Path.GetFileNameWithoutExtension(f))) list.Add(f);
+            list.AddRange(hotDlls);
+            if (netDll != null) list.Add(netDll);
+            return list.Select(p => refAsms.TryGetValue(Path.GetFileNameWithoutExtension(p), out var r) ? r : p).ToList();
+        }
+
+        static string Hash(string s) { using var sha = SHA256.Create(); return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(s))).Replace("-", "").Substring(0, 16); }
+    }
+}

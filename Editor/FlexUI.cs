@@ -1,0 +1,191 @@
+using System;
+using UnityEditor;
+using UnityEngine;
+
+namespace FlexLab.Live
+{
+    /// The look of the FlexLab windows (FlexLab AI, FlexLab): Claude-like colors, rounded boxes, icons drawn by hand.
+    public static class FlexUI
+    {
+        // ── theme ──
+        public static bool inited, dark;
+        public static Color bg, side, line, text, muted, faint, bubble, field, hover, sel, accent, errBg, errText, green;
+        public static GUIStyle sText, sTitle, sSideTitle, sSideSub, sStep, sMuted, sErr, sInput, sHint, sChip, sGlyph, sArrow, sBig, sBtn;
+        public static Color Hex(string h) { ColorUtility.TryParseHtmlString(h, out var c); return c; }
+        public static GUIStyle S(int size, Color c, bool wrap = true, FontStyle f = FontStyle.Normal, TextAnchor a = TextAnchor.UpperLeft)
+        {
+            var s = new GUIStyle(EditorStyles.label) { fontSize = size, wordWrap = wrap, richText = false, fontStyle = f, alignment = a,
+                padding = new RectOffset(0, 0, 0, 0), margin = new RectOffset(0, 0, 0, 0), border = new RectOffset(0, 0, 0, 0),
+                clipping = TextClipping.Clip, imagePosition = ImagePosition.TextOnly, fixedHeight = 0, stretchHeight = false };
+            foreach (var st in new[] { s.normal, s.hover, s.active, s.focused, s.onNormal, s.onHover, s.onActive, s.onFocused })
+            { st.textColor = c; st.background = null; st.scaledBackgrounds = Array.Empty<Texture2D>(); }
+            return s;
+        }
+        public static void Init()
+        {
+            if (inited && dark == EditorGUIUtility.isProSkin) return;
+            inited = true; bool d = dark = EditorGUIUtility.isProSkin;
+            bg = d ? Hex("#262624") : Hex("#FAF9F5");
+            side = d ? Hex("#1F1E1D") : Hex("#F0EEE6");
+            line = d ? Hex("#3A3935") : Hex("#E0DDD3");
+            text = d ? Hex("#ECEAE4") : Hex("#1F1E1D");
+            muted = d ? Hex("#9C9890") : Hex("#6F6C65");
+            faint = d ? Hex("#6E6B64") : Hex("#A7A399");
+            bubble = d ? Hex("#3A3935") : Hex("#EAE7DD");
+            field = d ? Hex("#30302E") : Hex("#FFFFFF");
+            hover = d ? Hex("#33322F") : Hex("#E7E4DA");
+            sel = d ? Hex("#3B3A36") : Hex("#DFDBCF");
+            accent = Hex("#D97757");
+            errBg = d ? new Color(0.55f, 0.2f, 0.15f, 0.28f) : new Color(0.93f, 0.55f, 0.45f, 0.2f);
+            errText = d ? Hex("#F0A090") : Hex("#A63A22");
+            green = Hex("#6CC27A");
+            sText = S(13, text); sTitle = S(13, text, false, FontStyle.Bold, TextAnchor.MiddleLeft);
+            sSideTitle = S(12, text, false); sSideSub = S(10, muted, false);
+            sStep = S(11, muted, false, FontStyle.Normal, TextAnchor.MiddleLeft); sMuted = S(11, muted, true);
+            sErr = S(12, errText); sInput = S(13, text); sHint = S(13, faint, false);
+            sChip = S(11, muted, false, FontStyle.Normal, TextAnchor.MiddleLeft);
+            sGlyph = S(14, accent, false, FontStyle.Bold, TextAnchor.UpperLeft);
+            sArrow = S(15, Color.white, false, FontStyle.Bold, TextAnchor.MiddleCenter);
+            sBig = S(44, new Color(accent.r, accent.g, accent.b, 0.18f), false, FontStyle.Normal, TextAnchor.MiddleCenter);
+            sBtn = S(12, text, false, FontStyle.Bold, TextAnchor.MiddleCenter);
+        }
+
+        // ── drawing ──
+        public static bool Paint => Event.current.type == EventType.Repaint;
+        public static void Box(Rect r, Color c, float radius) { if (Paint && c.a > 0) GUI.DrawTexture(r, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0, c, 0, radius); }
+        public static void Frame(Rect r, Color c, float radius, float w = 1) { if (Paint) GUI.DrawTexture(r, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0, c, w, radius); }
+        public static bool Over(Rect r) => r.Contains(Event.current.mousePosition);
+        public static Rect Center(Rect r, float w, float h) => new(r.center.x - w / 2, r.center.y - h / 2, w, h);
+
+        public static void IconSidebar(Rect r, Color c) { var b = Center(r, 16, 13); Frame(b, c, 3, 1.4f); Box(new Rect(b.x + 5, b.y + 1, 1.4f, b.height - 2), c, 0); }
+        public static void IconPlus(Rect r, Color c) { Box(Center(r, 12, 1.6f), c, 0.8f); Box(Center(r, 1.6f, 12), c, 0.8f); }
+        /// A git commit: a dot on a line.
+        public static void IconCommit(Rect r, Color c) { Box(Center(r, 16, 1.6f), c, 0.8f); var o = Center(r, 8, 8); Box(o, bg, 4); Frame(o, c, 4, 1.6f); }
+        public static bool IconButton(Rect r, Action<Rect, Color> icon, string tip)
+        {
+            bool hov = Over(r);
+            if (hov) Box(r, hover, 7);
+            icon(r, hov ? text : muted);
+            return GUI.Button(r, new GUIContent("", tip), GUIStyle.none) && Event.current.button == 0;   // a right-click is not a click here
+        }
+        /// Microphone, drawn smooth (a small texture made once from shapes, tinted when drawn).
+        static Texture2D micTex;
+        public static void IconMic(Rect r, Color c)
+        {
+            micTex ??= Shape(64, p =>
+            {
+                float body = Seg(p, new Vector2(0, 0.08f), new Vector2(0, 0.48f)) - 0.2f;                      // capsule
+                var cc = new Vector2(0, 0.2f); float arc;
+                if (p.y <= cc.y) arc = Mathf.Abs((p - cc).magnitude - 0.44f) - 0.065f;                          // the cup under it
+                else arc = Mathf.Min((p - new Vector2(-0.44f, cc.y)).magnitude, (p - new Vector2(0.44f, cc.y)).magnitude) - 0.065f;
+                float stem = Seg(p, new Vector2(0, -0.24f), new Vector2(0, -0.58f)) - 0.065f;
+                float foot = Seg(p, new Vector2(-0.24f, -0.6f), new Vector2(0.24f, -0.6f)) - 0.065f;
+                return Mathf.Min(Mathf.Min(body, arc), Mathf.Min(stem, foot));
+            });
+            if (Paint) GUI.DrawTexture(Center(r, 18, 18), micTex, ScaleMode.StretchToFill, true, 0, c, 0, 0);
+        }
+        /// A scene object: a small cube.
+        static Texture2D cubeTex;
+        public static void IconObject(Rect r, Color c)
+        {
+            cubeTex ??= Shape(64, p =>
+            {
+                // outline of a hexagon (cube seen from a corner) plus the three inner edges
+                float hex = float.MaxValue; var v = new Vector2[6];
+                for (int i = 0; i < 6; i++) { float a = Mathf.PI / 2 + i * Mathf.PI / 3; v[i] = new Vector2(Mathf.Cos(a), Mathf.Sin(a)) * 0.78f; }
+                for (int i = 0; i < 6; i++) hex = Mathf.Min(hex, Seg(p, v[i], v[(i + 1) % 6]));
+                float inner = Mathf.Min(Seg(p, Vector2.zero, v[0]), Mathf.Min(Seg(p, Vector2.zero, v[2]), Seg(p, Vector2.zero, v[4])));
+                return Mathf.Min(hex, inner) - 0.07f;
+            });
+            if (Paint) GUI.DrawTexture(Center(r, 16, 16), cubeTex, ScaleMode.StretchToFill, true, 0, c, 0, 0);
+        }
+        /// The FlexLab test tube: a tilted glass with liquid and a bubble.
+        static Texture2D tubeTex, tubeTab;
+        static float Tube(Vector2 q)
+        {
+            float a = -32 * Mathf.Deg2Rad;   // tilt to the right
+            var p = new Vector2(q.x * Mathf.Cos(a) - q.y * Mathf.Sin(a), q.x * Mathf.Sin(a) + q.y * Mathf.Cos(a));
+            Vector2 bottom = new(0, -0.5f), top = new(0, 0.6f);
+            float d = Seg(p, bottom, top);
+            float glass = p.y > 0.6f ? float.MaxValue : Mathf.Abs(d - 0.24f) - 0.065f;                       // open-top tube
+            float rim = Seg(p, new Vector2(-0.34f, 0.62f), new Vector2(0.34f, 0.62f)) - 0.07f;
+            float liquid = Mathf.Max(d - 0.13f, p.y + 0.02f);                                                   // lower half filled
+            float bubble = Mathf.Abs((p - new Vector2(0.02f, 0.2f)).magnitude - 0.055f) - 0.03f;
+            return Mathf.Min(Mathf.Min(glass, rim), Mathf.Min(liquid, bubble));
+        }
+        public static void IconTube(Rect r, Color c, float size = 18)
+        {
+            tubeTex ??= Shape(96, Tube);
+            if (Paint) GUI.DrawTexture(Center(r, size, size), tubeTex, ScaleMode.StretchToFill, true, 0, c, 0, 0);
+        }
+        /// For the window tab: already orange (a tab icon isn't tinted).
+        public static Texture2D TubeTab => tubeTab ? tubeTab : tubeTab = Shape(64, Tube, Hex("#D97757"));
+
+        static float Seg(Vector2 p, Vector2 a, Vector2 b) { var ab = b - a; float t = Mathf.Clamp01(Vector2.Dot(p - a, ab) / ab.sqrMagnitude); return (p - (a + ab * t)).magnitude; }
+        /// A white texture from a distance function (−1…1 square, y up): inside where it is below 0, with soft edges.
+        static Texture2D Shape(int size, Func<Vector2, float> sdf, Color? tint = null)
+        {
+            var t = new Texture2D(size, size, TextureFormat.RGBA32, false) { hideFlags = HideFlags.HideAndDontSave, filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
+            var px = new Color32[size * size];
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    var p = new Vector2((x + 0.5f) / size * 2 - 1, (y + 0.5f) / size * 2 - 1);
+                    var a = Mathf.Clamp01(0.5f - sdf(p) * size / 2);
+                    var c = tint ?? Color.white; px[y * size + x] = new Color(c.r, c.g, c.b, a);
+                }
+            t.SetPixels32(px); t.Apply();
+            return t;
+        }
+        public static void IconClose(Rect r, Color c)
+        {
+            // an × from small squares along the two diagonals
+            for (int i = -3; i <= 3; i++) { Box(new Rect(r.center.x + i - 0.8f, r.center.y + i - 0.8f, 1.6f, 1.6f), c, 0.8f); Box(new Rect(r.center.x + i - 0.8f, r.center.y - i - 0.8f, 1.6f, 1.6f), c, 0.8f); }
+        }
+        public static void IconFile(Rect r, Color c) { var b = Center(r, 10, 13); Frame(b, c, 2, 1.3f); Box(new Rect(b.x + 2.5f, b.y + 4, 5, 1.2f), c, 0); Box(new Rect(b.x + 2.5f, b.y + 7, 5, 1.2f), c, 0); }
+        public static void IconFolder(Rect r, Color c) { var b = Center(r, 14, 10); b.y += 1; Frame(b, c, 2, 1.3f); Box(new Rect(b.x, b.y - 2.5f, 6, 3), c, 1.2f); }
+
+        /// A switch like on a phone; the whole row is clickable. Returns the new value.
+        public static bool Switch(Rect row, string label, bool on, string tip = null)
+        {
+            bool hov = Over(row);
+            if (hov) Box(row, hover, 8);
+            var track = new Rect(row.xMax - 40, row.center.y - 9, 32, 18);
+            Box(track, on ? accent : (dark ? Hex("#4A4945") : Hex("#CFCBC0")), 9);
+            Box(new Rect(on ? track.xMax - 16 : track.x + 2, track.y + 2, 14, 14), Color.white, 7);
+            var st = new GUIStyle(sSideTitle) { wordWrap = true, alignment = TextAnchor.MiddleLeft, fontSize = 12 };
+            GUI.Label(new Rect(row.x + 10, row.y, row.width - 60, row.height), new GUIContent(label, tip), st);
+            return GUI.Button(row, GUIContent.none, GUIStyle.none) ? !on : on;
+        }
+
+        /// A rounded text field with a label above. Password fields hide the text.
+        public static string Field(Rect r, string label, string value, bool password = false)
+        {
+            GUI.Label(new Rect(r.x + 2, r.y, r.width, 16), label, sSideSub);
+            var box = new Rect(r.x, r.y + 17, r.width, r.height - 17);
+            Box(box, field, 8); Frame(box, line, 8);
+            var st = new GUIStyle(sInput) { fontSize = 12, wordWrap = false, alignment = TextAnchor.MiddleLeft };
+            var inner = new Rect(box.x + 9, box.y, box.width - 18, box.height);
+            return password ? EditorGUI.PasswordField(inner, value, st) : EditorGUI.TextField(inner, value, st);
+        }
+
+        /// One line of text that fits the width, with "…" at the end.
+        public static string Fit(string s, GUIStyle st, float w)
+        {
+            if (st.CalcSize(new GUIContent(s)).x <= w) return s;
+            int lo = 0, hi = s.Length;
+            while (lo < hi) { int m = (lo + hi + 1) / 2; if (st.CalcSize(new GUIContent(s.Substring(0, m).TrimEnd() + "…")).x <= w) lo = m; else hi = m - 1; }
+            return s.Substring(0, lo).TrimEnd() + "…";
+        }
+
+        public static bool Pill(Rect r, string label, bool primary)
+        {
+            bool hov = Over(r);
+            Box(r, primary ? (hov ? Color.Lerp(accent, Color.white, 0.12f) : accent) : (hov ? sel : hover), 9);
+            var st = new GUIStyle(sBtn); st.normal.textColor = primary ? Color.white : text;
+            GUI.Label(r, label, st);
+            return GUI.Button(r, GUIContent.none, GUIStyle.none);
+        }
+
+    }
+}

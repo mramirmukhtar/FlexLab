@@ -1,0 +1,14 @@
+{
+    "name": "FlexLab.Live.Input",
+    "rootNamespace": "FlexLab.Live",
+    "references": ["Unity.InputSystem"],
+    "includePlatforms": ["Editor"],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": ["FLEXLAB_INPUT"],
+    "versionDefines": [{ "name": "com.unity.inputsystem", "expression": "1.0.0", "define": "FLEXLAB_INPUT" }],
+    "noEngineReferences": false
+}

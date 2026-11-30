@@ -1,0 +1,107 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using UnityEngine;
+
+namespace FlexLab.Live
+{
+    /// Small bridges to the operating system: files and pictures on the clipboard.
+    public static class FlexSystem
+    {
+        static bool Windows => Application.platform == RuntimePlatform.WindowsEditor;
+        static bool Mac => Application.platform == RuntimePlatform.OSXEditor;
+
+        // ── clipboard ──
+        /// Files or a picture on the clipboard (copied in Finder/Explorer, a screenshot, an image copied in a browser).
+        /// A picture is saved as PNG into `saveDir`. Empty list — there is only text (or nothing).
+        // ── a quick look at the clipboard, in-process (no script): are there files or a picture at all? ──
+        [DllImport("/usr/lib/libobjc.A.dylib")] static extern IntPtr objc_getClass(string name);
+        [DllImport("/usr/lib/libobjc.A.dylib")] static extern IntPtr sel_registerName(string name);
+        [DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")] static extern IntPtr Msg(IntPtr r, IntPtr sel);
+        [DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")] static extern ulong MsgU(IntPtr r, IntPtr sel);
+        [DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")] static extern IntPtr MsgAt(IntPtr r, IntPtr sel, ulong i);
+        [DllImport("user32.dll")] static extern bool IsClipboardFormatAvailable(uint format);
+        [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
+
+        /// True if the clipboard may hold files or a picture (only then the slower script runs).
+        public static bool ClipboardHasFilesOrImage()
+        {
+            try
+            {
+                if (Windows) return IsClipboardFormatAvailable(15) || IsClipboardFormatAvailable(8) || IsClipboardFormatAvailable(17);   // files, picture
+                if (!Mac) return false;
+                var pb = Msg(objc_getClass("NSPasteboard"), sel_registerName("generalPasteboard"));
+                var types = Msg(pb, sel_registerName("types"));
+                if (types == IntPtr.Zero) return false;
+                ulong n = MsgU(types, sel_registerName("count"));
+                for (ulong i = 0; i < n; i++)
+                {
+                    var t = Marshal.PtrToStringAnsi(Msg(MsgAt(types, sel_registerName("objectAtIndex:"), i), sel_registerName("UTF8String"))) ?? "";
+                    if (t == "public.file-url" || t == "public.png" || t == "public.tiff" || t == "NSFilenamesPboardType") return true;
+                }
+                return false;
+            }
+            catch { return true; }   // can't tell — let the script look
+        }
+        /// Changes every time something is copied (Windows) — to wait for a new screenshot without running scripts.
+        public static uint ClipboardVersion() { try { return Windows ? GetClipboardSequenceNumber() : 0; } catch { return 0; } }
+
+        public static List<string> ClipboardFiles(string saveDir)
+        {
+            if (!ClipboardHasFilesOrImage()) return new List<string>();
+            var png = Path.GetFullPath(Path.Combine(saveDir, $"pasted-{DateTime.Now:HHmmss-fff}.png"));
+            Directory.CreateDirectory(saveDir);
+            string outText = null;
+            try
+            {
+                if (Mac)
+                {
+                    const string js = @"ObjC.import('AppKit');
+function run(argv){
+  var pb=$.NSPasteboard.generalPasteboard, out=[], items=pb.pasteboardItems;
+  for (var i=0;i<items.count;i++){ var u=ObjC.unwrap(items.objectAtIndex(i).stringForType('public.file-url')); if (u) out.push(ObjC.unwrap($.NSURL.URLWithString(u).path)); }
+  if (out.length) return out.join('\n');
+  var d=pb.dataForType('public.png');
+  if (!d || d.isNil()) { var t=pb.dataForType('public.tiff'); if (t && !t.isNil()) d=$.NSBitmapImageRep.imageRepWithData(t).representationUsingTypeProperties(4, $({})); }
+  if (d && !d.isNil()) { d.writeToFileAtomically(argv[0], true); return 'image:'+argv[0]; }
+  return '';
+}";
+                    outText = Run("/usr/bin/osascript", new[] { "-l", "JavaScript", "-e", js, png });
+                }
+                else if (Windows)
+                {
+                    var ps = "Add-Type -AssemblyName System.Windows.Forms; $f=[Windows.Forms.Clipboard]::GetFileDropList(); " +
+                             "if ($f.Count) { $f -join \"`n\" } elseif ([Windows.Forms.Clipboard]::ContainsImage()) { [Windows.Forms.Clipboard]::GetImage().Save('" + png.Replace("'", "''") + "'); 'image:" + png.Replace("'", "''") + "' }";
+                    outText = Run("powershell", new[] { "-NoProfile", "-STA", "-Command", ps });
+                }
+            }
+            catch { }
+            var list = new List<string>();
+            foreach (var l in (outText ?? "").Split('\n').Select(x => x.Trim()).Where(x => x.Length > 0))
+            {
+                var p = l.StartsWith("image:") ? l.Substring(6) : l;
+                if (File.Exists(p) || Directory.Exists(p)) list.Add(p);
+            }
+            return list;
+        }
+
+        static string Run(string exe, string[] args)
+        {
+            string Q(string a) => "\"" + a.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+            var psi = new ProcessStartInfo(exe, string.Join(" ", args.Select(Q)))
+            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8 };
+            using var p = Process.Start(psi);
+            p.ErrorDataReceived += (_, _) => { }; p.BeginErrorReadLine();
+            var read = p.StandardOutput.ReadToEndAsync();
+            if (!read.Wait(5000)) { try { p.Kill(); } catch { } return ""; }   // a stuck script must not freeze Unity
+            p.WaitForExit(1000);
+            return read.Result;
+        }
+
+        public static bool IsImage(string path) => new[] { ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff" }.Contains(Path.GetExtension(path).ToLowerInvariant());
+    }
+}
