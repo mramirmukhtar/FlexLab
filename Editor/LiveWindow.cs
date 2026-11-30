@@ -11,7 +11,7 @@ namespace FlexLab.Live
     /// and history folded below. For game designers and anyone who doesn't want to dig into details. Drawn by hand (FlexUI).
     public class LiveWindow : EditorWindow
     {
-        string address, key, port;
+        string address, key, hostKey, port, joinHint = "";
         Vector2 scroll; float contentH = 600;
         static bool showTeam, showSettings, showLog;
 
@@ -21,15 +21,17 @@ namespace FlexLab.Live
         void OnEnable()
         {
             titleContent = new GUIContent("FlexLab");   // a window kept from an older version still has its old title
-            address = EditorPrefs.GetString("FlexLab.Live.Address", "127.0.0.1");
+            address = EditorPrefs.GetString("FlexLab.Live.Address", "");
+            if (address == "127.0.0.1") address = "";   // the old default: a guest joining itself
             key = EditorPrefs.GetString("FlexLab.Live.Key", "");
+            hostKey = EditorPrefs.GetString("FlexLab.Live.HostKey", key);
             port = EditorPrefs.GetInt("FlexLab.Live.Port", LiveNet.DefaultPort).ToString();
             showTeam = EditorPrefs.GetBool("FlexLab.Live.UI.Team", LiveSession.Active);
             wantsMouseMove = true;
-            LiveSession.Changed += Repaint; CodeGate.Changed += Repaint; LiveAgent.Changed += Repaint; FlexGit.Changed += Repaint; FlexVoice.Changed += Repaint; FlexReport.Changed += Repaint; FlexUpdate.Changed += Repaint; FlexSetup.Changed += Repaint; RoomHistory.Changed += Repaint; FlexTunnel.Changed += Repaint; RoomLink.Changed += Repaint;
+            LiveSession.Changed += Repaint; CodeGate.Changed += Repaint; LiveAgent.Changed += Repaint; FlexGit.Changed += Repaint; FlexVoice.Changed += Repaint; FlexReport.Changed += Repaint; FlexUpdate.Changed += Repaint; FlexSetup.Changed += Repaint; RoomHistory.Changed += Repaint; FlexTunnel.Changed += Repaint;
             EditorApplication.playModeStateChanged += Changed;
         }
-        void OnDisable() { LiveSession.Changed -= Repaint; CodeGate.Changed -= Repaint; LiveAgent.Changed -= Repaint; FlexGit.Changed -= Repaint; FlexVoice.Changed -= Repaint; FlexReport.Changed -= Repaint; FlexUpdate.Changed -= Repaint; FlexSetup.Changed -= Repaint; RoomHistory.Changed -= Repaint; FlexTunnel.Changed -= Repaint; RoomLink.Changed -= Repaint; EditorApplication.playModeStateChanged -= Changed; }
+        void OnDisable() { LiveSession.Changed -= Repaint; CodeGate.Changed -= Repaint; LiveAgent.Changed -= Repaint; FlexGit.Changed -= Repaint; FlexVoice.Changed -= Repaint; FlexReport.Changed -= Repaint; FlexUpdate.Changed -= Repaint; FlexSetup.Changed -= Repaint; RoomHistory.Changed -= Repaint; FlexTunnel.Changed -= Repaint; EditorApplication.playModeStateChanged -= Changed; }
         void Changed(PlayModeStateChange _) => Repaint();
         void OnInspectorUpdate() => Repaint();
 
@@ -140,11 +142,11 @@ namespace FlexLab.Live
             y += 6;
 
             // ── footer: small links ──
-            float fx = x + 4;
+            float fx = x;
             if (Link(ref fx, y, "Feedback")) FeedbackWindow.Open();
             if (Link(ref fx, y, FlexUpdate.Available != null ? "Update" : "Check for updates", FlexUpdate.Available != null)) { if (FlexUpdate.Available != null) FlexUpdate.Update(); else FlexUpdate.CheckNow(); }
             if (Link(ref fx, y, "What's new")) showLog = !showLog;
-            y += 24;
+            y += 38;
             if (FlexReport.Status.Length > 0) y = Hint(x + 4, y, cw - 4, FlexReport.Status);
             if (showLog) foreach (var c in FlexUpdate.Local.Take(3)) y = Hint(x + 4, y + 4, cw - 4, c.version + "\n" + c.text) + 4;
 
@@ -192,15 +194,20 @@ namespace FlexLab.Live
             return btn.Length > 0 && GUI.Button(s, GUIContent.none, GUIStyle.none);
         }
 
-        /// A small text link in a row ("Feedback · Update · What's new"); true when clicked.
+        /// A text button in a row ("Feedback · Update · What's new"): on hover it gets a rounded background and a hand cursor; true when clicked.
         static bool Link(ref float x, float y, string label, bool strong = false)
         {
-            var st = new GUIStyle(sSideSub) { fontSize = 11, normal = { textColor = strong ? accent : muted } };
+            var st = new GUIStyle(sSideSub) { fontSize = 13, alignment = TextAnchor.MiddleCenter, normal = { textColor = strong ? accent : muted } };
             var sz = st.CalcSize(new GUIContent(label));
-            var r = new Rect(x, y, sz.x, 20);
-            if (Over(r)) st.normal.textColor = strong ? Color.Lerp(accent, Color.white, 0.2f) : text;
+            var r = new Rect(x, y, sz.x + 24, 32);
+            EditorGUIUtility.AddCursorRect(r, MouseCursor.Link);
+            if (Over(r))
+            {
+                Box(r, hover, 8); Frame(r, line, 8);
+                st.normal.textColor = strong ? Color.Lerp(accent, Color.white, 0.2f) : text;
+            }
             GUI.Label(r, label, st);
-            x += sz.x + 18;
+            x += r.width + 6;
             return GUI.Button(r, GUIContent.none, GUIStyle.none);
         }
 
@@ -263,18 +270,33 @@ namespace FlexLab.Live
             {
                 var name = Field(new Rect(x, y, cw, 46), "Your name", LiveSession.Name);
                 if (name != LiveSession.Name) EditorPrefs.SetString("FlexLab.Live.Name", name);
-                y += 52;
-                key = Field(new Rect(x, y, cw, 46), "Room key (the same for everyone)", key, true); y += 54;
-                if (Pill(new Rect(x, y, cw, 34), "Join the room of this branch", true)) { Save(); RoomLink.Join(key); }
+                y += 60;
+
+                // Host: set a key, open the room — the code to send appears right here
+                y = Heading(x, y, cw, "Host a room");
+                hostKey = Field(new Rect(x, y, cw, 46), "Room key — make one up, teammates type the same", hostKey, true); y += 54;
+                if (Pill(new Rect(x, y, cw, 34), "Open a room (I'm the host)", true)) { Save(); LiveSession.Start(true, null, Port(), hostKey); if (FlexTunnel.Exe() != null) FlexTunnel.Start(Port()); }
+                y += 42;
+                var slot = new Rect(x, y, cw, 30);
+                Box(slot, field, 8); Frame(slot, line, 8);
+                GUI.Label(new Rect(slot.x + 9, slot.y, slot.width - 18, slot.height), "the room code appears here after you open the room", new GUIStyle(sSideSub) { fontSize = 11, alignment = TextAnchor.MiddleLeft, normal = { textColor = faint } });
+                y += 36;
+                y = Hint(x, y, cw, "Send teammates the room code and the key.") + 14;
+
+                // Join: the code from the host and its key
+                y = Heading(x, y, cw, "Join a room");
+                address = Field(new Rect(x, y, cw, 46), "Room code from the host", address, false, "abc-def-ghi.trycloudflare.com"); y += 54;
+                key = Field(new Rect(x, y, cw, 46), "Room key from the host", key, true); y += 54;
+                if (Pill(new Rect(x, y, cw, 34), "Join the host", true))
+                {
+                    Save();
+                    joinHint = address.Trim().Length == 0 ? "Paste the room code the host sent you." : "";
+                    if (joinHint.Length == 0) LiveSession.Start(false, address.Trim(), Port(), key);
+                }
                 y += 40;
-                if (RoomLink.Status.Length > 0) y = Hint(x, y, cw, RoomLink.Status);
-                if (Pill(new Rect(x, y, cw, 32), "Open a room (I'm the host)", false)) { Save(); LiveSession.Start(true, null, Port(), key); if (FlexTunnel.Exe() != null) FlexTunnel.Start(Port()); }
-                y += 40;
-                address = Field(new Rect(x, y, cw, 46), "Host address, or the room code from the host", address); y += 54;
-                if (Pill(new Rect(x, y, cw, 32), "Join the host", false)) { Save(); LiveSession.Start(false, address.Trim(), Port(), key); }
-                y += 40;
+                if (joinHint.Length > 0) y = Note(x, y, cw, joinHint, Orange) + 6;
                 if (net != null && net.Status.Length > 0) y = Note(x, y, cw, net.Status, Orange) + 6;
-                y = Hint(x, y, cw, "Same branch for everyone. The host's room link is kept in the game's GitHub issues, so teammates join with one click and follow a new host by themselves. Or paste a room code / address below.");
+                y = Hint(x, y, cw, "Everyone on the same branch (git pull first).");
             }
             else
             {
@@ -291,18 +313,12 @@ namespace FlexLab.Live
                 }
                 if (FlexVoice.Status.Length > 0) y = Note(x, y + 2, cw, FlexVoice.Status, Orange) + 4;
                 y += 4;
+                if (net.IsHost) y = Internet(x, y, cw);
                 if (!net.Connected) y = Note(x, y, cw, net.Status, Orange) + 6;
-                if (!net.IsHost && RoomLink.HostGoneFor > 60)
-                {   // the host is gone for a minute: anyone can take over — the room link moves to them, the others follow it
-                    if (Pill(new Rect(x, y, cw, 32), "The host is gone — become the host", true)) RoomLink.BecomeHost(key, Port());
-                    y += 40;
-                }
-                if (RoomLink.Status.Length > 0) y = Hint(x, y, cw, RoomLink.Status);
                 y = Hint(x, y, cw, "Save code, a prefab, a material, data: everyone gets it at once.");
                 foreach (var (who, path) in CodeVersions.Mismatches().Take(5)) y = Note(x, y, cw, $"{who} has a different version of {Path.GetFileName(path)}. Wait until it arrives.", muted) + 6;
                 if (LiveSession.Sync?.LastNote != null) y = Note(x, y, cw, LiveSession.Sync.LastNote, Orange) + 6;
                 if (PlayTogether.Status.Length > 0) y = Hint(x, y, cw, PlayTogether.Status);
-                if (net.IsHost) y = Internet(x, y, cw);
                 if (Pill(new Rect(x, y + 4, cw, 30), net.IsHost ? "Close room" : "Leave room", false)) LiveSession.Stop();
                 y += 40;
             }
@@ -388,6 +404,13 @@ namespace FlexLab.Live
             return y + 10;
         }
 
+        /// A small bold title over a block of the Team panel ("Host a room", "Join a room").
+        static float Heading(float x, float y, float cw, string title)
+        {
+            GUI.Label(new Rect(x + 2, y, cw, 20), title, new GUIStyle(sSideTitle) { fontSize = 13 });
+            return y + 24;
+        }
+
         static float Hint(float x, float y, float cw, string msg)
         {
             var st = new GUIStyle(sSideSub) { wordWrap = true, fontSize = 11 };
@@ -414,6 +437,6 @@ namespace FlexLab.Live
         }
 
         int Port() => int.TryParse(port, out var p) ? p : LiveNet.DefaultPort;
-        void Save() { EditorPrefs.SetString("FlexLab.Live.Address", address); EditorPrefs.SetString("FlexLab.Live.Key", key); EditorPrefs.SetInt("FlexLab.Live.Port", Port()); }
+        void Save() { EditorPrefs.SetString("FlexLab.Live.Address", address); EditorPrefs.SetString("FlexLab.Live.Key", key); EditorPrefs.SetString("FlexLab.Live.HostKey", hostKey); EditorPrefs.SetInt("FlexLab.Live.Port", Port()); }
     }
 }

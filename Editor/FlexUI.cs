@@ -158,14 +158,15 @@ namespace FlexLab.Live
             return GUI.Button(row, GUIContent.none, GUIStyle.none) ? !on : on;
         }
 
-        /// A rounded text field with a label above. Password fields hide the text.
-        public static string Field(Rect r, string label, string value, bool password = false)
+        /// A rounded text field with a label above. Password fields hide the text. An empty field shows the grey placeholder.
+        public static string Field(Rect r, string label, string value, bool password = false, string placeholder = null)
         {
             GUI.Label(new Rect(r.x + 2, r.y, r.width, 16), label, sSideSub);
             var box = new Rect(r.x, r.y + 17, r.width, r.height - 17);
             Box(box, field, 8); Frame(box, line, 8);
             var st = new GUIStyle(sInput) { fontSize = 12, wordWrap = false, alignment = TextAnchor.MiddleLeft };
             var inner = new Rect(box.x + 9, box.y, box.width - 18, box.height);
+            if (string.IsNullOrEmpty(value) && placeholder != null) GUI.Label(inner, placeholder, new GUIStyle(st) { normal = { textColor = faint } });
             return password ? EditorGUI.PasswordField(inner, value, st) : EditorGUI.TextField(inner, value, st);
         }
 

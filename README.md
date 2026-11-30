@@ -134,13 +134,11 @@ if (!string.IsNullOrEmpty(flexJoin)) { /* join as a client at address:port from 
    their commit (and what isn't committed yet) plus a snapshot of each open scene with its unsaved edits — they see exactly what the host
    sees. Their own differing files go to `Library/FlexLabLive/Backups`. Several scenes: edits to a scene you don't have open wait;
    when you open it, it comes from the host as it is now.
-2. One person: **FlexLab → FlexLab → Team → Open a room (I'm the host)** (the host saves the scene). Everyone else: host address → **Join the host**.
-   The room key is the same for everyone. **Over the internet** (Europe, Ukraine, Baku…): the host clicks **Open to the internet**
-   (installs `cloudflared` once with one click; a free Cloudflare quick tunnel, no account) and gets a **room code** like
-   `abc-def-ghi.trycloudflare.com` → **Copy** → sends it with the key; teammates paste the code instead of the host address. Nothing
-   to install for them. Easier: teammates click **Join the room of this branch** — the host's current code is kept in an issue of the
-   game's private GitHub repo ("FlexLab room: <branch>", the key never goes there). If the host is gone for a minute, anyone clicks
-   **The host is gone — become the host**; the link moves to them and the others follow by themselves. (A LAN address or Tailscale `100.x.x.x` still works too.)
+2. One person, **FlexLab → FlexLab → Team → Host a room**: makes up a room key → **Open a room (I'm the host)** (the host saves the scene).
+   The **room code** (`abc-def-ghi.trycloudflare.com`, a free Cloudflare quick tunnel, no account; `cloudflared` installs once with
+   one click) appears right there → **Copy** → send it with the key. It works over the internet (Europe, Ukraine, Baku…) and changes
+   each time the room opens. Everyone else, **Join a room**: paste the code, type the key → **Join the host**. Nothing to install for them.
+   (A LAN address or Tailscale `100.x.x.x` in the code field works too.)
    Voice over the internet goes peer to peer (WebRTC); behind very strict networks it may not connect (no TURN server yet).
 3. Work as usual: code, Inspector, Prefab Mode, Scene. Save — everyone has it.
 4. The **host** clicks **Save to git** (a local commit — FlexLab never pushes; for everyone else Ctrl+S does not write the scene),
