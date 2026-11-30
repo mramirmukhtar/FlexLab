@@ -76,7 +76,10 @@ function run(argv){
                 {
                     var ps = "Add-Type -AssemblyName System.Windows.Forms; $f=[Windows.Forms.Clipboard]::GetFileDropList(); " +
                              "if ($f.Count) { $f -join \"`n\" } elseif ([Windows.Forms.Clipboard]::ContainsImage()) { [Windows.Forms.Clipboard]::GetImage().Save('" + png.Replace("'", "''") + "'); 'image:" + png.Replace("'", "''") + "' }";
-                    outText = Run("powershell", new[] { "-NoProfile", "-STA", "-Command", ps });
+                    // -EncodedCommand: no quoting troubles with paths/quotes; PowerShell + WinForms can take several seconds to start cold
+                    var enc = Convert.ToBase64String(Encoding.Unicode.GetBytes(ps));
+                    outText = Run("powershell", new[] { "-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc }, 20000);
+                    if (string.IsNullOrWhiteSpace(outText)) UnityEngine.Debug.LogWarning("[flexlab] couldn't read files/picture from the clipboard (PowerShell gave nothing)");
                 }
             }
             catch { }
@@ -89,7 +92,7 @@ function run(argv){
             return list;
         }
 
-        static string Run(string exe, string[] args)
+        static string Run(string exe, string[] args, int timeoutMs = 5000)
         {
             string Q(string a) => "\"" + a.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
             var psi = new ProcessStartInfo(exe, string.Join(" ", args.Select(Q)))
@@ -97,7 +100,7 @@ function run(argv){
             using var p = Process.Start(psi);
             p.ErrorDataReceived += (_, _) => { }; p.BeginErrorReadLine();
             var read = p.StandardOutput.ReadToEndAsync();
-            if (!read.Wait(5000)) { try { p.Kill(); } catch { } return ""; }   // a stuck script must not freeze Unity
+            if (!read.Wait(timeoutMs)) { try { p.Kill(); } catch { } return ""; }   // a stuck script must not freeze Unity
             p.WaitForExit(1000);
             return read.Result;
         }

@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.5 — 2026-11-30
+- Windows: pasting a screenshot or files into FlexLab AI with Ctrl+V works more reliably (slow PowerShell start no longer cuts it off).
+
 ## 0.6.4 — 2026-11-30
 - Team cards say less: "Room key", "Room link", "Open room", "Join". The Open room button is at the bottom of its card.
 - Room link instead of room code: the host copies a full https link, guests paste it.
