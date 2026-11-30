@@ -105,6 +105,34 @@ function run(argv){
             return read.Result;
         }
 
+        /// A screenshot of an area of the screen into dir: macOS — the usual area capture, Windows — the Snipping Tool (clipboard).
+        public static void AreaShot(string dir, Action<string> done)
+        {
+            Directory.CreateDirectory(dir);
+            var path = Path.GetFullPath(Path.Combine(dir, $"shot-{DateTime.Now:HHmmss}.png"));
+            if (Mac)
+            {
+                var p = Process.Start(new ProcessStartInfo("/usr/sbin/screencapture", $"-i -x \"{path}\"") { UseShellExecute = false });
+                UnityEditor.EditorApplication.CallbackFunction wait = null;
+                wait = () => { if (p != null && !p.HasExited) return; UnityEditor.EditorApplication.update -= wait; if (File.Exists(path)) done(path); };
+                UnityEditor.EditorApplication.update += wait;
+            }
+            else if (Windows)
+            {
+                var before = ClipboardVersion(); var t0 = UnityEditor.EditorApplication.timeSinceStartup;
+                Application.OpenURL("ms-screenclip:");
+                UnityEditor.EditorApplication.CallbackFunction poll = null;
+                poll = () =>
+                {
+                    if (UnityEditor.EditorApplication.timeSinceStartup - t0 > 60) { UnityEditor.EditorApplication.update -= poll; return; }
+                    if (ClipboardVersion() == before) return;
+                    UnityEditor.EditorApplication.update -= poll;
+                    foreach (var f in ClipboardFiles(dir).Where(IsImage)) done(f);
+                };
+                UnityEditor.EditorApplication.update += poll;
+            }
+        }
+
         public static bool IsImage(string path) => new[] { ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff" }.Contains(Path.GetExtension(path).ToLowerInvariant());
     }
 }

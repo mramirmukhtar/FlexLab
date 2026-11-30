@@ -105,9 +105,9 @@ namespace FlexLab.Live.Pipeline
             }
             if (!EditorApplication.isPlaying) { cmd.Log.Error("Play is not running"); return ExitCode.InvalidUsage; }
             SessionState.SetFloat(RestartAtKey, (float)EditorApplication.timeSinceStartup);
-            Directory.CreateDirectory(Path.GetDirectoryName(HotReload.RestartFile));
-            File.WriteAllText(HotReload.RestartFile, "");
-            cmd.Result.Write(Now("restart started. Wait for it: unity command flexlab wait"));
+            // the person may be playing: a 10 s countdown with "Not now" first (then flexlab wait says "postponed")
+            RestartPrompt.Ask("An AI change needs it.");
+            cmd.Result.Write(Now("restart in 12 s unless the person presses Not now. Wait for it: unity command flexlab wait (\"postponed\" = don't restart, tell the person)"));
             return ExitCode.Success;
         }
 

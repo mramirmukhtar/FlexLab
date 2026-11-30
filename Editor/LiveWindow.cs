@@ -15,6 +15,9 @@ namespace FlexLab.Live
         float hostH = 230, joinH = 260;   // Team card heights, measured on the previous pass
         Vector2 scroll; float contentH = 600;
         static bool showTeam, showSettings, showLog;
+        string fbText = ""; bool fbErrors = true; System.Threading.Tasks.Task<string> fbSending; string fbResult = "";
+        readonly System.Collections.Generic.List<string> fbFiles = new();
+        static string FeedbackDir => Path.Combine("Library", "FlexLabLive", "feedback");
 
         [MenuItem("FlexLab/FlexLab", false, 0)]
         public static void Open() => GetWindow<LiveWindow>("FlexLab").minSize = new Vector2(320, 320);
@@ -98,24 +101,6 @@ namespace FlexLab.Live
             if (GUI.Button(ai, GUIContent.none, GUIStyle.none)) LiveAgentWindow.Open();
             y += 52 + 8;
 
-            // ── report a problem: big, right under FlexLab AI ──
-            var fb = new Rect(x, y, cw, 46);
-            int errs = FlexReport.PendingCount;
-            bool fbHov = Over(fb);
-            Box(fb, fbHov ? hover : field, 12); Frame(fb, errs > 0 ? new Color(Red.r, Red.g, Red.b, 0.6f) : line, 12, errs > 0 ? 1.5f : 1);
-            GUI.Label(new Rect(fb.x + 14, fb.y, 26, fb.height), "✉", new GUIStyle(sBtn) { fontSize = 16, alignment = TextAnchor.MiddleCenter, normal = { textColor = errs > 0 ? Red : accent } });
-            GUI.Label(new Rect(fb.x + 46, fb.y + 6, cw - 140, 18), "Report a problem or an idea", new GUIStyle(sTitle) { fontSize = 13 });
-            GUI.Label(new Rect(fb.x + 46, fb.y + 25, cw - 140, 16), Fit(FlexReport.Status.Length > 0 ? FlexReport.Status : errs > 0 ? $"{errs} error{(errs == 1 ? "" : "s")} in the Console — they're attached, add what you did" : "what broke or what you'd like — goes straight to the FlexLab team", sSideSub, cw - 140), sSideSub);
-            if (errs > 0)
-            {
-                var badge = new GUIStyle(sBtn) { fontSize = 11, alignment = TextAnchor.MiddleCenter, normal = { textColor = Color.white } };
-                var bt = errs > 99 ? "99+" : errs.ToString(); float bw = Mathf.Max(22, badge.CalcSize(new GUIContent(bt)).x + 12);
-                Box(new Rect(fb.xMax - 14 - bw, fb.y + 12, bw, 22), Red, 11);
-                GUI.Label(new Rect(fb.xMax - 14 - bw, fb.y + 12, bw, 22), bt, badge);
-            }
-            if (GUI.Button(fb, GUIContent.none, GUIStyle.none)) FeedbackWindow.Open();
-            y += 46 + 10;
-
             // ── what is happening now: one line ──
             var hs = new GUIStyle(sMuted) { fontSize = 12, wordWrap = true };
             var line1 = head + (hint.Length > 0 ? " — " + hint : "");
@@ -129,7 +114,7 @@ namespace FlexLab.Live
             var hot = Hot.HotReload.Active;
             var acts = new System.Collections.Generic.List<(string label, Action act)>();
             if (hot && Hot.HotReload.CanUndo) acts.Add(("↩ Undo last edit", (Action)Hot.HotReload.UndoLast));
-            if (hot) acts.Add(("▶ Restart the game", () => File.WriteAllText(Hot.HotReload.RestartFile, "")));
+            if (hot) acts.Add(("▶ Restart the game", (Action)RestartPrompt.RestartNow));
             if (CodeGate.Ready.Count > 0) acts.Add(("↑ Send to team (" + CodeGate.Ready.Count + ")", () => CodeGate.SendReady()));
             if (acts.Count > 0)
             {
@@ -157,22 +142,117 @@ namespace FlexLab.Live
             if (FlexGit.Last.Length > 0) y = Hint(x, y, cw, FlexGit.Last) + 4;
             if (showTeam) { Box(new Rect(x, y, cw, 1), line, 0); y = Team(x, y + 10, cw); }
 
-            // ── settings ──
-            if (Section(ref y, x, cw, "Settings", showSettings, out var sOpen)) showSettings = sOpen;
-            if (showSettings) y = Settings(x, y, cw);
-            y += 6;
+            y = Report(x, y + 4, cw) + 12;
 
-            // ── footer: small links ──
-            float fx = x;
-            if (Link(ref fx, y, FlexUpdate.Available != null ? "Update" : "Check for updates", FlexUpdate.Available != null)) { if (FlexUpdate.Available != null) FlexUpdate.Update(); else FlexUpdate.CheckNow(); }
-            if (Link(ref fx, y, "What's new")) showLog = !showLog;
-            y += 38;
+            // ── settings: a plaque that clearly opens ──
+            var sp = new Rect(x, y, cw, 48);
+            bool spHov = Over(sp);
+            Box(sp, spHov ? hover : field, 12); Frame(sp, line, 12);
+            EditorGUIUtility.AddCursorRect(sp, MouseCursor.Link);
+            GUI.Label(new Rect(x + 16, y + 7, cw - 60, 18), "Settings", new GUIStyle(sTitle) { fontSize = 13 });
+            GUI.Label(new Rect(x + 16, y + 26, cw - 60, 16), "code in Play, voice, FlexLab AI access, autosave, dictation…", sSideSub);
+            GUI.Label(new Rect(sp.xMax - 40, y, 26, 48), showSettings ? "▾" : "▸", new GUIStyle(sTitle) { fontSize = 16, alignment = TextAnchor.MiddleCenter, normal = { textColor = muted } });
+            if (GUI.Button(sp, GUIContent.none, GUIStyle.none)) showSettings = !showSettings;
+            y += 56;
+            if (showSettings) y = Settings(x, y, cw) + 6;
+
+            // ── updates: two real buttons; a moving bar while something loads ──
+            float hw = (cw - 8) / 2;
+            bool busy = FlexUpdate.Checking || FlexUpdate.Updating;
+            var upLabel = FlexUpdate.Updating ? "Updating…" : FlexUpdate.Checking ? "Checking…" : FlexUpdate.Available != null ? "↓  Update FlexLab" : "↻  Check for updates";
+            if (Pill(new Rect(x, y, hw, 36), upLabel, FlexUpdate.Available != null) && !busy) { if (FlexUpdate.Available != null) FlexUpdate.Update(); else FlexUpdate.CheckNow(); }
+            if (Pill(new Rect(x + hw + 8, y, hw, 36), showLog ? "Hide what's new" : "What's new", false)) showLog = !showLog;
+            y += 44;
+            if (busy)
+            {
+                var track = new Rect(x, y, cw, 4);
+                Box(track, field, 2);
+                float t = (float)(EditorApplication.timeSinceStartup % 1.4 / 1.4);
+                Box(new Rect(track.x + (track.width - track.width * 0.3f) * Mathf.PingPong(t * 2, 1), track.y, track.width * 0.3f, 4), accent, 2);
+                y += 10;
+                y = Hint(x, y, cw, FlexUpdate.Updating ? "Downloading the new FlexLab — Unity will reload scripts by itself in a moment." : "Checking GitHub for a newer FlexLab…");
+                Repaint();
+            }
             if (FlexUpdate.Asked && FlexUpdate.Note.Length > 0)   // the answer to "Check for updates", right here instead of a popup
                 y = Note(x + 4, y, cw - 4, FlexUpdate.UpToDate ? $"FlexLab {FlexUpdate.Version} is the newest version." : FlexUpdate.Available != null ? "A new version is out — press Update (what's new is at the top)." : FlexUpdate.Note, FlexUpdate.UpToDate ? Green : Orange) + 8;
             if (showLog) foreach (var c in FlexUpdate.Local.Take(3)) y = Hint(x + 4, y + 4, cw - 4, c.version + "\n" + c.text) + 4;
 
             if (Paint) contentH = y + 20;
             GUI.EndScrollView();
+        }
+
+        /// "Report a problem or an idea" right in the window: a text field, the Console errors attached, Send → the FlexLab team.
+        float Report(float x, float y, float cw)
+        {
+            if (fbSending != null && fbSending.IsCompleted)
+            {
+                fbResult = fbSending.IsFaulted ? "not sent: " + fbSending.Exception?.InnerException?.Message : fbSending.Result; fbSending = null;
+                if (fbResult.StartsWith("sent"))
+                {
+                    fbText = "";
+                    // GitHub lets only its website attach files: open the new issue and show the files to drag into a comment
+                    var m = System.Text.RegularExpressions.Regex.Match(fbResult, @"https://github\.com/\S+/issues/\d+");
+                    if (fbFiles.Count > 0 && m.Success)
+                    {
+                        Application.OpenURL(m.Value);
+                        EditorUtility.RevealInFinder(fbFiles[0]);
+                        fbResult = "sent — now drag the files into a comment in the browser (it just opened)";
+                    }
+                    fbFiles.Clear();
+                }
+            }
+            // Ctrl/Cmd+V of a screenshot or files while typing here → attached (text pastes as usual)
+            var ev = Event.current;
+            if (ev.type == EventType.ExecuteCommand && ev.commandName == "Paste" && GUI.GetNameOfFocusedControl() == "fbText")
+            {
+                var got = FlexSystem.ClipboardFiles(FeedbackDir);
+                if (got.Count > 0) { fbFiles.AddRange(got.Where(f => !fbFiles.Contains(f))); ev.Use(); }
+            }
+            int errs = FlexReport.PendingCount;
+            float h = 172 + (fbFiles.Count > 0 ? 28 : 0);
+            var card = new Rect(x, y, cw, h);
+            Box(card, field, 12); Frame(card, errs > 0 ? new Color(Red.r, Red.g, Red.b, 0.55f) : line, 12, errs > 0 ? 1.5f : 1);
+            GUI.Label(new Rect(x + 14, y + 10, cw - 80, 20), "Report a problem or an idea", new GUIStyle(sTitle) { fontSize = 13 });
+            if (errs > 0)
+            {
+                var badge = new GUIStyle(sBtn) { fontSize = 11, alignment = TextAnchor.MiddleCenter, normal = { textColor = Color.white } };
+                var bt = errs > 99 ? "99+" : errs.ToString(); float bw = Mathf.Max(22, badge.CalcSize(new GUIContent(bt)).x + 12);
+                Box(new Rect(card.xMax - 14 - bw, y + 10, bw, 20), Red, 10);
+                GUI.Label(new Rect(card.xMax - 14 - bw, y + 10, bw, 20), new GUIContent(bt, "errors in the Console"), badge);
+            }
+            var box = new Rect(x + 12, y + 38, cw - 24, 66);
+            Box(box, bg, 8); Frame(box, line, 8);
+            GUI.SetNextControlName("fbText");
+            fbText = EditorGUI.TextArea(new Rect(box.x + 8, box.y + 6, box.width - 16, box.height - 12), fbText, sInput);
+            if (fbText.Length == 0) GUI.Label(new Rect(box.x + 8, box.y + 6, box.width - 16, 18), "What broke, or what you'd like… (Ctrl/Cmd+V a screenshot)", sHint);
+            if (fbFiles.Count > 0)
+            {   // attached files as chips: click ✕ to drop one
+                float cx = x + 12, cy = y + 110;
+                foreach (var f in fbFiles.ToList())
+                {
+                    var name = Path.GetFileName(f); var st = new GUIStyle(sChip); float w = Mathf.Min(160, st.CalcSize(new GUIContent(name)).x + 30);
+                    var chip = new Rect(cx, cy, w, 22); if (chip.xMax > card.xMax - 12) break;
+                    Box(chip, bg, 11); Frame(chip, line, 11);
+                    GUI.Label(new Rect(chip.x + 8, chip.y, w - 26, 22), Fit(name, st, w - 26), st);
+                    if (GUI.Button(new Rect(chip.xMax - 20, chip.y + 2, 18, 18), "✕", new GUIStyle(sChip) { alignment = TextAnchor.MiddleCenter })) fbFiles.Remove(f);
+                    cx += w + 6;
+                }
+                y += 28;
+            }
+            fbErrors = Switch(new Rect(x + 6, y + 110, cw - 170, 30), errs > 0 ? $"Attach Console errors ({errs})" : "Attach Console errors", fbErrors);
+            var send = new Rect(card.xMax - 12 - 100, y + 112, 100, 28);
+            if (Pill(send, fbSending != null ? "Sending…" : "Send", true) && fbSending == null && fbText.Trim().Length > 0) fbSending = FlexReport.SendFeedback(fbText, fbErrors, fbFiles.ToList());
+            var plus = new Rect(send.x - 34, send.y, 28, 28);
+            if (IconButton(plus, IconPlus, "Attach a screenshot or any file (or Ctrl/Cmd+V into the text)"))
+            {
+                var menu = new GenericMenu();
+                menu.AddItem(new GUIContent("Screenshot of an area"), false, () => FlexSystem.AreaShot(FeedbackDir, p => { fbFiles.Add(p); Repaint(); }));
+                menu.AddItem(new GUIContent("File…"), false, () => { var p = EditorUtility.OpenFilePanel("Attach a file", "", ""); if (!string.IsNullOrEmpty(p)) { fbFiles.Add(p); Repaint(); } });
+                menu.DropDown(plus);
+            }
+            var msg = fbResult.Length > 0 ? fbResult : FlexReport.Status.Length > 0 ? FlexReport.Status : "goes straight to the FlexLab team";
+            GUI.Label(new Rect(x + 14, y + 146, cw - 28, 18), Fit(msg, sSideSub, cw - 28), new GUIStyle(sSideSub) { normal = { textColor = fbResult.StartsWith("sent") ? Green : muted } });
+            return y + h;
         }
 
         /// What is happening now: a short head, a hint, its color; live = the game runs and takes edits.

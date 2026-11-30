@@ -133,11 +133,13 @@ namespace FlexLab.Live
         }
 
         /// Feedback from the small window: a new issue with the text and, if asked, the recent errors.
-        public static Task<string> SendFeedback(string text, bool withErrors)
+        public static Task<string> SendFeedback(string text, bool withErrors, IList<string> files = null)
         {
             Load();
             var gh = Gh(); var repo = Repo; var cwd = Path.GetFullPath("."); var who = LiveSession.Name;
-            var body = new StringBuilder(text.Trim()).Append("\n\n---\n").Append(Header());
+            var body = new StringBuilder(text.Trim());
+            if (files != null && files.Count > 0) body.Append("\n\n**Attached** (added below by the sender): ").Append(string.Join(", ", files.Select(Path.GetFileName)));
+            body.Append("\n\n---\n").Append(Header());
             if (withErrors)
                 lock (gate)
                     foreach (var e in store.pending.OrderByDescending(x => x.count).Take(15))

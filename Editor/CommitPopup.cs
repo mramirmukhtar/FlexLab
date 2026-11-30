@@ -14,12 +14,17 @@ namespace FlexLab.Live
     public class CommitPopup : PopupWindowContent
     {
         string message = ""; Task<FlexGit.Plan> making, naming; FlexGit.Plan plan; Vector2 scroll; bool committed, touched;
-        const float W = 380, Row = 28;
+        const float W = 380, Row = 38;   // a card of 32 + a 6 gap
+
+        readonly System.Collections.Generic.HashSet<FlexGit.Item> open = new();   // sections showing their files
+        const float FileRow = 18;
+        static System.Collections.Generic.List<string> Shown(FlexGit.Item it) => it.files.Where(f => !f.EndsWith(".meta")).ToList();
+        float ListHeight() => plan == null ? 0 : plan.items.Sum(it => Row + (open.Contains(it) ? Shown(it).Count * FileRow + 6 : 0));
 
         public override Vector2 GetWindowSize()
         {
             int n = plan?.items.Count ?? 0;
-            return new Vector2(W, plan == null || n == 0 ? 150 : Mathf.Min(520, 168 + 30 + n * Row));
+            return new Vector2(W, plan == null || n == 0 ? 150 : Mathf.Min(560, 168 + 30 + ListHeight()));
         }
 
         public override void OnOpen()
@@ -64,10 +69,11 @@ namespace FlexLab.Live
             Init();
             Box(r, bg, 0);
             float x = 14, w = r.width - 28, y = 10;
-            GUI.Label(new Rect(x, y, w, 22), "Commit to git", new GUIStyle(sTitle) { fontSize = 13 }); y += 30;
+            GUI.Label(new Rect(x, y, w, 22), "Commit to git", new GUIStyle(sTitle) { fontSize = 13 });
             if (!FlexGit.CanSave) { GUI.Label(new Rect(x, y, w, 60), "In a FlexLab room only the host commits — one commit for everyone's files.", sMuted); return; }
             var dots = new string('.', 1 + (int)(EditorApplication.timeSinceStartup * 3) % 3);
-            if (plan == null) { GUI.Label(new Rect(x, y, w, 40), "Reading the changes" + dots, sMuted); return; }
+            if (plan == null) { GUI.Label(new Rect(x, y + 30, w, 40), "Reading the changes" + dots, sMuted); return; }
+            if (plan.items.Count == 0) y += 30;
             if (plan.items.Count == 0)
             {
                 GUI.Label(new Rect(x, y, w, 40), committed && FlexGit.Last.Length > 0 ? FlexGit.Last : plan.note.Length > 0 ? plan.note : "nothing to commit", sMuted);
@@ -76,21 +82,46 @@ namespace FlexLab.Live
 
             // all / none
             int on = plan.items.Count(i => i.on);
-            if (Check(new Rect(x, y, w, 22), on == plan.items.Count, $"Everything ({plan.items.Sum(i => i.files.Count(f => !f.EndsWith(".meta")))} files)", naming != null ? "FlexLab AI is naming the points" + dots : null))
+            var allText = $"Everything ({plan.items.Sum(i => Shown(i).Count)})";
+            float aw = sText.CalcSize(new GUIContent(allText)).x + 34;
+            if (Check(new Rect(x + w - aw, y, aw, 22), on == plan.items.Count, allText, null))
             { foreach (var i in plan.items) i.on = on != plan.items.Count; touched = true; }
-            y += 26;
-            Box(new Rect(x, y, w, 1), line, 0); y += 4;
+            y += 28;
+            if (naming != null) { GUI.Label(new Rect(x, y - 4, w, 16), "FlexLab AI is naming the points" + dots, sSideSub); y += 14; }
 
             // the points
             float listH = Mathf.Max(Row, r.height - y - 120);
-            var view = new Rect(0, 0, w - 14, plan.items.Count * Row);
+            var view = new Rect(0, 0, w - 14, ListHeight());
             scroll = GUI.BeginScrollView(new Rect(x, y, w, listH), scroll, view, false, false, GUIStyle.none, GUI.skin.verticalScrollbar);
-            for (int k = 0; k < plan.items.Count; k++)
+            float ly = 0;
+            foreach (var it in plan.items)
             {
-                var it = plan.items[k];
-                var files = it.files.Where(f => !f.EndsWith(".meta")).ToList();
-                var tip = string.Join("\n", files.Take(15)) + (files.Count > 15 ? $"\n… and {files.Count - 15} more" : "");
-                if (Check(new Rect(0, k * Row + 3, view.width, 22), it.on, it.title, files.Count > 1 ? files.Count + " files" : Path.GetFileName(files.FirstOrDefault() ?? it.files[0]), tip)) { it.on = !it.on; touched = true; }
+                var files = Shown(it); bool isOpen = open.Contains(it);
+                float ch = 32 + (isOpen ? files.Count * FileRow + 6 : 0);
+                var card = new Rect(0, ly, view.width, ch);
+                var head = new Rect(card.x, card.y, card.width, 32);
+                bool hov = Over(head);
+                if (hov) Box(card, hover, 8);   // outline only; a light fill just under the mouse
+                Frame(card, line, 8);
+                // ▸ opens the list of files — left of the tick box
+                GUI.Label(new Rect(head.x + 4, head.y, 22, 32), isOpen ? "▾" : "▸", new GUIStyle(sTitle) { fontSize = 19, alignment = TextAnchor.MiddleCenter, normal = { textColor = hov ? text : muted } });
+                var b2 = new Rect(head.x + 28, head.y + 9, 14, 14);
+                if (it.on) { Box(b2, accent, 4); GUI.Label(b2, "✓", new GUIStyle(sBtn) { fontSize = 10, alignment = TextAnchor.MiddleCenter, normal = { textColor = Color.white } }); }
+                else Frame(b2, muted, 4, 1.3f);
+                var title = it.title == "(project root)" ? "Project files" : it.title;
+                var count = files.Count == 1 ? "1 file" : files.Count + " files";
+                float cw2 = sSideSub.CalcSize(new GUIContent(count)).x + 6;
+                GUI.Label(new Rect(head.x + 50, head.y + 7, head.width - 60 - cw2, 18), Fit(title, sText, head.width - 60 - cw2), new GUIStyle(sText) { wordWrap = false });
+                GUI.Label(new Rect(head.xMax - 10 - cw2, head.y + 8, cw2, 18), count, new GUIStyle(sSideSub) { alignment = TextAnchor.UpperRight });
+                if (GUI.Button(new Rect(b2.x - 4, head.y, 22, 32), GUIContent.none, GUIStyle.none)) { it.on = !it.on; touched = true; }
+                else if (GUI.Button(head, GUIContent.none, GUIStyle.none)) { if (isOpen) open.Remove(it); else open.Add(it); }
+                if (isOpen)
+                {
+                    float fy = head.yMax;
+                    var fs = new GUIStyle(sSideSub) { fontSize = 11 };
+                    foreach (var f in files) { GUI.Label(new Rect(head.x + 50, fy, head.width - 60, FileRow), new GUIContent(Fit(f, fs, head.width - 60), f), fs); fy += FileRow; }
+                }
+                ly += ch + 6;
             }
             GUI.EndScrollView();
             y += listH + 8;

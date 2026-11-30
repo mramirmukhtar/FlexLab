@@ -46,7 +46,8 @@ Copy from `## Objects in the scene` to the end into the project's `CLAUDE.md` / 
     `--everywhere` — the same for everyone in the FlexLab room (host and guests, answers by name): "did the door open for the guest too?"
     (without the CLI — the file `Library/FlexLabLive/run-all.cs` → `run-all-result.txt`);
   - `unity command flexlab status`, `flexlab undo` (undo the last edit), `flexlab restart` (then `flexlab wait`; the restart
-    reloads scripts, and `wait` may break off with an error — repeat it, up to 3 times),
+    reloads scripts, and `wait` may break off with an error — repeat it, up to 3 times; the person first sees a 12 s countdown with
+    "Not now" — if `wait` says the restart was postponed, don't restart again: tell them it needs a restart when they're ready),
     `flexlab shot --name name` (Game view screenshot with UI → path to the .png).
 - If Unity is in Play — just save the `.cs`. FlexLab compiles the changed files in memory and swaps the code in the
   running game (and for teammates in the room) within ~0.5 s. Unity in Play does not recompile by itself.

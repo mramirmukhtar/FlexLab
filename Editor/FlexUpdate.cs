@@ -24,6 +24,9 @@ namespace FlexLab.Live
         public static event Action Changed;
 
         static Task<string> checking; static string url;
+        /// Something is happening right now (for a "loading" line): checking the repository or downloading the update.
+        public static bool Checking => checking != null;
+        public static bool Updating { get; private set; }
         // kept across script reloads (otherwise every compile would check 20 s later)
         static double nextCheck { get => SessionState.GetFloat("FlexLab.Live.UpdateNext", 20); set => SessionState.SetFloat("FlexLab.Live.UpdateNext", (float)value); }
 
@@ -144,13 +147,13 @@ namespace FlexLab.Live
             if (string.IsNullOrEmpty(url)) url = ManifestUrl();
             if (string.IsNullOrEmpty(url)) return;
             if (EditorApplication.isPlaying) { Note = "leave Play to update"; Changed?.Invoke(); return; }
-            Note = "updating…"; Changed?.Invoke();
+            Note = "updating…"; Updating = true; Changed?.Invoke();
             var req = Client.Add(url);
             EditorApplication.CallbackFunction wait = null;
             wait = () =>
             {
                 if (!req.IsCompleted) return;
-                EditorApplication.update -= wait;
+                EditorApplication.update -= wait; Updating = false;
                 Note = req.Status == StatusCode.Success ? "updated to " + req.Result.version : "update failed: " + req.Error?.message;
                 if (req.Status == StatusCode.Success) Available = null;
                 Debug.Log("[flexlab] " + Note); Changed?.Invoke();
