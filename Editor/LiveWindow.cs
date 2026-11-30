@@ -48,9 +48,11 @@ namespace FlexLab.Live
             Init();
             {   // Ctrl/Cmd+V of a screenshot or files into the report text → attached, not their names as text
                 var ev = Event.current;
-                if ((ev.type == EventType.ValidateCommand || ev.type == EventType.ExecuteCommand) && ev.commandName == "Paste" && fbFocused && FlexSystem.ClipboardHasFilesOrImage())
+                // the text field takes Cmd/Ctrl+V as a key press (not only as the Paste command): catch both
+                bool keyV = ev.type == EventType.KeyDown && ev.keyCode == KeyCode.V && (ev.command || ev.control) && !ev.shift && !ev.alt;
+                if ((keyV || ((ev.type == EventType.ValidateCommand || ev.type == EventType.ExecuteCommand) && ev.commandName == "Paste")) && fbFocused && FlexSystem.ClipboardHasFilesOrImage())
                 {
-                    if (ev.type == EventType.ExecuteCommand)
+                    if (ev.type != EventType.ValidateCommand)
                     {
                         var got = FlexSystem.ClipboardFiles(FeedbackDir);
                         foreach (var f in got) if (!fbFiles.Contains(f)) fbFiles.Add(f);

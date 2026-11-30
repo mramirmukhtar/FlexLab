@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.9 — 2026-11-30
+- Cmd/Ctrl+V of a screenshot or files really attaches them now — in Report a problem and in FlexLab AI (the key press was pasting the file name).
+
 ## 0.6.8 — 2026-11-30
 - Report a problem: Ctrl/Cmd+V of a screenshot or files attaches them (not their names as text); attachments show above the text like in a chat — picture thumbnails, file chips, ✕ to remove.
 - The text cursor blinks in every FlexLab text field.

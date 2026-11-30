@@ -1288,6 +1288,11 @@ namespace FlexLab.Live
             {
                 if (PasteThings()) e.Use();
             }
+            // the field also takes Cmd/Ctrl+V as a key press: files or a picture → chips, not their names as text
+            if (focused && e.type == EventType.KeyDown && e.keyCode == KeyCode.V && (e.command || e.control) && !e.shift && !e.alt && FlexSystem.ClipboardHasFilesOrImage())
+            {
+                if (PasteThings()) e.Use();
+            }
             // text put in from outside (dictation): while the field has the cursor Unity keeps its own copy of the text and
             // would put the old one back — let go of the field first, then give the cursor back at the end of the text
             if (releaseInput)
