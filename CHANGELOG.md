@@ -1,5 +1,11 @@
 # What's new in FlexLab
 
+## 0.6.12 — 2026-11-30
+- Joining a room goes to the host's scene by itself; Team shows which scene each person is in, with Open for another one.
+- Joining while the host (or you) is in Play: no more "cannot be used during play mode" error — the host's scene comes when Play ends.
+- Voice no longer stays on "connecting…" after pressing Play.
+- Install no longer writes FlexLab's agent rules into the team's AGENTS.md / CLAUDE.md (a personal CLAUDE.local.md instead).
+
 ## 0.6.11 — 2026-11-30
 - The room link survives the host pressing Play: guests who joined by the link are no longer dropped — they come back by themselves in a few seconds (the tunnel used to die on the script reload).
 

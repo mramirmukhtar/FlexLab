@@ -12,11 +12,14 @@ unless the person asks.
 2. **Add the package** to `Packages/manifest.json` → `dependencies`:
    `"com.flexlab.live": "https://github.com/mramirmukhtar/FlexLab.git"`
    and, if it isn't there, `"com.unity.pipeline": "1.0.0"` (the Unity CLI commands FlexLab AI uses to change the open scene).
+   Tell the person: don't commit `Packages/manifest.json` / `packages-lock.json` unless everyone on the team has FlexLab — the
+   repository is private, and Unity fails to load the project for anyone without access.
 3. **Unity CLI** (`unity --version`; also looks in `~/.unity/bin`). Missing → install it:
    macOS `curl -fsSL https://unity.com/install.sh | bash`, Windows PowerShell `irm https://unity.com/install.ps1 | iex`.
-4. **Rules for agents**: copy `AGENT.md` of the package (from the line `## Objects in the scene` to the end) into the project's
-   `CLAUDE.md` (create it if missing; also `AGENTS.md` if the project has one). FlexLab AI passes them by itself; this is for the
-   person's own Claude Code / Codex in a terminal.
+4. **Rules for agents**: FlexLab AI passes them by itself. For the person's own Claude Code in a terminal, copy `AGENT.md` of the
+   package (from the line `## Objects in the scene` to the end) into **`CLAUDE.local.md`** in the project root — a personal file
+   Claude Code reads too. Never into `CLAUDE.md` / `AGENTS.md`: those belong to the whole team, and teammates without FlexLab
+   don't need these rules. Keep it out of git for this person only: add the line `CLAUDE.local.md` to `.git/info/exclude`.
 5. **Let Unity import it**: if Unity is open — ask the person to switch to the Unity window once (Package Manager fetches the
    new packages), then `unity recompile --project-path .`, otherwise ask the person to open the project.
    Check there are no compile errors (`unity command console get --project-path .`).

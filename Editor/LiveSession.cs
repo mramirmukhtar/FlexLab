@@ -33,7 +33,10 @@ namespace FlexLab.Live
         static readonly Dictionary<string, long> mySince = new();   // what I hold → since when (ms)
         static readonly Dictionary<string, long> heldSince = new();  // object → since when its holder (not me) holds it
         static readonly Dictionary<string, double> aiTouched = new(); // objects my FlexLab AI changed (shown as mine while it works)
-        static double lastActive, lastSel; static bool idle, aiWas;
+        static double lastActive, lastSel, followAt; static bool idle, aiWas;
+        // who is in which scene (their active one) — told with the selection; shown in Team with "Open"
+        static readonly Dictionary<int, string> sceneOfPerson = new();
+        public static string SceneOf(int id) => sceneOfPerson.TryGetValue(id, out var s) ? s : id == 0 && !IsHost ? HostInfo.scene : null;
         const double IdleSeconds = 300;
         static readonly Dictionary<int, string> names = new();
 
@@ -43,7 +46,8 @@ namespace FlexLab.Live
         {
             EditorApplication.update += Tick;
             Selection.selectionChanged += OnSelectionChanged;
-            UnityEditor.SceneManagement.EditorSceneManager.sceneOpened += (scene, _) => { if (Active) Sync?.SceneOpened(scene); };
+            UnityEditor.SceneManagement.EditorSceneManager.sceneOpened += (scene, _) => { if (Active) { Sync?.SceneOpened(scene); SendSelection(); } };
+            UnityEditor.SceneManagement.EditorSceneManager.activeSceneChangedInEditMode += (_, _) => { if (Active) SendSelection(); };
             AssemblyReloadEvents.beforeAssemblyReload += () => { if (Net != null) { Sync?.SaveIds(); Net.Stop(); Sync?.Stop(); } };
             EditorApplication.quitting += () => SessionState.EraseString(Resume);
             var r = SessionState.GetString(Resume, "");
@@ -58,7 +62,7 @@ namespace FlexLab.Live
         {
             Stop(false);
             syncStarted = false;
-            if (!resumed) SessionState.SetString("FlexLab.Live.Since", DateTime.UtcNow.ToString("o"));
+            if (!resumed) { SessionState.SetString("FlexLab.Live.Since", DateTime.UtcNow.ToString("o")); SessionState.EraseBool("FlexLab.Live.Followed"); }
             Git = ReadGit();
             Net = new LiveNet
             {
@@ -95,7 +99,7 @@ namespace FlexLab.Live
             if (Net == null) return;
             Sync?.Stop(); Net.Stop(); Net = null; Sync = null;
             FlexLabNote = (null, false);
-            Selected.Clear(); selectionOf.Clear(); names.Clear(); mySince.Clear(); heldSince.Clear(); aiTouched.Clear(); RoomHistory.Clear();
+            Selected.Clear(); selectionOf.Clear(); names.Clear(); sceneOfPerson.Clear(); followAt = 0; mySince.Clear(); heldSince.Clear(); aiTouched.Clear(); RoomHistory.Clear();
             if (forget) SessionState.EraseString(Resume);
             Changed?.Invoke();
         }
@@ -104,12 +108,20 @@ namespace FlexLab.Live
         {
             Net?.Pump();
             if (!Active || Sync == null) return;
+            Sync.AskAgain();   // the host's scenes, if they're still to come (someone was in Play)
             var now = EditorApplication.timeSinceStartup;
             // FlexLab AI started/stopped: tell the room (its objects show as "· AI")
             if (LiveAgent.Busy != aiWas) { aiWas = LiveAgent.Busy; if (aiWas) Activity(); else aiTouched.Clear(); SendSelection(); }
             // nothing done for 5 min: let go of what I hold (the selection stays here)
             if (!idle && mySince.Count > 0 && !LiveAgent.Busy && now - lastActive > IdleSeconds) { idle = true; SendSelection(); }
             if (now - lastSel > 20) SendSelection();   // now and then, for late joiners
+            // just joined: go to the host's scene (once per room; after Play if I'm playing; a moment later, so its snapshot is here first)
+            if (followAt > 0 && now > followAt && !EditorApplication.isPlayingOrWillChangePlaymode)
+            {
+                followAt = 0;
+                SessionState.SetBool("FlexLab.Live.Followed", true);
+                if (!string.IsNullOrEmpty(HostInfo.scene) && UnityEngine.SceneManagement.SceneManager.GetActiveScene().path != HostInfo.scene) OpenScene(HostInfo.scene);
+            }
         }
 
         /// I did something (selected, edited, my agent works): I hold my selection again.
@@ -155,7 +167,8 @@ namespace FlexLab.Live
                     if (HostInfo.branch != Git.branch) Say($"⚠ the host is on branch \"{HostInfo.branch}\", you are on \"{Git.branch}\". Switch, or objects won't match");
                     else if (HostInfo.commit != Git.commit) Say($"⚠ the host has a different commit ({Short(HostInfo.commit)}, you have {Short(Git.commit)}). Do git pull, or ask the host to push");
                     if (HostInfo.dirty) Say("⚠ the host has unsaved scene edits, new objects may not match. Ask the host to save and push");
-                    if (UnityEngine.SceneManagement.SceneManager.GetActiveScene().path != HostInfo.scene) Say($"the host is in scene {HostInfo.scene}. Open it");
+                    if (!SessionState.GetBool("FlexLab.Live.Followed", false)) followAt = EditorApplication.timeSinceStartup + 2;
+                    else if (UnityEngine.SceneManagement.SceneManager.GetActiveScene().path != HostInfo.scene) Say($"the host is in scene {Path.GetFileNameWithoutExtension(HostInfo.scene)} — Open it in Team");
                     CompareFlexLab((string)m["flexlab"]);
                     break;
                 case "flexlab.ver":   // host: a member has a newer FlexLab
@@ -168,6 +181,7 @@ namespace FlexLab.Live
                     var since = m["since"] is JArray sa ? sa.Select(x => (long)x).ToArray() : ids.Select(_ => 0L).ToArray();
                     selectionOf[from] = (ids, since, (bool?)m["ai"] == true);
                     names[from] = (string)m["name"];
+                    if (m["scene"] != null) sceneOfPerson[from] = (string)m["scene"];
                     Recount();
                     break;
                 }
@@ -179,6 +193,9 @@ namespace FlexLab.Live
                     break;
                 case "scene.need":
                     if (IsHost) Sync?.SendSnapshot(from, (string)m["path"]);
+                    break;
+                case "scene.later":
+                    Sync?.Later();
                     break;
                 case "scene.none":
                     Sync?.NoSnapshot((string)m["path"]);
@@ -224,7 +241,8 @@ namespace FlexLab.Live
             foreach (var gone in mySince.Keys.Where(k => !sel.Contains(k)).ToList()) mySince.Remove(gone);
             foreach (var id in sel) if (!mySince.ContainsKey(id)) mySince[id] = nowMs;
             var held = idle ? new List<string>() : sel.Concat(aiTouched.Keys).Distinct().ToList();
-            Net.Send(new JObject { ["op"] = "sel", ["ids"] = new JArray(held), ["since"] = new JArray(held.Select(id => mySince.TryGetValue(id, out var t) ? t : nowMs)), ["name"] = Name, ["ai"] = LiveAgent.Busy });
+            Net.Send(new JObject { ["op"] = "sel", ["ids"] = new JArray(held), ["since"] = new JArray(held.Select(id => mySince.TryGetValue(id, out var t) ? t : nowMs)), ["name"] = Name, ["ai"] = LiveAgent.Busy,
+                ["scene"] = UnityEngine.SceneManagement.SceneManager.GetActiveScene().path });
         }
 
         static void OnSelectionChanged() { Activity(); SendSelection(); }
@@ -262,7 +280,7 @@ namespace FlexLab.Live
             int scenes = 0;
             foreach (var p in open) if (Sync.SendSnapshot(id, p)) scenes++;
             Net.SendTo(id, new JObject { ["op"] = "_caughtup", ["_seq"] = Net.Seq });
-            Say($"{NameOf(id)} joined: sent {sent} changed file(s) and {scenes} open scene(s)" + (big > 0 ? $"; {big} big file(s) differ — they need git pull" : "") + (known || string.IsNullOrEmpty(commit) ? "" : " · their commit isn't here (another branch?) — only uncommitted files were sent"));
+            Say($"{NameOf(id)} joined: sent {sent} changed file(s) and {scenes} open scene(s)" + (EditorApplication.isPlayingOrWillChangePlaymode ? " · the open scenes go when you leave Play" : "") + (big > 0 ? $"; {big} big file(s) differ — they need git pull" : "") + (known || string.IsNullOrEmpty(commit) ? "" : " · their commit isn't here (another branch?) — only uncommitted files were sent"));
         }
 
         public static void Note(string text) => Say(text);
@@ -289,6 +307,20 @@ namespace FlexLab.Live
             }
             else FlexLabNote = (null, false);
         }
+        /// Open a teammate's scene here (asks to save mine first, like Unity does). Its current state comes from the host.
+        public static void OpenScene(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            if (EditorApplication.isPlayingOrWillChangePlaymode) { Say($"leave Play to open {Path.GetFileNameWithoutExtension(path)}"); return; }
+            if (!File.Exists(path)) { Say($"you don't have {path} yet — git pull, or ask them to save it"); return; }
+            EditorApplication.delayCall += () =>
+            {
+                if (!UnityEditor.SceneManagement.EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
+                UnityEditor.SceneManagement.EditorSceneManager.OpenScene(path, UnityEditor.SceneManagement.OpenSceneMode.Single);
+                Say($"opened {Path.GetFileNameWithoutExtension(path)}");
+            };
+        }
+
         public static string NameOf(int id) => id == 0 ? (IsHost ? Name : HostName ?? "host") : names.TryGetValue(id, out var n) ? n : "#" + id;
         static void Say(string text)
         {

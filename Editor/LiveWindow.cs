@@ -455,14 +455,26 @@ namespace FlexLab.Live
             {
                 // who is in the room — a dot lights up while someone talks
                 var people = FlexVoice.People;
-                if (people.Count == 0) people = new[] { new FlexVoice.Person { name = LiveSession.Name + " (you)" } }.Concat(net.Peers.Select(p => new FlexVoice.Person { name = p.name })).ToList();
+                if (people.Count == 0) people = new[] { new FlexVoice.Person { id = net.MyId, name = LiveSession.Name + " (you)" } }.Concat(LiveSession.Peers().Select(id => new FlexVoice.Person { id = id, name = LiveSession.NameOf(id) })).ToList();
+                var myScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().path;
                 foreach (var p in people)
                 {
-                    bool talk = p.speaking && !p.muted;
+                    bool talk = p.speaking && !p.muted, me = p.id == net.MyId;
                     Box(new Rect(x + 2, y + 6, 8, 8), talk ? Green : p.inVoice ? faint : new Color(faint.r, faint.g, faint.b, 0.4f), 4);
-                    var label = p.name + (p.id == net.MyId && FlexVoice.People.Count > 0 ? " (you)" : "") + (p.inVoice && p.muted ? "  · mic off" : "");
-                    GUI.Label(new Rect(x + 16, y, cw - 16, 20), label, new GUIStyle(sSideTitle) { fontSize = 12, normal = { textColor = talk ? Green : text } });
-                    y += 20;
+                    var label = p.name + (me && FlexVoice.People.Count > 0 ? " (you)" : "") + (p.inVoice && p.muted ? "  · mic off" : "");
+                    // their scene on the right; another one than mine → orange, with "Open"
+                    var where = me ? myScene : LiveSession.SceneOf(p.id);
+                    bool other = !me && !string.IsNullOrEmpty(where) && where != myScene;
+                    float bw = other ? 54 : 0, sw = string.IsNullOrEmpty(where) ? 0 : cw * 0.5f - bw;
+                    GUI.Label(new Rect(x + 16, y, cw - 16 - sw - bw, 20), Fit(label, sSideTitle, cw - 16 - sw - bw), new GUIStyle(sSideTitle) { fontSize = 12, normal = { textColor = talk ? Green : text } });
+                    if (sw > 0)
+                    {
+                        var ss = new GUIStyle(sSideSub) { fontSize = 11, alignment = TextAnchor.MiddleRight, normal = { textColor = other ? Orange : muted } };
+                        var sn = Path.GetFileNameWithoutExtension(where);
+                        GUI.Label(new Rect(x + cw - bw - sw - 6, y, sw, 20), new GUIContent(Fit(sn, ss, sw), where), ss);
+                    }
+                    if (other && Pill(new Rect(x + cw - bw, y + 1, bw, 19), "Open", false)) LiveSession.OpenScene(where);
+                    y += 22;
                 }
                 if (FlexVoice.Status.Length > 0) y = Note(x, y + 2, cw, FlexVoice.Status, Orange) + 4;
                 y += 4;

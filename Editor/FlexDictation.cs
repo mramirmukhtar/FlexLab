@@ -463,7 +463,7 @@ let vs=null,ctx=null,an=null,me=-1,peers=new Map(),muted=false,deaf=false,talk=t
 const ice={iceServers:[{urls:'stun:stun.l.google.com:19302'}]};
 const vpost=(o)=>fetch('/vpost?t='+T,{method:'POST',body:JSON.stringify(o)}).catch(()=>{});
 async function vjoin(id){
-  me=id; if(vs) return;
+  me=id; if(vs){ vtracks(); vpost({type:'joined'}); return; }   // already in (Unity reloaded scripts, e.g. on Play): just say so again
   ctx=new AudioContext(); ctx.resume().catch(()=>{});
   if(new URLSearchParams(location.search).get('fake')){ const o=ctx.createOscillator(), g=ctx.createGain(), d=ctx.createMediaStreamDestination(); g.gain.value=0.3; o.connect(g); g.connect(d); o.start(); vs=d.stream; }   // self-tests
   else vs=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});

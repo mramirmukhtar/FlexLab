@@ -95,7 +95,7 @@ All it needs is Claude Code signed in to a subscription (see Install, step 4); t
    `Library/FlexLabLive/selfcheck.txt`, together with the OS and CPU — especially important on Windows).
 3. A new mechanic: enter Play → write a new `.cs` (or ask the agent) → save → ~0.5 s later it works in the game.
    The agent checks by itself (`run.cs` / `unity command flexlab run`) and keeps what it made after Play (`Hot.Keep`). Rules for
-   the agent are in `AGENT.md` (copy it into the project's `CLAUDE.md` / `AGENTS.md`).
+   the agent are in `AGENT.md` (copy it into the project's `CLAUDE.local.md` — personal, not the team's `CLAUDE.md`).
 4. If you see `RESTART …` — press "▶ Restart the game (≈5 s, everything comes back as it was)" in the FlexLab window.
 
 ## Nothing gets lost
@@ -211,7 +211,7 @@ away); new fields in a `struct`; `[Replicate]`/`[Reconcile]`; Unity/FishNet/.NET
 
 ## For an AI agent
 FlexLab AI passes [AGENT.md](AGENT.md) to Claude Code with every request by itself. For your own Claude Code / Codex in a terminal,
-copy it into the project's `CLAUDE.md`/`AGENTS.md`: the agent will know that in Play it's enough to save the file, how to change scene
+copy it into the project's `CLAUDE.local.md` (personal; the team's `CLAUDE.md`/`AGENTS.md` only if everyone uses FlexLab): the agent will know that in Play it's enough to save the file, how to change scene
 objects through the open editor (never the scene file as text), where to look for the result, and what applies only after Play.
 
 ## Windows

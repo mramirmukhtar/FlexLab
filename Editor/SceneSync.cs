@@ -94,8 +94,10 @@ namespace FlexLab.Live
         }
 
         /// Send one open scene as it is now (unsaved edits included) and our numbers for its objects. Host → one member.
+        /// In Play the edit-mode scene can't be saved (only its play copy is open): "later" — the member asks again until it comes.
         public bool SendSnapshot(int peer, string path)
         {
+            if (EditorApplication.isPlayingOrWillChangePlaymode) { net.SendTo(peer, new JObject { ["op"] = "scene.later", ["path"] = path }); return false; }
             var scene = UnityEngine.SceneManagement.SceneManager.GetSceneByPath(path);
             if (!scene.IsValid() || !scene.isLoaded) { net.SendTo(peer, new JObject { ["op"] = "scene.none", ["path"] = path }); return false; }
             var tmp = "Temp/FlexLabSnapshot.unity";
@@ -108,9 +110,31 @@ namespace FlexLab.Live
             return true;
         }
 
+        // Member: the host's scenes are still to come — a snapshot or edits came while I was in Play (a scene can't be swapped then),
+        // or the host was in Play. Asked again every few seconds, out of Play, until a snapshot arrives. Survives script reloads.
+        static bool NeedScenes { get => SessionState.GetBool("FlexLab.Live.NeedScenes", false); set => SessionState.SetBool("FlexLab.Live.NeedScenes", value); }
+        double nextAsk;
+        void Need(string why) { if (!NeedScenes) LiveSession.Note(why); NeedScenes = true; }
+        /// "scene.later": the host is in Play.
+        public void Later() => Need("the host is in Play — their scene comes when they leave it");
+        public void AskAgain()
+        {
+            if (!NeedScenes || net.IsHost || !net.Connected || EditorApplication.isPlayingOrWillChangePlaymode) return;
+            var now = EditorApplication.timeSinceStartup;
+            if (now < nextAsk) return;
+            nextAsk = now + 5;
+            for (int i = 0; i < UnityEngine.SceneManagement.SceneManager.sceneCount; i++)
+            {
+                var s = UnityEngine.SceneManagement.SceneManager.GetSceneAt(i);
+                if (s.isLoaded && s.path.Length > 0) net.Send(new JObject { ["op"] = "scene.need", ["path"] = s.path, ["_private"] = true });
+            }
+        }
+
         /// A scene as another person has it: becomes this scene's file (mine goes to Backups), reopened if open, numbers matched.
         public void OnSnapshot(JObject m)
         {
+            if (EditorApplication.isPlayingOrWillChangePlaymode) { Need("the host's scene comes in when you leave Play"); return; }
+            NeedScenes = false;
             var path = (string)m["path"];
             var data = m["gz"] != null ? System.Text.Encoding.UTF8.GetString(LiveNet.Unpack((string)m["gz"])) : (string)m["data"];
             if (m["gzIds"] != null) m["ids"] = JArray.Parse(System.Text.Encoding.UTF8.GetString(LiveNet.Unpack((string)m["gzIds"])));
@@ -150,6 +174,7 @@ namespace FlexLab.Live
         /// Nobody has that scene open: apply what came for it while it was closed here.
         public void NoSnapshot(string path)
         {
+            NeedScenes = false;
             if (!waiting.TryGetValue(path, out var list)) return;
             waiting.Remove(path);
             foreach (var m in list) OnMessage(-1, m);
@@ -490,7 +515,7 @@ namespace FlexLab.Live
         // ── others' edits → here ──
         public void OnMessage(int from, JObject m)
         {
-            if (EditorApplication.isPlayingOrWillChangePlaymode) return;
+            if (EditorApplication.isPlayingOrWillChangePlaymode) { if (!net.IsHost) NeedScenes = true; return; }   // after Play: the host's fresh scene instead
             var sp = (string)m["scene"];
             if (!string.IsNullOrEmpty(sp) && !UnityEngine.SceneManagement.SceneManager.GetSceneByPath(sp).isLoaded)
             {   // that scene is closed here: keep the edit until it's opened (then the host's snapshot or these edits bring it up to date)

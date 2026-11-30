@@ -1,6 +1,7 @@
 # Rules for an AI agent (Claude Code, Codex) in a project with FlexLab
 
-Copy from `## Objects in the scene` to the end into the project's `CLAUDE.md` / `AGENTS.md`.
+Copy from `## Objects in the scene` to the end into the project's `CLAUDE.local.md` (personal, kept out of git via `.git/info/exclude`) —
+not the team's `CLAUDE.md` / `AGENTS.md`, unless everyone on the team uses FlexLab.
 
 ## Objects in the scene, prefabs, materials — change them in the open editor
 - Unity is open with this project. To move/rotate/scale/recolor an object, add or tune a component, make a material, change a
