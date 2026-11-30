@@ -12,6 +12,7 @@ namespace FlexLab.Live
     public class LiveWindow : EditorWindow
     {
         string address, key, hostKey, port, joinHint = "";
+        float hostH = 230, joinH = 260;   // Team card heights, measured on the previous pass
         Vector2 scroll; float contentH = 600;
         static bool showTeam, showSettings, showLog;
 
@@ -147,6 +148,8 @@ namespace FlexLab.Live
             if (Link(ref fx, y, FlexUpdate.Available != null ? "Update" : "Check for updates", FlexUpdate.Available != null)) { if (FlexUpdate.Available != null) FlexUpdate.Update(); else FlexUpdate.CheckNow(); }
             if (Link(ref fx, y, "What's new")) showLog = !showLog;
             y += 38;
+            if (FlexUpdate.Asked && FlexUpdate.Note.Length > 0)   // the answer to "Check for updates", right here instead of a popup
+                y = Note(x + 4, y, cw - 4, FlexUpdate.UpToDate ? $"FlexLab {FlexUpdate.Version} is the newest version." : FlexUpdate.Available != null ? "A new version is out — press Update (what's new is at the top)." : FlexUpdate.Note, FlexUpdate.UpToDate ? Green : Orange) + 8;
             if (FlexReport.Status.Length > 0) y = Hint(x + 4, y, cw - 4, FlexReport.Status);
             if (showLog) foreach (var c in FlexUpdate.Local.Take(3)) y = Hint(x + 4, y + 4, cw - 4, c.version + "\n" + c.text) + 4;
 
@@ -268,34 +271,42 @@ namespace FlexLab.Live
             var net = LiveSession.Net;
             if (!LiveSession.Active && (net == null || net.Status == "" || net.Status.StartsWith("not ")))
             {
-                var name = Field(new Rect(x, y, cw, 46), "Your name", LiveSession.Name);
+                var name = Field(new Rect(x, y, cw, 46), "Your name — teammates see it", LiveSession.Name);
                 if (name != LiveSession.Name) EditorPrefs.SetString("FlexLab.Live.Name", name);
-                y += 60;
+                y += 62;
 
-                // Host: set a key, open the room — the code to send appears right here
-                y = Heading(x, y, cw, "Host a room");
-                hostKey = Field(new Rect(x, y, cw, 46), "Room key — make one up, teammates type the same", hostKey, true); y += 54;
-                if (Pill(new Rect(x, y, cw, 34), "Open a room (I'm the host)", true)) { Save(); LiveSession.Start(true, null, Port(), hostKey); if (FlexTunnel.Exe() != null) FlexTunnel.Start(Port()); }
+                // Card 1 — host: set a key, open the room; the code to send appears right in the card
+                float ix = x + 16, iw = cw - 32, y0 = y;
+                CardBack(x, y0, cw, hostH);
+                y = Heading(ix, y0 + 14, iw, "Host a room", "You open it, teammates join with your code.");
+                hostKey = Field(new Rect(ix, y, iw, 46), "Room key — make one up, teammates type the same", hostKey, true); y += 54;
+                if (Pill(new Rect(ix, y, iw, 34), "Open a room (I'm the host)", true)) { Save(); LiveSession.Start(true, null, Port(), hostKey); if (FlexTunnel.Exe() != null) FlexTunnel.Start(Port()); }
                 y += 42;
-                var slot = new Rect(x, y, cw, 30);
+                var slot = new Rect(ix, y, iw, 30);
                 Box(slot, field, 8); Frame(slot, line, 8);
                 GUI.Label(new Rect(slot.x + 9, slot.y, slot.width - 18, slot.height), "the room code appears here after you open the room", new GUIStyle(sSideSub) { fontSize = 11, alignment = TextAnchor.MiddleLeft, normal = { textColor = faint } });
-                y += 36;
-                y = Hint(x, y, cw, "Send teammates the room code and the key.") + 14;
+                y += 30 + 16;
+                hostH = y - y0;
+                y += 14;
 
-                // Join: the code from the host and its key
-                y = Heading(x, y, cw, "Join a room");
-                address = Field(new Rect(x, y, cw, 46), "Room code from the host", address, false, "abc-def-ghi.trycloudflare.com"); y += 54;
-                key = Field(new Rect(x, y, cw, 46), "Room key from the host", key, true); y += 54;
-                if (Pill(new Rect(x, y, cw, 34), "Join the host", true))
+                // Card 2 — join: the code from the host and its key
+                y0 = y;
+                CardBack(x, y0, cw, joinH);
+                y = Heading(ix, y0 + 14, iw, "Join a room", "Paste the code and the key the host sent you.");
+                address = Field(new Rect(ix, y, iw, 46), "Room code from the host", address, false, "abc-def-ghi.trycloudflare.com"); y += 54;
+                key = Field(new Rect(ix, y, iw, 46), "Room key from the host", key, true); y += 54;
+                if (Pill(new Rect(ix, y, iw, 34), "Join the host", true))
                 {
                     Save();
                     joinHint = address.Trim().Length == 0 ? "Paste the room code the host sent you." : "";
                     if (joinHint.Length == 0) LiveSession.Start(false, address.Trim(), Port(), key);
                 }
-                y += 40;
-                if (joinHint.Length > 0) y = Note(x, y, cw, joinHint, Orange) + 6;
-                if (net != null && net.Status.Length > 0) y = Note(x, y, cw, net.Status, Orange) + 6;
+                y += 42;
+                if (joinHint.Length > 0) y = Note(ix, y, iw, joinHint, Orange) + 6;
+                if (net != null && net.Status.Length > 0) y = Note(ix, y, iw, net.Status, Orange) + 6;
+                y += 10;
+                joinH = y - y0;
+                y += 12;
                 y = Hint(x, y, cw, "Everyone on the same branch (git pull first).");
             }
             else
@@ -404,11 +415,19 @@ namespace FlexLab.Live
             return y + 10;
         }
 
-        /// A small bold title over a block of the Team panel ("Host a room", "Join a room").
-        static float Heading(float x, float y, float cw, string title)
+        /// The title of a Team card ("Host a room", "Join a room") with one grey line under it.
+        static float Heading(float x, float y, float cw, string title, string sub)
         {
-            GUI.Label(new Rect(x + 2, y, cw, 20), title, new GUIStyle(sSideTitle) { fontSize = 13 });
-            return y + 24;
+            GUI.Label(new Rect(x + 2, y, cw, 22), title, new GUIStyle(sTitle) { fontSize = 15 });
+            GUI.Label(new Rect(x + 2, y + 22, cw, 16), sub, new GUIStyle(sSideSub) { fontSize = 11 });
+            return y + 48;
+        }
+
+        /// The background of a Team card. Its height comes from the last layout pass (the card is drawn before what's in it).
+        static void CardBack(float x, float y, float cw, float h)
+        {
+            var r = new Rect(x, y, cw, h);
+            Box(r, side, 12); Frame(r, line, 12);
         }
 
         static float Hint(float x, float y, float cw, string msg)

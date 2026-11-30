@@ -1,5 +1,9 @@
 # What's new in FlexLab
 
+## 0.6.2 — 2026-11-30
+- Team: your name on top, then two separate cards — "Host a room" and "Join a room" — each with a line saying what it's for.
+- "Check for updates" answers right under the button (green: newest version; a new one shows its banner with Update) — no more warning popup.
+
 ## 0.6.1 — 2026-11-30
 - Team: two clear blocks. "Host a room": make up a key, open the room — the room code appears right under the button, send it with the key. "Join a room": paste the code, type the key, join.
 - The join field starts empty with a hint (no more 127.0.0.1).

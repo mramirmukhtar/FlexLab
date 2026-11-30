@@ -23,7 +23,7 @@ namespace FlexLab.Live
         public static string Note { get; private set; } = "";
         public static event Action Changed;
 
-        static Task<string> checking; static bool askAfter; static string url;
+        static Task<string> checking; static string url;
         // kept across script reloads (otherwise every compile would check 20 s later)
         static double nextCheck { get => SessionState.GetFloat("FlexLab.Live.UpdateNext", 20); set => SessionState.SetFloat("FlexLab.Live.UpdateNext", (float)value); }
 
@@ -87,8 +87,11 @@ namespace FlexLab.Live
         }
         public static void Seen() { EditorPrefs.SetString("FlexLab.Live.SeenVersion", Version); Changed?.Invoke(); }
 
-        /// "Check for updates" in the FlexLab window: check now and say the result in a dialog.
-        public static void CheckNow() { askAfter = true; Check(); }
+        /// "Check for updates" in the FlexLab window: check now; the window shows the result (Note) under the button, a new version as its banner.
+        public static void CheckNow() { Asked = true; Check(); }
+        /// The person pressed "Check for updates" — the window shows the result.
+        public static bool Asked { get; private set; }
+        public static bool UpToDate => Available == null && Note == "up to date";
 
         /// Look for a newer version now.
         public static void Check()
@@ -100,7 +103,6 @@ namespace FlexLab.Live
                 Available = null;
                 Note = p?.source == PackageSource.Embedded ? "installed inside the project — update by replacing the folder" : "installed from a folder — no updates from here";
                 Changed?.Invoke();
-                if (askAfter) { askAfter = false; EditorUtility.DisplayDialog("FlexLab", "FlexLab " + p?.version + " is " + Note + ".", "OK"); }
                 return;
             }
             url = ManifestUrl() ?? "";
@@ -134,12 +136,6 @@ namespace FlexLab.Live
             if (r.StartsWith("new ")) { Available = Short(r.Substring(4)); Note = "update available (" + Available + ")"; FetchComing(r.Substring(4)); }
             else { Available = null; Note = r == "same" ? "up to date" : r == "pinned" ? "pinned to one version in Packages/manifest.json" : "couldn't check for updates: " + r.Substring(Math.Min(6, r.Length)); }
             Changed?.Invoke();
-            if (askAfter)
-            {
-                askAfter = false;
-                if (Available != null) { if (EditorUtility.DisplayDialog("FlexLab", $"A new version is available ({Available}). Update now? Unity downloads it and reloads scripts.", "Update", "Later")) Update(); }
-                else EditorUtility.DisplayDialog("FlexLab", "FlexLab " + Installed + ": " + Note + ".", "OK");
-            }
         }
 
         /// Download the newest version (Unity Package Manager re-reads the git URL; scripts reload after).
