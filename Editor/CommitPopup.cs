@@ -11,20 +11,33 @@ namespace FlexLab.Live
     /// The commit button of FlexLab AI: FlexLab AI lists what was done, point by point (all ticked), with a commit message;
     /// untick what shouldn't go in, Commit — only those files are committed. A local commit, never a push.
     /// Works in Play and in a FlexLab room (there only the host commits).
+    /// A popup in the FlexLab AI window; in the FlexLab window it opens inline under the tiles (Start / Inline / Stop).
     public class CommitPopup : PopupWindowContent
     {
         string message = ""; Task<FlexGit.Plan> making, naming; FlexGit.Plan plan; Vector2 scroll; bool committed, touched;
         const float W = 380, Row = 38;   // a card of 32 + a 6 gap
 
         readonly System.Collections.Generic.HashSet<FlexGit.Item> open = new();   // sections showing their files
+        FlexGit.Item reveal;   // just opened: scroll so its files are in view
         const float FileRow = 18;
         static System.Collections.Generic.List<string> Shown(FlexGit.Item it) => it.files.Where(f => !f.EndsWith(".meta")).ToList();
         float ListHeight() => plan == null ? 0 : plan.items.Sum(it => Row + (open.Contains(it) ? Shown(it).Count * FileRow + 6 : 0));
 
-        public override Vector2 GetWindowSize()
+        const float MaxH = 560;
+        float need = 150, inlineH = 200;   // the popup's height as last drawn; the inline card's
+        EditorWindow inlineHost;
+        EditorWindow Host => editorWindow ? editorWindow : inlineHost;
+        public override Vector2 GetWindowSize() => new Vector2(W, Mathf.Clamp(need, 110, MaxH));   // fits what's in it
+
+        /// Inline in another window (no popup): start reading the changes / draw a card at y, returns its bottom / stop.
+        public void Start(EditorWindow host) { inlineHost = host; OnOpen(); }
+        public void Stop() => OnClose();
+        public float Inline(float x, float y, float w)
         {
-            int n = plan?.items.Count ?? 0;
-            return new Vector2(W, plan == null || n == 0 ? 150 : Mathf.Min(560, 168 + 30 + ListHeight()));
+            Box(new Rect(x, y, w, inlineH), field, 12); Frame(new Rect(x, y, w, inlineH), line, 12);
+            float h = Body(x + 14, y + 12, w - 28, float.MaxValue) + 12 - y;
+            if (Paint && Mathf.Abs(h - inlineH) > 0.5f) { inlineH = h; Repaint(); }
+            return y + inlineH;
         }
 
         public override void OnOpen()
@@ -47,7 +60,7 @@ namespace FlexLab.Live
             if (!string.IsNullOrEmpty(claude)) naming = Task.Run(() => FlexGit.MakePlan(root, chat, claude, win, unsaved));
         }
         public override void OnClose() { FlexGit.Changed -= Repaint; EditorApplication.update -= Poll; }
-        void Repaint() { if (editorWindow) editorWindow.Repaint(); }
+        void Repaint() { if (Host) Host.Repaint(); }
         void Poll()
         {
             if (making != null && making.IsCompleted)
@@ -62,23 +75,29 @@ namespace FlexLab.Live
                 if (ai != null && ai.items.Count > 0 && !touched && !committed && !FlexGit.Busy) { plan = ai; if (message.Length == 0) message = ai.message; }
             }
             if (making != null || naming != null) Repaint();   // the "…" moves
-            if (editorWindow) Blink(editorWindow);   // the text cursor blinks in the message field
+            if (Host) Blink(Host);   // the text cursor blinks in the message field
         }
 
         public override void OnGUI(Rect r)
         {
             Init();
             Box(r, bg, 0);
-            float x = 14, w = r.width - 28, y = 10;
+            var h = Body(14, 10, r.width - 28, MaxH) + 12;
+            if (Paint && Mathf.Abs(h - need) > 0.5f) { need = h; Repaint(); }
+        }
+
+        /// The content from (x, y), w wide; the list scrolls only past maxH in all. Returns the bottom.
+        float Body(float x, float y, float w, float maxH)
+        {
+            float top = y;
             GUI.Label(new Rect(x, y, w, 22), "Commit to git", new GUIStyle(sTitle) { fontSize = 13 });
-            if (!FlexGit.CanSave) { GUI.Label(new Rect(x, y, w, 60), "In a FlexLab room only the host commits — one commit for everyone's files.", sMuted); return; }
+            if (!FlexGit.CanSave) { GUI.Label(new Rect(x, y + 28, w, 36), "In a FlexLab room only the host commits — one commit for everyone's files.", sMuted); return y + 64; }
             var dots = new string('.', 1 + (int)(EditorApplication.timeSinceStartup * 3) % 3);
-            if (plan == null) { GUI.Label(new Rect(x, y + 30, w, 40), "Reading the changes" + dots, sMuted); return; }
-            if (plan.items.Count == 0) y += 30;
+            if (plan == null) { GUI.Label(new Rect(x, y + 30, w, 20), "Reading the changes" + dots, sMuted); return y + 52; }
             if (plan.items.Count == 0)
             {
-                GUI.Label(new Rect(x, y, w, 40), committed && FlexGit.Last.Length > 0 ? FlexGit.Last : plan.note.Length > 0 ? plan.note : "nothing to commit", sMuted);
-                return;
+                GUI.Label(new Rect(x, y + 30, w, 36), committed && FlexGit.Last.Length > 0 ? FlexGit.Last : plan.note.Length > 0 ? plan.note : "nothing to commit", sMuted);
+                return y + 66;
             }
 
             // all / none
@@ -91,9 +110,12 @@ namespace FlexLab.Live
             if (naming != null) { GUI.Label(new Rect(x, y - 4, w, 16), "FlexLab AI is naming the points" + dots, sSideSub); y += 14; }
 
             // the points
-            float listH = Mathf.Max(Row, r.height - y - 120);
-            var view = new Rect(0, 0, w - 14, ListHeight());
-            scroll = GUI.BeginScrollView(new Rect(x, y, w, listH), scroll, view, false, false, GUIStyle.none, GUI.skin.verticalScrollbar);
+            float after = 8 + 40 + 30 + (plan.note.Length > 0 ? 20 : 0);
+            float listH = Mathf.Max(Row, Mathf.Min(ListHeight(), maxH - (y - top) - after - 12));
+            bool scrolls = ListHeight() > listH + 0.5f;   // no scroll view when it all fits (it would eat the outer window's wheel)
+            var view = new Rect(0, 0, scrolls ? w - 14 : w, ListHeight());
+            if (scrolls) scroll = GUI.BeginScrollView(new Rect(x, y, w, listH), scroll, view, false, false, GUIStyle.none, GUI.skin.verticalScrollbar);
+            else { scroll = Vector2.zero; GUI.BeginGroup(new Rect(x, y, w, listH)); }
             float ly = 0;
             foreach (var it in plan.items)
             {
@@ -115,21 +137,26 @@ namespace FlexLab.Live
                 GUI.Label(new Rect(head.x + 50, head.y + 7, head.width - 60 - cw2, 18), Fit(title, sText, head.width - 60 - cw2), new GUIStyle(sText) { wordWrap = false });
                 GUI.Label(new Rect(head.xMax - 10 - cw2, head.y + 8, cw2, 18), count, new GUIStyle(sSideSub) { alignment = TextAnchor.UpperRight });
                 if (GUI.Button(new Rect(b2.x - 4, head.y, 22, 32), GUIContent.none, GUIStyle.none)) { it.on = !it.on; touched = true; }
-                else if (GUI.Button(head, GUIContent.none, GUIStyle.none)) { if (isOpen) open.Remove(it); else open.Add(it); }
+                else if (GUI.Button(head, GUIContent.none, GUIStyle.none)) { if (isOpen) open.Remove(it); else { open.Add(it); reveal = it; } }
                 if (isOpen)
                 {
                     float fy = head.yMax;
                     var fs = new GUIStyle(sSideSub) { fontSize = 11 };
                     foreach (var f in files) { GUI.Label(new Rect(head.x + 50, fy, head.width - 60, FileRow), new GUIContent(Fit(f, fs, head.width - 60), f), fs); fy += FileRow; }
                 }
+                if (it == reveal && Paint)
+                {   // the whole card in view; if it's taller than the list, its top
+                    scroll.y = Mathf.Max(0, Mathf.Min(Mathf.Max(scroll.y, card.yMax - listH), card.y));
+                    reveal = null; Repaint();
+                }
                 ly += ch + 6;
             }
-            GUI.EndScrollView();
+            if (scrolls) GUI.EndScrollView(); else GUI.EndGroup();
             y += listH + 8;
 
             // the message
             var box = new Rect(x, y, w, 30);
-            Box(box, field, 8); Frame(box, line, 8);
+            Box(box, inlineHost ? bg : field, 8); Frame(box, line, 8);   // inline it sits on a field-coloured card
             var typed = EditorGUI.TextField(new Rect(box.x + 8, box.y + 6, box.width - 16, 18), message, sInput);
             if (typed != message) { message = typed; touched = true; }
             if (message.Length == 0) GUI.Label(new Rect(box.x + 8, box.y + 6, box.width - 16, 18), "Commit message (empty — a list of files)", sHint);
@@ -144,8 +171,10 @@ namespace FlexLab.Live
                 plan.items.RemoveAll(i => i.on); committed = true;
             }
             var status = FlexGit.Last.Length > 0 ? FlexGit.Last : "A local commit — pushing stays yours.";
-            GUI.Label(new Rect(ok.xMax + 10, y, r.width - ok.xMax - 24, 30), Fit(status, sSideSub, r.width - ok.xMax - 24), new GUIStyle(sSideSub) { alignment = TextAnchor.MiddleLeft });
-            if (plan.note.Length > 0) GUI.Label(new Rect(x, y + 34, w, 16), Fit(plan.note, sSideSub, w), sSideSub);
+            float sw = x + w - ok.xMax - 10;
+            GUI.Label(new Rect(ok.xMax + 10, y, sw, 30), Fit(status, sSideSub, sw), new GUIStyle(sSideSub) { alignment = TextAnchor.MiddleLeft });
+            if (plan.note.Length > 0) { GUI.Label(new Rect(x, y + 34, w, 16), Fit(plan.note, sSideSub, w), sSideSub); y += 20; }
+            return y + 30;
         }
 
         /// A tick box with a title and a grey note; true when clicked.

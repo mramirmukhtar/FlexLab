@@ -1,5 +1,9 @@
 # What's new in FlexLab
 
+## 0.6.10 — 2026-11-30
+- Commit opens right under the tiles, full width, and pushes the rest down (in the FlexLab AI window it stays a popup, now sized to what's in it).
+- Whatever you open or ask for — Check for updates, Update, What's new, Settings, Team, Commit, a sent report — scrolls into view by itself.
+
 ## 0.6.9 — 2026-11-30
 - Cmd/Ctrl+V of a screenshot or files really attaches them now — in Report a problem and in FlexLab AI (the key press was pasting the file name).
 

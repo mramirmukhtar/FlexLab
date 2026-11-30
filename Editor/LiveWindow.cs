@@ -35,11 +35,15 @@ namespace FlexLab.Live
             LiveSession.Changed += Repaint; CodeGate.Changed += Repaint; LiveAgent.Changed += Repaint; FlexGit.Changed += Repaint; FlexVoice.Changed += Repaint; FlexReport.Changed += Repaint; FlexUpdate.Changed += Repaint; FlexSetup.Changed += Repaint; RoomHistory.Changed += Repaint; FlexTunnel.Changed += Repaint;
             EditorApplication.playModeStateChanged += Changed;
         }
-        void OnDisable() { LiveSession.Changed -= Repaint; CodeGate.Changed -= Repaint; LiveAgent.Changed -= Repaint; FlexGit.Changed -= Repaint; FlexVoice.Changed -= Repaint; FlexReport.Changed -= Repaint; FlexUpdate.Changed -= Repaint; FlexSetup.Changed -= Repaint; RoomHistory.Changed -= Repaint; FlexTunnel.Changed -= Repaint; EditorApplication.playModeStateChanged -= Changed; }
+        void OnDisable() { commit?.Stop(); commit = null; LiveSession.Changed -= Repaint; CodeGate.Changed -= Repaint; LiveAgent.Changed -= Repaint; FlexGit.Changed -= Repaint; FlexVoice.Changed -= Repaint; FlexReport.Changed -= Repaint; FlexUpdate.Changed -= Repaint; FlexSetup.Changed -= Repaint; RoomHistory.Changed -= Repaint; FlexTunnel.Changed -= Repaint; EditorApplication.playModeStateChanged -= Changed; }
         void Changed(PlayModeStateChange _) => Repaint();
         void OnInspectorUpdate() => Repaint();
         void Update() => Blink(this);
-        bool fbFocused;   // the report text had the cursor on the last repaint (names aren't known yet early in a command event)
+        bool fbFocused;
+        CommitPopup commit;   // "Commit" opens inline under the tiles and pushes the rest down
+        // what the person just opened or asked for: scroll so all of it is in view (things open below the fold)
+        string reveal = "", lastUpState = "", lastFb = "0|"; float revTop = -1, revBot;
+        void Mark(string key, float top, float bottom) { if (reveal == key && Paint) { revTop = top; revBot = bottom; } }   // the report text had the cursor on the last repaint (names aren't known yet early in a command event)
 
         static readonly Color Green = Hex("#6CC27A"), Orange = Hex("#E8A33D"), Red = Hex("#E5685A");
 
@@ -150,17 +154,23 @@ namespace FlexLab.Live
             float gap = 8, tw4 = (cw - gap * 3) / 4, th = 70;
             var t1 = new Rect(x, y, tw4, th); var t2 = new Rect(x + (tw4 + gap), y, tw4, th); var t3 = new Rect(x + (tw4 + gap) * 2, y, tw4, th); var t4 = new Rect(x + (tw4 + gap) * 3, y, tw4, th);
             if (Tile(t1, "✓", "Check", checkedAt != null ? checkedAt : "~15 s", !EditorApplication.isPlaying, checkedAt != null ? Green : (Color?)null, "Check that everything works (self-check)")) SelfCheck.Run();
-            if (Tile(t2, "⊸", "Commit", !FlexGit.CanSave ? "host only" : FlexGit.Busy ? "saving…" : "no push", FlexGit.CanSave && !FlexGit.Busy, null, "Commit to git: pick what goes in")) PopupWindow.Show(t2, new CommitPopup());
+            if (Tile(t2, "⊸", "Commit", !FlexGit.CanSave ? "host only" : FlexGit.Busy ? "saving…" : "no push", FlexGit.CanSave && !FlexGit.Busy, commit != null ? accent : (Color?)null, "Commit to git: pick what goes in"))
+            {
+                if (commit == null) { commit = new CommitPopup(); commit.Start(this); reveal = "commit"; }
+                else { commit.Stop(); commit = null; }
+            }
             if (Tile(t3, "↺", "Restore", "autosave", true, null, "Restore from autosave (snapshots every 2 min)")) GetWindow<RestoreWindow>("Restore").Load();
             var teamSub = LiveSession.Active ? (LiveSession.IsHost ? "host" : "in a room") + " · " + (FlexVoice.People.Count > 0 ? FlexVoice.People.Count : (LiveSession.Net?.Peers.Count ?? 0) + 1) : "work together";
-            if (Tile(t4, "☍", "Team", teamSub, true, LiveSession.Active ? Green : (Color?)null, "Open a room or join one; who is in it, voice")) { showTeam = !showTeam; EditorPrefs.SetBool("FlexLab.Live.UI.Team", showTeam); }
+            if (Tile(t4, "☍", "Team", teamSub, true, LiveSession.Active ? Green : (Color?)null, "Open a room or join one; who is in it, voice")) { showTeam = !showTeam; EditorPrefs.SetBool("FlexLab.Live.UI.Team", showTeam); if (showTeam) reveal = "team"; }
             y += th + 10;
-            if (FlexGit.Last.Length > 0) y = Hint(x, y, cw, FlexGit.Last) + 4;
-            if (showTeam) { Box(new Rect(x, y, cw, 1), line, 0); y = Team(x, y + 10, cw); }
+            if (commit != null) { float c0 = y; y = commit.Inline(x, y, cw) + 10; Mark("commit", c0, y); }
+            else if (FlexGit.Last.Length > 0) y = Hint(x, y, cw, FlexGit.Last) + 4;
+            if (showTeam) { float t0 = y; Box(new Rect(x, y, cw, 1), line, 0); y = Team(x, y + 10, cw); Mark("team", t0, y); }
 
             y = Report(x, y + 4, cw) + 12;
 
             // ── settings: a plaque that clearly opens ──
+            float s0 = y;
             var sp = new Rect(x, y, cw, 48);
             bool spHov = Over(sp);
             Box(sp, spHov ? hover : field, 12); Frame(sp, line, 12);
@@ -168,16 +178,16 @@ namespace FlexLab.Live
             GUI.Label(new Rect(x + 16, y + 7, cw - 60, 18), "Settings", new GUIStyle(sTitle) { fontSize = 13 });
             GUI.Label(new Rect(x + 16, y + 26, cw - 60, 16), "code in Play, voice, FlexLab AI access, autosave, dictation…", sSideSub);
             GUI.Label(new Rect(sp.xMax - 40, y, 26, 48), showSettings ? "▾" : "▸", new GUIStyle(sTitle) { fontSize = 16, alignment = TextAnchor.MiddleCenter, normal = { textColor = muted } });
-            if (GUI.Button(sp, GUIContent.none, GUIStyle.none)) showSettings = !showSettings;
+            if (GUI.Button(sp, GUIContent.none, GUIStyle.none)) { showSettings = !showSettings; if (showSettings) reveal = "settings"; }
             y += 56;
-            if (showSettings) y = Settings(x, y, cw) + 6;
+            if (showSettings) { y = Settings(x, y, cw) + 6; Mark("settings", s0, y); }
 
             // ── updates: two real buttons; a moving bar while something loads ──
-            float hw = (cw - 8) / 2;
+            float hw = (cw - 8) / 2, u0 = y;
             bool busy = FlexUpdate.Checking || FlexUpdate.Updating;
             var upLabel = FlexUpdate.Updating ? "Updating…" : FlexUpdate.Checking ? "Checking…" : FlexUpdate.Available != null ? "↓  Update FlexLab" : "↻  Check for updates";
             if (Pill(new Rect(x, y, hw, 36), upLabel, FlexUpdate.Available != null) && !busy) { if (FlexUpdate.Available != null) FlexUpdate.Update(); else FlexUpdate.CheckNow(); }
-            if (Pill(new Rect(x + hw + 8, y, hw, 36), showLog ? "Hide what's new" : "What's new", false)) showLog = !showLog;
+            if (Pill(new Rect(x + hw + 8, y, hw, 36), showLog ? "Hide what's new" : "What's new", false)) { showLog = !showLog; if (showLog) reveal = "update"; }
             y += 44;
             if (busy)
             {
@@ -189,11 +199,24 @@ namespace FlexLab.Live
                 y = Hint(x, y, cw, FlexUpdate.Updating ? "Downloading the new FlexLab — Unity will reload scripts by itself in a moment." : "Checking GitHub for a newer FlexLab…");
                 Repaint();
             }
-            if (FlexUpdate.Asked && FlexUpdate.Note.Length > 0)   // the answer to "Check for updates", right here instead of a popup
+            if (FlexUpdate.Asked && FlexUpdate.Note.Length > 0 && !busy)   // the answer to "Check for updates", right here instead of a popup (not while it's still working)
                 y = Note(x + 4, y, cw - 4, FlexUpdate.UpToDate ? $"FlexLab {FlexUpdate.Version} is the newest version." : FlexUpdate.Available != null ? "A new version is out — press Update (what's new is at the top)." : FlexUpdate.Note, FlexUpdate.UpToDate ? Green : Orange) + 8;
             if (showLog) foreach (var c in FlexUpdate.Local.Take(3)) y = Hint(x + 4, y + 4, cw - 4, c.version + "\n" + c.text) + 4;
 
-            if (Paint) contentH = y + 20;
+            Mark("update", u0, y);
+            if (Paint)
+            {
+                contentH = y + 20;
+                if (revTop >= 0)
+                {   // the whole thing in view; if it's taller than the window, its top
+                    scroll.y = Mathf.Max(0, Mathf.Min(Mathf.Max(scroll.y, revBot + 12 - H), revTop - 12));
+                    revTop = -1; Repaint();
+                }
+                reveal = "";
+                // after "Check for updates" / "Update": whatever the answer is, show it (it appears at the bottom)
+                var upState = FlexUpdate.Asked ? (FlexUpdate.Checking + "|" + FlexUpdate.Updating + "|" + FlexUpdate.Available + "|" + FlexUpdate.Note) : "";
+                if (upState != lastUpState) { if (upState.Length > 0) { reveal = "update"; Repaint(); } lastUpState = upState; }
+            }
             GUI.EndScrollView();
         }
 
@@ -218,6 +241,8 @@ namespace FlexLab.Live
                 }
             }
 
+            var fbSig = fbFiles.Count + "|" + fbResult;   // a file attached or the answer to Send → show the card
+            if (fbSig != lastFb) { reveal = "report"; lastFb = fbSig; Repaint(); }
             int errs = FlexReport.PendingCount;
             float attH = fbFiles.Count > 0 ? 58 : 0;
             float h = 172 + attH, y0 = y;
@@ -270,6 +295,7 @@ namespace FlexLab.Live
             }
             var msg = fbResult.Length > 0 ? fbResult : FlexReport.Status.Length > 0 ? FlexReport.Status : "goes straight to the FlexLab team";
             GUI.Label(new Rect(x + 14, y + 146, cw - 28, 18), Fit(msg, sSideSub, cw - 28), new GUIStyle(sSideSub) { normal = { textColor = fbResult.StartsWith("sent") ? Green : muted } });
+            Mark("report", y0, y0 + h);
             return y0 + h;
         }
 
