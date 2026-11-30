@@ -81,6 +81,8 @@ namespace FlexLab.Live
                 y += u.height + 10;
             }
             if (FlexUpdate.Available != null && Banner(ref y, x, cw, "A new version of FlexLab", FlexUpdate.Coming.Count > 0 ? FlexUpdate.Coming[0].text.Split('\n')[0].TrimStart('-', ' ') : FlexUpdate.Note, "Update")) FlexUpdate.Update();
+            var fl = LiveSession.FlexLabNote;   // one FlexLab version per room
+            if (fl.text != null && Banner(ref y, x, cw, fl.update ? "Update FlexLab to match the room" : "The room runs different FlexLab versions", fl.text, fl.update ? "Update" : "")) FlexUpdate.Update();
             if (FlexSetup.Busy) Banner(ref y, x, cw, "Installing…", FlexSetup.Note, "");
             else if (FlexSetup.Now.Count > 0) { if (Banner(ref y, x, cw, "FlexLab AI needs " + string.Join(" and ", FlexSetup.Now), FlexSetup.Note.Length > 0 ? FlexSetup.Note : "to change the open scene — about a minute", "Install")) FlexSetup.Install(); }
             else if (FlexSetup.ClaudeMissing && Banner(ref y, x, cw, "FlexLab AI needs Claude Code", "the Claude app or Claude Code, signed in to your subscription", "Get it")) Application.OpenURL("https://claude.ai/download");

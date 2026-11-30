@@ -94,6 +94,7 @@ namespace FlexLab.Live
         {
             if (Net == null) return;
             Sync?.Stop(); Net.Stop(); Net = null; Sync = null;
+            FlexLabNote = (null, false);
             Selected.Clear(); selectionOf.Clear(); names.Clear(); mySince.Clear(); heldSince.Clear(); aiTouched.Clear(); RoomHistory.Clear();
             if (forget) SessionState.EraseString(Resume);
             Changed?.Invoke();
@@ -140,7 +141,7 @@ namespace FlexLab.Live
         static JObject Info()
         {
             var scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
-            return new JObject { ["op"] = "info", ["host"] = Name, ["repo"] = Git.repo, ["branch"] = Git.branch, ["commit"] = Git.commit, ["scene"] = scene.path, ["dirty"] = scene.isDirty, ["names"] = JObject.FromObject(names.ToDictionary(k => k.Key.ToString(), k => k.Value)), ["_private"] = true };
+            return new JObject { ["op"] = "info", ["host"] = Name, ["repo"] = Git.repo, ["branch"] = Git.branch, ["commit"] = Git.commit, ["scene"] = scene.path, ["dirty"] = scene.isDirty, ["flexlab"] = FlexUpdate.Version, ["names"] = JObject.FromObject(names.ToDictionary(k => k.Key.ToString(), k => k.Value)), ["_private"] = true };
         }
 
         static void OnMessage(int from, JObject m)
@@ -155,6 +156,11 @@ namespace FlexLab.Live
                     else if (HostInfo.commit != Git.commit) Say($"⚠ the host has a different commit ({Short(HostInfo.commit)}, you have {Short(Git.commit)}). Do git pull, or ask the host to push");
                     if (HostInfo.dirty) Say("⚠ the host has unsaved scene edits, new objects may not match. Ask the host to save and push");
                     if (UnityEngine.SceneManagement.SceneManager.GetActiveScene().path != HostInfo.scene) Say($"the host is in scene {HostInfo.scene}. Open it");
+                    CompareFlexLab((string)m["flexlab"]);
+                    break;
+                case "flexlab.ver":   // host: a member has a newer FlexLab
+                    if (Net.IsHost && FlexUpdate.Cmp((string)m["ver"], FlexUpdate.Version) > 0)
+                    { FlexLabNote = ($"{m["who"]} has FlexLab {m["ver"]}, you have {FlexUpdate.Version}", true); Say($"⚠ {m["who"]} has a newer FlexLab ({m["ver"]}) — update so the room runs one version"); }
                     break;
                 case "sel":
                 {
@@ -265,6 +271,24 @@ namespace FlexLab.Live
         public static List<int> Peers() => IsHost ? names.Keys.Where(k => k > 0).ToList()
                                                   : new[] { 0 }.Concat(names.Keys.Where(k => k > 0 && (Net == null || k != Net.MyId))).Distinct().ToList();
         public static string HostName { get; private set; }
+
+        /// One FlexLab version per room: when this person's FlexLab differs from the host's — what to say, and whether updating here fixes it.
+        public static (string text, bool update) FlexLabNote { get; private set; }
+
+        /// Member: compare my FlexLab with the host's (null — the host's FlexLab is older than this check). If mine is newer, tell the host.
+        static void CompareFlexLab(string hostVer)
+        {
+            var mine = FlexUpdate.Version;
+            int c = hostVer == null ? -1 : FlexUpdate.Cmp(hostVer, mine);
+            if (c > 0) { FlexLabNote = ($"{HostName} (host) has FlexLab {hostVer}, you have {mine}", true); Say($"⚠ the host has a newer FlexLab ({hostVer}) — update so the room runs one version"); }
+            else if (c < 0)
+            {
+                FlexLabNote = ($"{HostName} (host) has an older FlexLab{(hostVer != null ? " " + hostVer : "")}, you have {mine} — ask them to update", false);
+                Say($"⚠ the host has an older FlexLab — ask {HostName} to update");
+                if (hostVer != null) Net.Send(new JObject { ["op"] = "flexlab.ver", ["who"] = Name, ["ver"] = mine, ["_private"] = true });   // an older host without this check wouldn't understand it
+            }
+            else FlexLabNote = (null, false);
+        }
         public static string NameOf(int id) => id == 0 ? (IsHost ? Name : HostName ?? "host") : names.TryGetValue(id, out var n) ? n : "#" + id;
         static void Say(string text)
         {

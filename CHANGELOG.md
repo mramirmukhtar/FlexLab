@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.3 — 2026-11-30
+- One FlexLab version per room: when you join, FlexLab compares your version with the host's. Whoever is behind gets a banner with Update (one click); the other side sees who is behind. People outside the room aren't touched.
+
 ## 0.6.2 — 2026-11-30
 - Team: your name on top, then two separate cards — "Host a room" and "Join a room" — each with a line saying what it's for.
 - "Check for updates" answers right under the button (green: newest version; a new one shows its banner with Update) — no more warning popup.

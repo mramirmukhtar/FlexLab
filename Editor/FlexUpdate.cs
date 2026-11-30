@@ -60,7 +60,7 @@ namespace FlexLab.Live
             }
             return list;
         }
-        static int Cmp(string a, string b) => System.Version.TryParse(Regex.Replace(a, "[^0-9.].*$", ""), out var x) && System.Version.TryParse(Regex.Replace(b, "[^0-9.].*$", ""), out var y) ? x.CompareTo(y) : string.CompareOrdinal(a, b);
+        internal static int Cmp(string a, string b) => System.Version.TryParse(Regex.Replace(a, "[^0-9.].*$", ""), out var x) && System.Version.TryParse(Regex.Replace(b, "[^0-9.].*$", ""), out var y) ? x.CompareTo(y) : string.CompareOrdinal(a, b);
         static List<Entry> local; static string localFor;
         /// This package's CHANGELOG.md.
         public static List<Entry> Local
