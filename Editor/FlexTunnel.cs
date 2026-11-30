@@ -20,8 +20,12 @@ namespace FlexLab.Live
         public static string Status { get; private set; } = "";
         public static bool Running => Pid != 0 && Alive(Pid);
         public static event Action Changed;
-        static volatile string found, failed, url;
-        static double nextCheck, closedSince;
+        static string url, failed;
+        static double nextCheck, nextRead, readyAt, closedSince;
+        static long logPos;
+        // cloudflared logs into this file, not into a pipe to Unity: a script reload (entering Play) closes Unity's end of a pipe,
+        // and cloudflared (Go) dies on its next log line — the room link would be gone and guests couldn't come back
+        static string LogFile => Path.GetFullPath(Path.Combine("Library", "FlexLabLive", "tunnel.log"));
         static bool win => Application.platform == RuntimePlatform.WindowsEditor;
 
         static FlexTunnel()
@@ -48,23 +52,16 @@ namespace FlexLab.Live
             if (Running) return;
             var exe = Exe();
             if (exe == null) { Status = "needs cloudflared — click Install"; Changed?.Invoke(); return; }
-            Code = ""; found = failed = null;
-            var psi = new ProcessStartInfo(exe, $"tunnel --no-autoupdate --url http://127.0.0.1:{port}") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true };
+            Code = ""; url = failed = null; readyAt = 0; logPos = 0;
+            Directory.CreateDirectory(Path.GetDirectoryName(LogFile));
+            try { File.Delete(LogFile); } catch { }
+            // no pipes at all: on macOS its console output goes to /dev/null (exec keeps the same pid, so Stop still kills it)
+            var psi = win ? new ProcessStartInfo(exe, $"tunnel --no-autoupdate --logfile \"{LogFile}\" --url http://127.0.0.1:{port}")
+                          : new ProcessStartInfo("/bin/sh", $"-c \"exec '{exe}' tunnel --no-autoupdate --logfile '{LogFile}' --url http://127.0.0.1:{port} >/dev/null 2>&1\"");
+            psi.UseShellExecute = false; psi.CreateNoWindow = true;
             try
             {
-                var p = Process.Start(psi);
-                Pid = p.Id;
-                void OnLine(string l)
-                {
-                    if (string.IsNullOrEmpty(l)) return;
-                    var m = Regex.Match(l, @"https://([a-z0-9-]+\.trycloudflare\.com)");
-                    if (m.Success) url = m.Groups[1].Value;
-                    // the link works only once the tunnel is registered at Cloudflare (+ a few seconds for DNS) — share it then, not earlier
-                    if (l.Contains("Registered tunnel connection") && url != null) { var u = url; System.Threading.Tasks.Task.Delay(6000).ContinueWith(_ => found = u); }
-                    else if (l.Contains("failed to") || l.Contains("ERR ")) failed ??= l.Trim();
-                }
-                p.ErrorDataReceived += (_, e) => OnLine(e.Data); p.OutputDataReceived += (_, e) => OnLine(e.Data);
-                p.BeginErrorReadLine(); p.BeginOutputReadLine();
+                Pid = Process.Start(psi).Id;
                 Status = "opening the room to the internet…"; Changed?.Invoke();
             }
             catch (Exception e) { Status = "cloudflared didn't start: " + e.Message; Changed?.Invoke(); }
@@ -76,11 +73,40 @@ namespace FlexLab.Live
             Pid = 0; Code = ""; Status = ""; Changed?.Invoke();
         }
 
+        /// New lines of cloudflared's log (after a script reload it reads from the start again — fine).
+        static void ReadLog()
+        {
+            try
+            {
+                using var f = new FileStream(LogFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                if (f.Length < logPos) logPos = 0;
+                f.Position = logPos;
+                var bytes = new byte[f.Length - logPos]; int n = f.Read(bytes, 0, bytes.Length);
+                int end = Array.LastIndexOf(bytes, (byte)'\n', Math.Max(0, n - 1));
+                if (n == 0 || end < 0) return;
+                logPos += end + 1;
+                foreach (var l in System.Text.Encoding.UTF8.GetString(bytes, 0, end + 1).Split('\n'))
+                {
+                    var m = Regex.Match(l, @"https://([a-z0-9-]+\.trycloudflare\.com)");
+                    if (m.Success) url = m.Groups[1].Value;
+                    // the link works only once the tunnel is registered at Cloudflare (+ a few seconds for DNS) — share it then, not earlier
+                    if (l.Contains("Registered tunnel connection") && url != null && readyAt == 0) readyAt = EditorApplication.timeSinceStartup + 6;
+                    else if (l.Contains("\"level\":\"error\"") || l.Contains("\"level\":\"fatal\"")) failed ??= Regex.Match(l, "\"message\":\"([^\"]*)").Groups[1].Value;
+                }
+            }
+            catch { }   // not there yet
+        }
+
         static void Tick()
         {
-            if (found != null) { Code = found; found = null; Status = ""; Changed?.Invoke(); }
-            if (failed != null && Code.Length == 0) { Status = "the tunnel didn't open: " + failed; failed = null; Changed?.Invoke(); }
             var now = EditorApplication.timeSinceStartup;
+            if (Pid != 0 && Code.Length == 0 && now >= nextRead)
+            {
+                nextRead = now + 0.5;
+                ReadLog();
+                if (url != null && readyAt > 0 && now >= readyAt) { Code = url; Status = ""; Changed?.Invoke(); }
+                else if (failed != null) { Status = "the tunnel didn't open: " + failed; failed = null; Changed?.Invoke(); }
+            }
             if (now < nextCheck) return;
             nextCheck = now + 5;
             if (Pid != 0 && !Alive(Pid)) { Pid = 0; Code = ""; Status = "the tunnel stopped — open it again"; Changed?.Invoke(); }

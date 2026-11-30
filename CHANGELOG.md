@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.11 — 2026-11-30
+- The room link survives the host pressing Play: guests who joined by the link are no longer dropped — they come back by themselves in a few seconds (the tunnel used to die on the script reload).
+
 ## 0.6.10 — 2026-11-30
 - Commit opens right under the tiles, full width, and pushes the rest down (in the FlexLab AI window it stays a popup, now sized to what's in it).
 - Whatever you open or ask for — Check for updates, Update, What's new, Settings, Team, Commit, a sent report — scrolls into view by itself.
