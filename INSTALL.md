@@ -1,6 +1,7 @@
 # Install FlexLab into a Unity project (instructions for an AI agent)
 
 The person says something like "install FlexLab from https://github.com/mramirmukhtar/FlexLab into this project".
+First tell the person: **"Click on the Unity window and keep it in front while I install — in the background Unity imports and compiles very slowly."**
 Do these steps in the open Unity project, then tell the person in 3–4 short lines what to click. Don't commit or push anything
 unless the person asks.
 
