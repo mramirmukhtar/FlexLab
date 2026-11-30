@@ -1,5 +1,10 @@
 # What's new in FlexLab
 
+## 0.6.4 — 2026-11-30
+- Team cards say less: "Room key", "Room link", "Open room", "Join". The Open room button is at the bottom of its card.
+- Room link instead of room code: the host copies a full https link, guests paste it.
+- Grey hints in fields stay grey — they don't light up under the mouse or while typing.
+
 ## 0.6.3 — 2026-11-30
 - One FlexLab version per room: when you join, FlexLab compares your version with the host's. Whoever is behind gets a banner with Update (one click); the other side sees who is behind. People outside the room aren't touched.
 

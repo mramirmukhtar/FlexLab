@@ -166,7 +166,7 @@ namespace FlexLab.Live
             Box(box, field, 8); Frame(box, line, 8);
             var st = new GUIStyle(sInput) { fontSize = 12, wordWrap = false, alignment = TextAnchor.MiddleLeft };
             var inner = new Rect(box.x + 9, box.y, box.width - 18, box.height);
-            if (string.IsNullOrEmpty(value) && placeholder != null) GUI.Label(inner, placeholder, new GUIStyle(st) { normal = { textColor = faint } });
+            if (string.IsNullOrEmpty(value) && placeholder != null) GUI.Label(inner, placeholder, new GUIStyle(sHint) { fontSize = 12, alignment = TextAnchor.MiddleLeft });   // grey in every state: never lights up on hover or focus
             return password ? EditorGUI.PasswordField(inner, value, st) : EditorGUI.TextField(inner, value, st);
         }
 

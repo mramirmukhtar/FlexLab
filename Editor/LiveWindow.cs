@@ -273,34 +273,35 @@ namespace FlexLab.Live
             var net = LiveSession.Net;
             if (!LiveSession.Active && (net == null || net.Status == "" || net.Status.StartsWith("not ")))
             {
-                var name = Field(new Rect(x, y, cw, 46), "Your name — teammates see it", LiveSession.Name);
+                var name = Field(new Rect(x, y, cw, 46), "Your name", LiveSession.Name);
                 if (name != LiveSession.Name) EditorPrefs.SetString("FlexLab.Live.Name", name);
                 y += 62;
 
-                // Card 1 — host: set a key, open the room; the code to send appears right in the card
+                // Card 1 — host: key, the room link (appears once the room is open), the button last
                 float ix = x + 16, iw = cw - 32, y0 = y;
                 CardBack(x, y0, cw, hostH);
-                y = Heading(ix, y0 + 14, iw, "Host a room", "You open it, teammates join with your code.");
-                hostKey = Field(new Rect(ix, y, iw, 46), "Room key — make one up, teammates type the same", hostKey, true); y += 54;
-                if (Pill(new Rect(ix, y, iw, 34), "Open a room (I'm the host)", true)) { Save(); LiveSession.Start(true, null, Port(), hostKey); if (FlexTunnel.Exe() != null) FlexTunnel.Start(Port()); }
-                y += 42;
-                var slot = new Rect(ix, y, iw, 30);
+                y = Heading(ix, y0 + 14, iw, "Host a room");
+                hostKey = Field(new Rect(ix, y, iw, 46), "Room key", hostKey, true); y += 54;
+                GUI.Label(new Rect(ix + 2, y, iw, 16), "Room link", sSideSub);
+                var slot = new Rect(ix, y + 17, iw, 29);   // not a field: nothing to click until the room is open
                 Box(slot, field, 8); Frame(slot, line, 8);
-                GUI.Label(new Rect(slot.x + 9, slot.y, slot.width - 18, slot.height), "the room code appears here after you open the room", new GUIStyle(sSideSub) { fontSize = 11, alignment = TextAnchor.MiddleLeft, normal = { textColor = faint } });
-                y += 30 + 16;
+                GUI.Label(new Rect(slot.x + 9, slot.y, slot.width - 18, slot.height), "appears here", new GUIStyle(sHint) { fontSize = 12, alignment = TextAnchor.MiddleLeft });
+                y += 54;
+                if (Pill(new Rect(ix, y, iw, 34), "Open room", true)) { Save(); LiveSession.Start(true, null, Port(), hostKey); if (FlexTunnel.Exe() != null) FlexTunnel.Start(Port()); }
+                y += 34 + 16;
                 hostH = y - y0;
                 y += 14;
 
-                // Card 2 — join: the code from the host and its key
+                // Card 2 — join: the link and the key from the host
                 y0 = y;
                 CardBack(x, y0, cw, joinH);
-                y = Heading(ix, y0 + 14, iw, "Join a room", "Paste the code and the key the host sent you.");
-                address = Field(new Rect(ix, y, iw, 46), "Room code from the host", address, false, "abc-def-ghi.trycloudflare.com"); y += 54;
-                key = Field(new Rect(ix, y, iw, 46), "Room key from the host", key, true); y += 54;
-                if (Pill(new Rect(ix, y, iw, 34), "Join the host", true))
+                y = Heading(ix, y0 + 14, iw, "Join a room");
+                address = Field(new Rect(ix, y, iw, 46), "Room link", address, false, "paste it here"); y += 54;
+                key = Field(new Rect(ix, y, iw, 46), "Room key", key, true); y += 54;
+                if (Pill(new Rect(ix, y, iw, 34), "Join", true))
                 {
                     Save();
-                    joinHint = address.Trim().Length == 0 ? "Paste the room code the host sent you." : "";
+                    joinHint = address.Trim().Length == 0 ? "Paste the room link." : "";
                     if (joinHint.Length == 0) LiveSession.Start(false, address.Trim(), Port(), key);
                 }
                 y += 42;
@@ -309,7 +310,6 @@ namespace FlexLab.Live
                 y += 10;
                 joinH = y - y0;
                 y += 12;
-                y = Hint(x, y, cw, "Everyone on the same branch (git pull first).");
             }
             else
             {
@@ -359,15 +359,16 @@ namespace FlexLab.Live
         {
             if (FlexTunnel.Code.Length > 0)
             {
-                GUI.Label(new Rect(x, y, cw, 16), "Room code — send it to teammates anywhere (with the room key):", new GUIStyle(sSideSub) { fontSize = 11 });
+                var link = "https://" + FlexTunnel.Code;   // the guest takes the link as it is
+                GUI.Label(new Rect(x, y, cw, 16), "Room link — send it with the key", new GUIStyle(sSideSub) { fontSize = 11 });
                 y += 18;
                 var box = new Rect(x, y, cw, 30);
                 Box(box, field, 8); Frame(box, line, 8);
-                EditorGUI.SelectableLabel(new Rect(box.x + 8, box.y + 6, cw - 90, 18), FlexTunnel.Code, sInput);
-                if (Pill(new Rect(box.xMax - 74, box.y + 3, 70, 24), "Copy", true)) { EditorGUIUtility.systemCopyBuffer = FlexTunnel.Code; LiveSession.Note("room code copied"); }
+                EditorGUI.SelectableLabel(new Rect(box.x + 8, box.y + 6, cw - 90, 18), link, sInput);
+                if (Pill(new Rect(box.xMax - 74, box.y + 3, 70, 24), "Copy", true)) { EditorGUIUtility.systemCopyBuffer = link; LiveSession.Note("room link copied"); }
                 return y + 38;
             }
-            string label = FlexTunnel.Exe() == null ? (FlexTunnel.Installing ? "Installing cloudflared…" : "Open to the internet — install cloudflared (one click)") : FlexTunnel.Running ? "Opening to the internet…" : "Open to the internet (a room code for anyone, anywhere)";
+            string label = FlexTunnel.Exe() == null ? (FlexTunnel.Installing ? "Installing cloudflared…" : "Make a room link — install cloudflared (one click)") : FlexTunnel.Running ? "Making the room link…" : "Make a room link";
             if (Pill(new Rect(x, y, cw, 30), label, false) && !FlexTunnel.Running && !FlexTunnel.Installing)
             {
                 if (FlexTunnel.Exe() == null) FlexTunnel.Install(); else FlexTunnel.Start(Port());
@@ -417,12 +418,11 @@ namespace FlexLab.Live
             return y + 10;
         }
 
-        /// The title of a Team card ("Host a room", "Join a room") with one grey line under it.
-        static float Heading(float x, float y, float cw, string title, string sub)
+        /// The title of a Team card ("Host a room", "Join a room").
+        static float Heading(float x, float y, float cw, string title)
         {
             GUI.Label(new Rect(x + 2, y, cw, 22), title, new GUIStyle(sTitle) { fontSize = 15 });
-            GUI.Label(new Rect(x + 2, y + 22, cw, 16), sub, new GUIStyle(sSideSub) { fontSize = 11 });
-            return y + 48;
+            return y + 32;
         }
 
         /// The background of a Team card. Its height comes from the last layout pass (the card is drawn before what's in it).

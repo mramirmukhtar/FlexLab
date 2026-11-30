@@ -34,7 +34,7 @@ namespace FlexLab.Live
             var req = $"GET /flexlab HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n";
             var b = Encoding.ASCII.GetBytes(req); ssl.Write(b, 0, b.Length); ssl.Flush();
             var head = ReadHead(ssl);
-            if (!head.StartsWith("HTTP/1.1 101")) throw new IOException("the room code didn't answer as a FlexLab room: " + head.Split('\n')[0].Trim());
+            if (!head.StartsWith("HTTP/1.1 101")) throw new IOException("the room link didn't answer as a FlexLab room: " + head.Split('\n')[0].Trim());
             return new WsStream(ssl, true);
         }
 

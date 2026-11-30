@@ -134,11 +134,11 @@ if (!string.IsNullOrEmpty(flexJoin)) { /* join as a client at address:port from 
    their commit (and what isn't committed yet) plus a snapshot of each open scene with its unsaved edits — they see exactly what the host
    sees. Their own differing files go to `Library/FlexLabLive/Backups`. Several scenes: edits to a scene you don't have open wait;
    when you open it, it comes from the host as it is now.
-2. One person, **FlexLab → FlexLab → Team → Host a room**: makes up a room key → **Open a room (I'm the host)** (the host saves the scene).
-   The **room code** (`abc-def-ghi.trycloudflare.com`, a free Cloudflare quick tunnel, no account; `cloudflared` installs once with
-   one click) appears right there → **Copy** → send it with the key. It works over the internet (Europe, Ukraine, Baku…) and changes
-   each time the room opens. Everyone else, **Join a room**: paste the code, type the key → **Join the host**. Nothing to install for them.
-   (A LAN address or Tailscale `100.x.x.x` in the code field works too.)
+2. One person, **FlexLab → FlexLab → Team → Host a room**: makes up a room key → **Open room** (the host saves the scene).
+   The **room link** (`https://abc-def-ghi.trycloudflare.com`, a free Cloudflare quick tunnel, no account; `cloudflared` installs once with
+   one click) appears → **Copy** → send it with the key. It works over the internet (Europe, Ukraine, Baku…) and changes
+   each time the room opens. Everyone else, **Join a room**: paste the link, type the key → **Join**. Nothing to install for them.
+   (A LAN address or Tailscale `100.x.x.x` in the link field works too.)
    Voice over the internet goes peer to peer (WebRTC); behind very strict networks it may not connect (no TURN server yet).
 3. Work as usual: code, Inspector, Prefab Mode, Scene. Save — everyone has it.
 4. The **host** clicks **Save to git** (a local commit — FlexLab never pushes; for everyone else Ctrl+S does not write the scene),
