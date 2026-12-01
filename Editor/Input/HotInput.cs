@@ -58,12 +58,16 @@ namespace FlexLab.Live
             throw new ArgumentException($"no key \"{name}\" (examples: W, Space, LeftShift, E, Digit1, Escape)");
         }
 
-        public static void Down(string key) { Prepare(); keys.Add(Parse(key)); keysVer++; }
+        public static void Down(string key) { Prepare(); keys.Add(Parse(key)); keysVer++; used = true; }
         public static void Up(string key) { Prepare(); keys.Remove(Parse(key)); keysVer++; }
         public static void UpAll() { keys.Clear(); keysVer++; }
-        public static void Move(Vector2 delta) { Prepare(); pendingDelta += delta; position += delta; mouseVer++; }
+        public static string HeldNames() => string.Join(", ", keys);
+        public static void Move(Vector2 delta) { Prepare(); pendingDelta += delta; position += delta; mouseVer++; used = true; }
+        static bool used;
+        /// Whether simulated input was sent since the last call (a check's result notes an unlocked cursor then).
+        public static bool TakeUsed() { var u = used; used = false; return u; }
         public static void Button(int button, bool down)
-        {
+        { used = true;
             Prepare();
             if (down) buttons |= (byte)(1 << button); else buttons &= (byte)~(1 << button);
             mouseVer++;

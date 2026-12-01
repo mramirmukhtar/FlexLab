@@ -19,7 +19,16 @@ namespace FlexLab.Live
     public class LiveNet
     {
         public const int DefaultPort = 7810;
-        class Peer { public int id; public TcpClient tcp; public Stream stream; public string name; public bool ok; public string nonce; public readonly object w = new(); }
+        const int Keep = 5000;   // journal length: enough for a reload or a short drop; further behind → a catch-up
+        class Peer
+        {
+            public int id; public TcpClient tcp; public Stream stream; public string name; public bool ok; public string nonce; public readonly object w = new();
+            public bool parts;                                            // it understands "_part" (big messages in pieces)
+            public readonly Dictionary<int, byte[][]> partsIn = new();   // reader thread only
+        }
+        // a big message (a scene, a file) goes in pieces, so small ones — game traffic in Play, edits — get through in between
+        const int Chunk = 128 * 1024;
+        static int partId;
 
         public bool IsHost { get; private set; }
         public bool Connected => IsHost || (self != null && self.ok);
@@ -47,7 +56,7 @@ namespace FlexLab.Live
         int seq;
         string sessionId;
         static bool Ephemeral(string op) => op == null || op.StartsWith("_") || op == "sel" || op == "info" || op == "file.need" || op == "file.part"
-            || op == "run.req" || op == "run.res" || op == "code.ver" || op == "voice.state" || op == "voice.sig";   // one-off: not journaled, not resent later   // big file chunks are not kept in the journal; the receiver re-requests missing ones
+            || op == "run.req" || op == "run.res" || op == "code.ver" || op == "voice.state" || op == "voice.sig" || op == "voice.a";   // one-off: not journaled, not resent later   // big file chunks are not kept in the journal; the receiver re-requests missing ones
         /// Member: last applied number from the host journal (LiveSession keeps it across reloads).
         public Func<int> LastSeq = () => 0;
         public Action<int> SetLastSeq = _ => { };
@@ -58,6 +67,14 @@ namespace FlexLab.Live
         public int Seq => seq;
         public Action<string> SetKnownSession = _ => { };
         public event Action<int, string> Joined, Left;
+        /// The game's own network traffic riding the room connection (GameRelay): handled right on the reader thread, never logged.
+        public static Action<int, JObject> Udp;
+        public void SendUdp(int peer, byte[] data)
+        {
+            var msg = new JObject { ["op"] = "udp", ["d"] = Convert.ToBase64String(data) };
+            if (IsHost) SendTo(peer, msg);
+            else if (self != null && self.ok) Write(self, msg);
+        }
 
         public void Host(int port, string roomKey, string name, string session, bool resumed)
         {
@@ -66,8 +83,12 @@ namespace FlexLab.Live
             Directory.CreateDirectory(Dir);
             if (!resumed && File.Exists(LogPath)) File.Delete(LogPath);
             if (File.Exists(LogPath))
-                foreach (var line in File.ReadAllLines(LogPath))
+            {   // only the tail: a member further behind gets the current state instead (a catch-up)
+                var lines = File.ReadAllLines(LogPath);
+                foreach (var line in lines.Skip(Math.Max(0, lines.Length - Keep)))
                     try { var j = JObject.Parse(line); log.Add(((int)j["_seq"], line)); seq = Math.Max(seq, (int)j["_seq"]); } catch { }
+                if (lines.Length > Keep) try { File.WriteAllLines(LogPath, log.Select(x => x.json)); } catch { }
+            }
             listener = new TcpListener(IPAddress.Any, port);
             // After a host crash old connections hold the port; without this the room can't be reopened for another minute.
             listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
@@ -205,14 +226,21 @@ namespace FlexLab.Live
                     else if (!ReadExact(p.stream, buf, n)) break;
                     var msg = JObject.Parse(Encoding.UTF8.GetString(buf));
                     var op = (string)msg["op"];
+                    if (op == "_part")
+                    {
+                        var whole = Assemble(p, msg);
+                        if (whole == null) continue;
+                        msg = JObject.Parse(Encoding.UTF8.GetString(whole)); op = (string)msg["op"];
+                    }
+                    if (op == "udp" && p.ok) { try { Udp?.Invoke(IsHost ? p.id : 0, msg); } catch { } continue; }
                     if (IsHost)
                     {
                         if (!p.ok)
                         {
                             // First comes the challenge answer: right key → let in.
                             if (op != "_hello" || (string)msg["proof"] != Proof(key, p.nonce)) { Write(p, new JObject { ["op"] = "_denied", ["reason"] = "wrong room key" }); break; }
-                            p.ok = true; p.name = (string)msg["name"] ?? "p" + p.id;
-                            Write(p, new JObject { ["op"] = "_welcome", ["id"] = p.id, ["session"] = sessionId });
+                            p.ok = true; p.name = (string)msg["name"] ?? "p" + p.id; p.parts = (bool?)msg["parts"] == true;
+                            Write(p, new JObject { ["op"] = "_welcome", ["id"] = p.id, ["session"] = sessionId, ["parts"] = true });
                             inbox.Enqueue((p.id, new JObject { ["op"] = "_joined", ["name"] = p.name }));
                             continue;
                         }
@@ -225,6 +253,12 @@ namespace FlexLab.Live
                         {
                             // Came back: send what was missed, in order.
                             int from = (int)msg["seq"];
+                            int oldest; lock (log) oldest = log.Count > 0 ? log[0].seq : seq + 1;
+                            if (from < oldest - 1)
+                            {   // missed more than the journal keeps: the current state instead, like a new member
+                                inbox.Enqueue((p.id, new JObject { ["op"] = "_catchup", ["commit"] = msg["commit"] }));
+                                continue;
+                            }
                             List<(int seq, string json)> missed; lock (log) missed = log.Where(x => x.seq > from).ToList();
                             foreach (var (_, json) in missed) WriteRaw(p, json);
                             continue;
@@ -233,10 +267,10 @@ namespace FlexLab.Live
                     }
                     else
                     {
-                        if (op == "_challenge") { Write(p, new JObject { ["op"] = "_hello", ["name"] = myName, ["proof"] = Proof(key, (string)msg["nonce"]) }); continue; }
+                        if (op == "_challenge") { Write(p, new JObject { ["op"] = "_hello", ["name"] = myName, ["proof"] = Proof(key, (string)msg["nonce"]), ["parts"] = true }); continue; }
                         if (op == "_welcome")
                         {
-                            p.ok = true; MyId = (int)msg["id"]; Status = "in the room";
+                            p.ok = true; p.parts = (bool?)msg["parts"] == true; MyId = (int)msg["id"]; Status = "in the room";
                             inbox.Enqueue((0, new JObject { ["op"] = "_welcome", ["session"] = msg["session"] }));
                             inbox.Enqueue((0, new JObject { ["op"] = "_joined", ["name"] = myName, ["self"] = true }));
                             continue;
@@ -264,7 +298,38 @@ namespace FlexLab.Live
         static void WriteRaw(Peer p, string json)
         {
             var bytes = Encoding.UTF8.GetBytes(json);
+            if (p.parts && bytes.Length > 2 * Chunk)
+            {   // in pieces, each written on its own: other messages (game traffic) slip in between
+                int id = Interlocked.Increment(ref partId), n = (bytes.Length + Chunk - 1) / Chunk;
+                for (int i = 0; i < n; i++)
+                {
+                    var piece = new JObject { ["op"] = "_part", ["id"] = id, ["i"] = i, ["n"] = n,
+                        ["d"] = Convert.ToBase64String(bytes, i * Chunk, Math.Min(Chunk, bytes.Length - i * Chunk)) };
+                    Frame(p, Encoding.UTF8.GetBytes(piece.ToString(Newtonsoft.Json.Formatting.None)));
+                }
+                return;
+            }
+            Frame(p, bytes);
+        }
+        static void Frame(Peer p, byte[] bytes)
+        {
             lock (p.w) { try { p.stream.Write(BitConverter.GetBytes(bytes.Length), 0, 4); p.stream.Write(bytes, 0, bytes.Length); p.stream.Flush(); } catch { } }
+        }
+
+        /// A piece of a big message; the whole message once all pieces are here (null until then).
+        static byte[] Assemble(Peer p, JObject m)
+        {
+            int id = (int)m["id"], i = (int)m["i"], n = (int)m["n"];
+            if (n <= 0 || n > 1024 || i < 0 || i >= n) return null;
+            if (!p.partsIn.TryGetValue(id, out var got)) p.partsIn[id] = got = new byte[n][];
+            got[i] = Convert.FromBase64String((string)m["d"]);
+            int have = got.Count(x => x != null);
+            Expect = (long)n * Chunk; Got = (long)have * Chunk;   // the window shows how much has come
+            if (have < n) return null;
+            p.partsIn.Remove(id); Expect = Got = 0;
+            var whole = new byte[got.Sum(x => x.Length)]; int at = 0;
+            foreach (var x in got) { Buffer.BlockCopy(x, 0, whole, at, x.Length); at += x.Length; }
+            return whole;
         }
 
         /// To everyone (host) or to the host (member; the host forwards to the others). except: skip this member.
@@ -277,8 +342,10 @@ namespace FlexLab.Live
                 {
                     msg["_seq"] = ++seq;
                     var line = msg.ToString(Newtonsoft.Json.Formatting.None);
-                    lock (log) log.Add((seq, line));
-                    try { File.AppendAllText(LogPath, line + "\n"); } catch { }
+                    bool trim;
+                    lock (log) { log.Add((seq, line)); trim = log.Count > Keep + Keep / 5; if (trim) log.RemoveRange(0, log.Count - Keep); }
+                    // the journal keeps the last Keep edits (it used to grow without end — 50 MB in a day, re-read on every Play)
+                    try { if (trim) { List<string> keep; lock (log) keep = log.Select(x => x.json).ToList(); File.WriteAllLines(LogPath, keep); } else File.AppendAllText(LogPath, line + "\n"); } catch { }
                 }
                 List<Peer> list; lock (peers) list = new List<Peer>(peers);
                 foreach (var p in list) if (p.ok && p.id != except) Write(p, msg);

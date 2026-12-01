@@ -36,35 +36,41 @@ namespace FlexLab.Live
 
         public static bool SaveScenes { get => EditorPrefs.GetBool("FlexLab.Live.AutosaveScenes", true); set => EditorPrefs.SetBool("FlexLab.Live.AutosaveScenes", value); }
 
-        /// Unsaved things in memory (scenes, prefabs, ScriptableObject) go to disk: otherwise a crash loses them and they miss the snapshot.
-        /// Scenes are written only by the room host (the host saves them for everyone else) or by someone working alone.
-        static void SaveOpen()
+        /// Unsaved scenes go into the snapshot as copies — the person's scene files are never written by FlexLab (it once saved a
+        /// room's runaway duplicates into the real scene). Prefabs / ScriptableObjects in memory are saved, as Unity does anyway.
+        /// Returns (path in the repo, copy on disk) for each unsaved open scene.
+        static List<(string path, string copy)> SceneCopies()
         {
-            if (!SaveScenes || EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling) return;
+            var l = new List<(string, string)>();
+            if (!SaveScenes || EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling || !FindRepo()) return l;
             try
             {
                 AssetDatabase.SaveAssets();
-                if (LiveSession.Active && !LiveSession.IsHost) return;
                 for (int i = 0; i < UnityEngine.SceneManagement.SceneManager.sceneCount; i++)
                 {
                     var sc = UnityEngine.SceneManagement.SceneManager.GetSceneAt(i);
-                    if (sc.isDirty && sc.isLoaded && !string.IsNullOrEmpty(sc.path)) UnityEditor.SceneManagement.EditorSceneManager.SaveScene(sc);
+                    if (!sc.isDirty || !sc.isLoaded || string.IsNullOrEmpty(sc.path)) continue;
+                    var copy = "Temp/FlexLabAutosave" + i + ".unity";
+                    if (!UnityEditor.SceneManagement.EditorSceneManager.SaveScene(sc, copy, true)) continue;
+                    var rel = Path.GetRelativePath(root, Path.GetFullPath(sc.path)).Replace('\\', '/');
+                    l.Add((rel, Path.GetFullPath(copy)));
                 }
             }
             catch (Exception e) { Debug.LogWarning("[live] scene autosave: " + e.Message); }
+            return l;
         }
 
         static double dirtySince = -1;
         static void HostSaveSoon()
         {
-            // Room host: teammates' scene edits live in its memory; save 30 s after changes (outside Play).
+            // Room host: teammates' scene edits live in its memory; 30 s after changes they go into a snapshot (outside Play) — the scene file stays the person's to save.
             if (!SaveScenes || !LiveSession.Active || !LiveSession.IsHost || EditorApplication.isPlayingOrWillChangePlaymode) { dirtySince = -1; return; }
             bool dirty = false;
             for (int i = 0; i < UnityEngine.SceneManagement.SceneManager.sceneCount; i++) dirty |= UnityEngine.SceneManagement.SceneManager.GetSceneAt(i).isDirty;
             if (!dirty) { dirtySince = -1; return; }
             if (dirtySince < 0) { dirtySince = EditorApplication.timeSinceStartup; return; }
             if (EditorApplication.timeSinceStartup - dirtySince < 30) return;
-            dirtySince = -1; SaveOpen();
+            dirtySince = -1; Snapshot("room edits");   // into the snapshot, not into the scene file
         }
 
         static void Tick()
@@ -77,17 +83,17 @@ namespace FlexLab.Live
         }
 
         /// Snapshot now (in the background), e.g. before a risky action or on connection loss.
-        public static void Request(string reason) { if (Enabled) EditorApplication.delayCall += () => Snapshot(reason); }
+        public static void Request(string reason) { if (Enabled) Later.Run(() => Snapshot(reason)); }
 
         public static void Snapshot(string reason, bool wait = false)
         {
             if (running != null && !running.IsCompleted) { if (!wait) return; running.Wait(30000); }
             if (!FindRepo()) return;
-            if (reason != "closing Unity") SaveOpen();
+            var copies = reason != "closing Unity" ? SceneCopies() : new List<(string, string)>();
             var who = LiveSession.Name; var reff = Ref;
             running = Task.Run(() =>
             {
-                try { var r = Make(reason, who, reff); if (r != null) Last = r; }
+                try { var r = Make(reason, who, reff, copies); if (r != null) Last = r; }
                 catch (Exception e) { Last = "error: " + e.Message; }
             });
             if (wait) running.Wait(30000);
@@ -104,14 +110,71 @@ namespace FlexLab.Live
         }
 
         static string Index => Path.Combine(gitDir, "flexlab-autosave.index");
+        /// The git root of the project ("" when it isn't in git): Diff paths are relative to it.
+        public static string Root => FindRepo() ? root : "";
 
-        static string Make(string reason, string who, string reff)
+        // ── checkpoints for "Revert this request" (FlexLab AI): the same kind of snapshot, under its own hidden ref ──
+        public const string AgentRef = "refs/flexlab/agent";
+
+        /// The whole project right now (unsaved scenes as copies), as a commit under reff. Null if the project isn't in git.
+        public static string Checkpoint(string reff, string reason)
+        {
+            if (!FindRepo()) return null;
+            if (running != null && !running.IsCompleted) running.Wait(30000);
+            var copies = SceneCopies();
+            try { Make(reason, LiveSession.Name, reff, copies); } catch (Exception e) { Debug.LogWarning("[flexlab] checkpoint: " + e.Message); return null; }
+            var c = Git(root, null, "rev-parse -q --verify " + reff).outp.Trim();
+            return c.Length >= 40 ? c : null;
+        }
+
+        /// Back to a checkpoint: files changed since come back, files added since go away, open scenes reload from the restored files.
+        /// Everything since that moment is undone — the agent's work and anything else changed meanwhile. A summary line.
+        public static string RevertTo(string commit)
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode) return "leave Play first";
+            var now = Checkpoint("refs/flexlab/agent-now", "before revert");   // the current state, to see what differs
+            if (now == null) return "the project isn't in git — nothing to revert to";
+            var changed = new List<string>(); var added = new List<string>();
+            foreach (var l in Git(root, null, $"diff --name-status --no-renames {commit} {now}").outp.Split('\n'))
+            {
+                var t = l.Split('\t'); if (t.Length < 2) continue;
+                (t[0].StartsWith("A") ? added : changed).Add(t[1]);
+            }
+            if (changed.Count + added.Count == 0) return "nothing changed since then";
+            if (changed.Count > 0)
+            {   // through a separate index: the person's real index and branch stay as they are
+                var env = new Dictionary<string, string> { ["GIT_INDEX_FILE"] = Path.Combine(gitDir, "flexlab-revert.index"), ["GIT_LITERAL_PATHSPECS"] = "1" };
+                var list = Path.Combine(gitDir, "flexlab-revert.paths"); File.WriteAllText(list, string.Join("\n", changed));
+                var r = Git(root, env, $"checkout {commit} --pathspec-from-file=\"{list}\" -- ");
+                if (r.code != 0) return "couldn't restore: " + r.err.Trim();
+            }
+            foreach (var f in added) try { File.Delete(Path.Combine(root, f)); } catch { }
+            // open scenes that changed: reload them from the restored files (their in-memory state is the agent's)
+            var project = Path.GetFullPath(".");
+            var touched = new HashSet<string>(changed.Concat(added).Select(f => Path.GetRelativePath(project, Path.Combine(root, f)).Replace('\\', '/')));
+            AssetDatabase.Refresh();
+            var setup = UnityEditor.SceneManagement.EditorSceneManager.GetSceneManagerSetup();
+            if (setup.Any(s => touched.Contains(s.path)))
+            {
+                var keep = setup.Where(s => File.Exists(s.path)).ToArray();
+                if (keep.Length > 0) UnityEditor.SceneManagement.EditorSceneManager.RestoreSceneManagerSetup(keep);
+            }
+            return $"reverted: {changed.Count} file(s) restored, {added.Count} removed";
+        }
+
+        static string Make(string reason, string who, string reff, List<(string path, string copy)> copies)
         {
             var env = new Dictionary<string, string> { ["GIT_INDEX_FILE"] = Index, ["GIT_AUTHOR_NAME"] = "FlexLab (" + who + ")", ["GIT_AUTHOR_EMAIL"] = "flexlab@local",
                 ["GIT_COMMITTER_NAME"] = "FlexLab (" + who + ")", ["GIT_COMMITTER_EMAIL"] = "flexlab@local" };
             if (!File.Exists(Index)) Git(root, env, "read-tree HEAD");      // first time: from the current commit (after that only what changed)
             var add = Git(root, env, "add -A -- .");
             if (add.code != 0) return "git add error: " + add.err.Trim();
+            // unsaved scenes: their in-memory state (a copy), in place of the file on disk
+            foreach (var (path, copy) in copies)
+            {
+                var hash = Git(root, env, "hash-object -w -- \"" + copy + "\"").outp.Trim();
+                if (hash.Length >= 40) Git(root, env, $"update-index --add --cacheinfo 100644,{hash},\"{path}\"");
+            }
             var tree = Git(root, env, "write-tree").outp.Trim();
             if (tree.Length == 0) return null;
             var prev = Git(root, null, "rev-parse -q --verify " + reff).outp.Trim();

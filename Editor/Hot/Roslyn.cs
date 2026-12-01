@@ -71,6 +71,11 @@ namespace FlexLab.Live.Hot
             }
         }
 
+        /// References for FlexLab's own code that uses Roslyn: exactly this Roslyn. Another package's renamed copy of it
+        /// (Unity AI Assistant's Microsoft.CodeAnalysis_AIA, System.Collections.Immutable_AIA…) would make every Roslyn type ambiguous.
+        public static string[] With(IEnumerable<string> refs)
+            => refs.Where(r => { var n = Path.GetFileNameWithoutExtension(r); return !Names.Any(n.StartsWith); }).Concat(Files).ToArray();
+
         /// Compile one file into a dll. null — success, otherwise the error text.
         public static string Build(string source, string[] refs, string outDll, string name = "HotCompiler")
         {

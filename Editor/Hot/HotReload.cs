@@ -41,6 +41,8 @@ namespace FlexLab.Live.Hot
         static readonly Dictionary<string, string> sources = new();   // path → code (everything changed since Play started)
         static readonly Dictionary<string, string> hashes = new();
         static readonly HashSet<string> pending = new();
+        // files of an edit that did not compile (often: they use something a later edit adds) — tried again after the next edit that does
+        static readonly HashSet<string> failed = new();
         static double due;
         static int gen;
         static readonly Dictionary<Type, Type> latest = new();        // old type → latest new version
@@ -68,7 +70,9 @@ namespace FlexLab.Live.Hot
             EditorApplication.update += WatchRestart;
             if (Enabled) NoInline();
             // Script reload after Play — keep ticking until the work is done (window without focus).
-            if (!EditorApplication.isPlaying && SessionState.GetFloat(TickUntilKey, 0) > EditorApplication.timeSinceStartup) { exitedTickAt = EditorApplication.timeSinceStartup; EditorApplication.delayCall += BindPump; }
+            if (!EditorApplication.isPlaying && SessionState.GetFloat(TickUntilKey, 0) > EditorApplication.timeSinceStartup) { exitedTickAt = EditorApplication.timeSinceStartup; Later.Run(BindPump); }
+            else if (!EditorApplication.isPlaying && LiveAgent.Busy) Later.Run(KeepAwakeForAgent);   // a script reload while FlexLab AI works
+            if (!LiveAgent.Busy) ScreenOn(false);   // it finished during a script reload
             EditorApplication.playModeStateChanged += s =>
             {
                 if (s == PlayModeStateChange.ExitingEditMode && Enabled) BackupScenes();
@@ -81,7 +85,7 @@ namespace FlexLab.Live.Hot
                     AssetDatabase.Refresh(); // Unity compiles only the changed assemblies
                 }
             };
-            if (EditorApplication.isPlaying) EditorApplication.delayCall += Begin;
+            if (EditorApplication.isPlaying) Later.Run(Begin);
             else if (SessionState.GetBool(LockKey, false)) { SessionState.SetBool(LockKey, false); EditorApplication.UnlockReloadAssemblies(); }
         }
 
@@ -129,13 +133,15 @@ namespace FlexLab.Live.Hot
         static void Pump()
         {
             var now = EditorApplication.timeSinceStartup;
+            if (screenToken != IntPtr.Zero && !LiveAgent.Busy) ScreenOn(false);   // FlexLab AI is done: the usual power settings
             // After Play — keep ticking while FlexLab finishes its work (compile, "keep after Play", restart), but no longer than 2 min.
             if (!EditorApplication.isPlayingOrWillChangePlaymode)
             {
-                bool busy = EditorApplication.isCompiling || EditorApplication.isUpdating || SessionState.GetString("FlexLab.Hot.KeepData", "").Length > 0
+                bool agent = LiveAgent.Busy;   // FlexLab AI is working: its commands and compiles don't stall in a background Unity
+                bool busy = agent || EditorApplication.isCompiling || EditorApplication.isUpdating || SessionState.GetString("FlexLab.Hot.KeepData", "").Length > 0
                             || SessionState.GetBool(ReenterKey, false) || SessionState.GetBool("FlexLab.Hot.KeepReenter", false);
                 var until = SessionState.GetFloat(TickUntilKey, 0);
-                if (now > until || (!busy && now - exitedTickAt > 15)) { StopPump(); return; }
+                if ((now > until && !agent) || (!busy && now - exitedTickAt > 15)) { StopPump(); return; }
             }
             // SignalTick runs an editor frame right away (and calls us again) — no more often than 16 ms and without re-entry.
             if (signalTick == null || pumping || now - tickAt < 0.016) return;
@@ -162,42 +168,50 @@ namespace FlexLab.Live.Hot
         {
             EditorApplication.update -= Pump; signalTick = null;
             SessionState.SetFloat(TickUntilKey, 0);
-            NoNap(false);
+            NoNap(false); ScreenOn(false);
         }
 
         // macOS App Nap: the system nearly stops waking a background app on timers — and editor frames stall.
         // During Play — a "user activity", like a foreground app.
-        static IntPtr napToken;
+        static IntPtr napToken, screenToken;
         [System.Runtime.InteropServices.DllImport("/usr/lib/libobjc.A.dylib")] static extern IntPtr objc_getClass(string name);
         [System.Runtime.InteropServices.DllImport("/usr/lib/libobjc.A.dylib")] static extern IntPtr sel_registerName(string name);
         [System.Runtime.InteropServices.DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")] static extern IntPtr Msg(IntPtr o, IntPtr sel);
         [System.Runtime.InteropServices.DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")] static extern IntPtr Msg(IntPtr o, IntPtr sel, ulong opts, IntPtr reason);
         [System.Runtime.InteropServices.DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")] static extern IntPtr Msg(IntPtr o, IntPtr sel, IntPtr arg);
         [System.Runtime.InteropServices.DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")] static extern IntPtr MsgStr(IntPtr o, IntPtr sel, string utf8);
-        static void NoNap(bool on)
+        // NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical: no App Nap, but the Mac can still sleep.
+        const ulong UserInitiatedAllowingSleep = 0x00EFFFFFUL, LatencyCritical = 0xFF00000000UL, IdleDisplaySleepDisabled = 1UL << 40;
+        static void NoNap(bool on) => napToken = Activity(napToken, "FlexLab.Hot.NapToken", on, UserInitiatedAllowingSleep | LatencyCritical, "FlexLab: Play");
+        // While FlexLab AI works the screen doesn't go dark when idle either: a Unity window on a dark screen stops drawing frames,
+        // and the agent's checks in the game stall (the person stepped away). The usual power settings come back when it is done.
+        static void ScreenOn(bool on) => screenToken = Activity(screenToken, "FlexLab.Hot.ScreenToken", on, UserInitiatedAllowingSleep | LatencyCritical | IdleDisplaySleepDisabled, "FlexLab AI is working");
+        static IntPtr Activity(IntPtr token, string key, bool on, ulong options, string why)
         {
-            if (Application.platform != RuntimePlatform.OSXEditor) return;
-            if (napToken == IntPtr.Zero) napToken = new IntPtr(long.TryParse(SessionState.GetString("FlexLab.Hot.NapToken", "0"), out var t) ? t : 0);   // after a script reload
+            if (Application.platform != RuntimePlatform.OSXEditor) return token;
+            if (token == IntPtr.Zero) token = new IntPtr(long.TryParse(SessionState.GetString(key, "0"), out var t) ? t : 0);   // after a script reload
             try
             {
                 var info = Msg(objc_getClass("NSProcessInfo"), sel_registerName("processInfo"));
-                if (on && napToken == IntPtr.Zero)
+                if (on && token == IntPtr.Zero)
                 {
-                    var reason = MsgStr(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), "FlexLab: Play");
-                    // NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical: no App Nap, but the Mac can still sleep.
-                    const ulong userInitiatedAllowingSleep = 0x00EFFFFFUL, latencyCritical = 0xFF00000000UL;
-                    napToken = Msg(info, sel_registerName("beginActivityWithOptions:reason:"), userInitiatedAllowingSleep | latencyCritical, reason);
-                    if (napToken != IntPtr.Zero) { Msg(napToken, sel_registerName("retain")); SessionState.SetString("FlexLab.Hot.NapToken", napToken.ToInt64().ToString()); }
+                    var reason = MsgStr(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), why);
+                    token = Msg(info, sel_registerName("beginActivityWithOptions:reason:"), options, reason);
+                    if (token != IntPtr.Zero) { Msg(token, sel_registerName("retain")); SessionState.SetString(key, token.ToInt64().ToString()); }
                 }
-                else if (!on && napToken != IntPtr.Zero)
+                else if (!on && token != IntPtr.Zero)
                 {
-                    Msg(info, sel_registerName("endActivity:"), napToken);
-                    Msg(napToken, sel_registerName("release"));
-                    napToken = IntPtr.Zero; SessionState.SetString("FlexLab.Hot.NapToken", "0");
+                    Msg(info, sel_registerName("endActivity:"), token);
+                    Msg(token, sel_registerName("release"));
+                    token = IntPtr.Zero; SessionState.SetString(key, "0");
                 }
             }
             catch { }
+            return token;
         }
+        /// FlexLab AI started working (in or out of Play): the editor keeps ticking and App Nap is off until it is done.
+        public static void KeepAwakeForAgent() { if (!KeepTicking) return; BindPump(); NoNap(true); ScreenOn(true); }
+
         static void StartTicking()
         {
             if (!KeepTicking) return;
@@ -233,7 +247,7 @@ namespace FlexLab.Live.Hot
             Application.logMessageReceivedThreaded += OnLog;
             InstallLoop(true);
             Snapshot();
-            EditorApplication.delayCall += () => { NetBridge(); Prewarm(); };
+            Later.Run(() => { NetBridge(); Prewarm(); });
             Status = "Play: live code editing (no recompile) is on";
             Report("OK", Status, new string[0]);
         }
@@ -250,7 +264,7 @@ namespace FlexLab.Live.Hot
             InstallLoop(false);
             assetsChanged.Clear();
             messages.Clear(); attached.Clear(); proxyTargets.Clear(); proxyStarted.Clear();
-            runners.Clear(); instances.Clear(); sources.Clear(); hashes.Clear(); pending.Clear(); latest.Clear(); history.Clear();
+            runners.Clear(); instances.Clear(); sources.Clear(); hashes.Clear(); pending.Clear(); failed.Clear(); latest.Clear(); history.Clear();
             rpcRecv.Clear(); ifaceNames.Clear(); undoStack.Clear(); prevText.Clear();
             editorFiles.Clear();
             refAsms.Clear(); refTried.Clear(); snapshot = null; snapshotTask = null; asmInfo = null; baseHooks.Clear();
@@ -281,6 +295,10 @@ namespace FlexLab.Live.Hot
         public static bool Idle => queue.IsEmpty && pending.Count == 0 && assetsChanged.Count == 0 && running == null;
 
         /// A file changed (saved, or arrived from a teammate) — pick it up. Works without the file watcher too.
+        static List<string> lastErrors = new();
+        /// The errors of the last failed hot compile that are in this file.
+        public static IEnumerable<string> LastErrors(string full) { var rel = Rel(full); return rel == null ? Enumerable.Empty<string>() : lastErrors.Where(l => l.StartsWith(rel + "(")); }
+
         public static void Touch(string path) { if (Active) queue.Enqueue(Path.GetFullPath(path)); }
 
         static void Tick()
@@ -294,7 +312,7 @@ namespace FlexLab.Live.Hot
                 string text;
                 try { text = File.ReadAllText(full); } catch { due = EditorApplication.timeSinceStartup + 0.3; queue.Enqueue(full); break; }
                 var h = Hash(text);
-                if (hashes.TryGetValue(rel, out var old) && old == h) continue;
+                if (hashes.TryGetValue(rel, out var old) && old == h && !failed.Contains(rel)) continue;   // a failed file saved again is retried
                 if (!prevText.ContainsKey(rel)) prevText[rel] = sources.TryGetValue(rel, out var was) ? was : snapshot != null && snapshot.TryGetValue(rel, out var orig0) ? orig0 : null;
                 hashes[rel] = h; sources[rel] = text; pending.Add(rel);
                 foreach (var sib in PartialSiblings(rel, text)) { if (!sources.ContainsKey(sib)) sources[sib] = File.ReadAllText(sib); pending.Add(sib); }
@@ -330,6 +348,13 @@ namespace FlexLab.Live.Hot
         // ── agent checks: Library/FlexLabLive/run.cs (C# lines) → run in the game → run-result.txt ──
         public const string RunFile = "Library/FlexLabLive/run.cs", RunResult = "Library/FlexLabLive/run-result.txt";
         static int runGen;
+        static float runWaitGame = -1;
+        // render pipeline and Input System namespaces in a check when the project has them (volumes, cameras, keys without full names)
+        static string extraUsings;
+        static string ExtraUsings => extraUsings ??= string.Concat(new[] { ("Unity.RenderPipelines.Core.Runtime", "UnityEngine.Rendering"),
+            ("Unity.RenderPipelines.Universal.Runtime", "UnityEngine.Rendering.Universal"), ("Unity.RenderPipelines.HighDefinition.Runtime", "UnityEngine.Rendering.HighDefinition"),
+            ("Unity.InputSystem", "UnityEngine.InputSystem") }
+            .Where(x => AppDomain.CurrentDomain.GetAssemblies().Any(a => a.GetName().Name == x.Item1)).Select(x => " using " + x.Item2 + ";"));
         static System.Collections.IEnumerator running; static double runWaitUntil, runStarted; static readonly List<string> runLog = new();
 
         static void WatchRun()
@@ -338,7 +363,9 @@ namespace FlexLab.Live.Hot
             if (!File.Exists(RunFile)) return;
             string code;
             try { code = File.ReadAllText(RunFile); File.Delete(RunFile); } catch { return; }
-            runLog.Clear(); global::Hot.Out.Clear(); global::Hot.PendingShots.Clear(); HotFields.NewFrame(); runFrame0 = Time.frameCount;
+            runLog.Clear(); global::Hot.Out.Clear(); global::Hot.Checks.Clear(); global::Hot.PendingShots.Clear(); global::Hot.Shots.Clear(); HotFields.NewFrame(); runFrame0 = Time.frameCount;
+            NotePlaces();
+            waited = false;
             runStarted = EditorApplication.timeSinceStartup;
             try
             {
@@ -346,8 +373,12 @@ namespace FlexLab.Live.Hot
                 var usings = lines.TakeWhile(l => l.TrimStart().StartsWith("using ") || l.Trim().Length == 0).ToList();
                 var body = string.Join("\n", lines.Skip(usings.Count));
                 bool iter = System.Text.RegularExpressions.Regex.IsMatch(body, @"\byield\s+(return|break)\b");
+                // in a check that waits, a screenshot holds the check until it is written: a UI shot is taken when the frame is
+                // drawn, so without this the lines after it (a teleport, another LookAt) were already in the picture
+                var plainBody = body;
+                if (iter) body = System.Text.RegularExpressions.Regex.Replace(body, @"(?m)(^[ \t]*|;[ \t]*)(global::)?Hot\.Shot\(", "$1yield return $2Hot.Shot(");
                 var cls = "__HotRun" + (++runGen);
-                var src = "using System; using System.Linq; using System.Collections; using System.Collections.Generic; using UnityEngine; using UnityEditor; using UnityEditor.SceneManagement;\nusing Object = UnityEngine.Object;\n" +
+                var src = "using System; using System.Linq; using System.Collections; using System.Collections.Generic; using UnityEngine; using UnityEditor; using UnityEditor.SceneManagement;" + ExtraUsings + "\nusing Object = UnityEngine.Object;\n" +
                           string.Join("\n", usings) + "\npublic static class " + cls + " { public static " + (iter ? "IEnumerator" : "object") + " Run() {\n#line 1 \"run.cs\"\n" +
                           body + "\n#line default\n" + (iter ? "yield break;" : "return null;") + " } }";
                 var compile = Compiler();
@@ -358,26 +389,81 @@ namespace FlexLab.Live.Hot
                 var args = new object[] { "FlexLabRun" + runGen, new[] { "run.cs" }, new[] { src }, References().ToArray(),
                     EditorUserBuildSettings.activeScriptCompilationDefines, "__run" + runGen, dll, Path.ChangeExtension(dll, ".pdb"), known, null, null };
                 var err = (string)compile.Invoke(null, args);
+                if (err != null && err.Contains("CS0104") && ExtraUsings.Length > 0)
+                {   // a name both in the project's packages and in Unity's (rare): the check without the extra usings
+                    src = src.Replace(ExtraUsings, ""); args[2] = new[] { src }; args[9] = args[10] = null;
+                    err = (string)compile.Invoke(null, args);
+                }
+                if (err != null && (err.Contains("CS0246") || err.Contains("CS0103")))
+                {
+                    // a type of the project written without its namespace (PortalGun for Game.PortalGun, Portal.Size): add that using, as an IDE would —
+                    // only when exactly one namespace has a type of that name
+                    var adds = new List<string>();
+                    foreach (var name in System.Text.RegularExpressions.Regex.Matches(err, @"error CS0(?:246: The type or namespace name|103: The name) '(\w+)'").Cast<System.Text.RegularExpressions.Match>().Select(m => m.Groups[1].Value).Distinct())
+                    {
+                        var ns = AppDomain.CurrentDomain.GetAssemblies().Where(a => !a.IsDynamic).SelectMany(a => { try { return a.GetTypes(); } catch (ReflectionTypeLoadException e) { return e.Types.Where(t => t != null); } })
+                            .Where(t => t.Name == name && !t.IsNested && !string.IsNullOrEmpty(t.Namespace) && !t.Name.Contains("__hot")).Select(t => t.Namespace).Distinct().ToList();
+                        if (ns.Count == 1 && !src.Contains("using " + ns[0] + ";")) adds.Add("using " + ns[0] + ";");
+                    }
+                    if (adds.Count > 0)
+                    {
+                        src = string.Join(" ", adds) + " " + src;
+                        args[2] = new[] { src }; args[9] = args[10] = null;
+                        err = (string)compile.Invoke(null, args);
+                    }
+                }
+                if (err != null && err.Contains("CS1621") && body != plainBody)
+                {   // a shot inside a lambda can't wait (yield isn't allowed there): leave the shots as written
+                    src = src.Replace(body, plainBody); body = plainBody;
+                    args[2] = new[] { src }; args[9] = args[10] = null;
+                    err = (string)compile.Invoke(null, args);
+                }
+                if (err != null && iter && err.Contains("CS1622"))
+                {
+                    // `return x;` in a check that also waits: only the one-line returns the compiler points at become Hot.Say(x) + yield break
+                    // the line number may count the whole wrapped source or only the check's lines: take the one that holds the return
+                    var sl = src.Split('\n'); int first = Array.FindIndex(sl, l => l.StartsWith("#line 1")) + 1; bool changed = false;
+                    foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(err, @"run\.cs\((\d+),(\d+)\): error CS1622"))
+                    {
+                        // the statement that ends the named line (the column the compiler gives isn't always where `return` starts)
+                        int n = int.Parse(m.Groups[1].Value) - 1;
+                        foreach (var ln in new[] { first + n, n })
+                        {
+                            if (ln < first || ln >= sl.Length) continue;
+                            var r = System.Text.RegularExpressions.Regex.Match(sl[ln], @"(?<!\byield\s+)\breturn\s+(.+);\s*$");
+                            if (!r.Success) continue;
+                            sl[ln] = sl[ln].Substring(0, r.Index) + "{ Hot.Say(" + r.Groups[1].Value + "); yield break; }"; changed = true; break;
+                        }
+                    }
+                    if (changed)
+                    {
+                        args[2] = new[] { string.Join("\n", sl) }; args[9] = args[10] = null;
+                        err = (string)compile.Invoke(null, args);
+                    }
+                }
                 if (err != null) { WriteRun("ERROR", "did not compile:\n" + err); return; }
                 var asm = Assembly.Load(File.ReadAllBytes(dll), File.ReadAllBytes(Path.ChangeExtension(dll, ".pdb")));
                 Application.logMessageReceived += RunLog;
                 object result;
+                ConsoleWatch.InCheck = true;
                 try { result = asm.GetType(cls).GetMethod("Run").Invoke(null, null); }
-                finally { Application.logMessageReceived -= RunLog; }
-                if (result is System.Collections.IEnumerator e) { running = e; runWaitUntil = 0; return; }
+                finally { Application.logMessageReceived -= RunLog; ConsoleWatch.InCheck = false; }
+                if (result is System.Collections.IEnumerator e) { running = e; runWaitUntil = 0; runWaitGame = -1; return; }
                 WriteRun("OK", Show(result));
             }
             catch (Exception e) { WriteRun("ERROR", Exc(e)); }
         }
 
-        static object waitToken; static double waitStarted; static int stepsLeft, stepAsked, runFrame0;
+        static object waitToken; static double waitStarted; static int stepsLeft, runFrame0;
+        // Hot.Step: the game was paused when it started (by the person or Hot.Pause) — then it stays paused after it
+        static bool pausedAtStep, waited;   // waited: the check yielded (a frame, time, Step, Until) — frames were expected
         static System.Threading.Tasks.TaskCompletionSource<string> runTcs;
 
         /// For commands (unity command flexlab run): run C# lines in the game and wait for the result.
         public static System.Threading.Tasks.Task<string> RunAsync(string code)
         {
             if ((running != null || runTcs != null) && EditorApplication.timeSinceStartup - runStarted > 150)
-            { running = null; waitToken = null; runTcs?.TrySetResult("ERROR the previous check hung — dropped it"); runTcs = null; }   // never stuck for good
+            { running = null; waitToken = null; global::Hot.PutBack(); runTcs?.TrySetResult("ERROR the previous check hung — dropped it"); runTcs = null; }   // never stuck for good
             if (running != null || runTcs != null) return System.Threading.Tasks.Task.FromResult("ERROR another check is already running");
             runTcs = new System.Threading.Tasks.TaskCompletionSource<string>();
             Directory.CreateDirectory(Path.GetDirectoryName(RunFile));
@@ -407,13 +493,16 @@ namespace FlexLab.Live.Hot
                 }
                 return false;
             }
+            if (waitToken is string shot) { if (!File.Exists(shot) && EditorApplication.timeSinceStartup - waitStarted < 3) return false; waitToken = null; return true; }
+            if (waitToken is global::Hot.FilmWait fw) { if (!fw.Tick()) return false; waitToken = null; return true; }
             if (waitToken is global::Hot.StepWait)
             {
                 if (!EditorApplication.isPlaying) { waitToken = null; return true; }
-                if (!EditorApplication.isPaused) EditorApplication.isPaused = true;
-                // Exactly n frames from the yield: the target is a frame number, not a count of Step presses.
-                if (Time.frameCount >= stepsLeft) { waitToken = null; return true; }
-                if (Time.frameCount != stepAsked) { stepAsked = Time.frameCount; EditorApplication.Step(); }
+                // Exactly n frames from the yield: the game runs at its own speed, with real frame times (no pause and no
+                // EditorApplication.Step, which is about one frame a second in a background Unity); the end-of-frame hook goes on
+                // with the check right after the n-th frame. A game that was paused is paused again after them.
+                if (Time.frameCount >= stepsLeft) { if (pausedAtStep) EditorApplication.isPaused = true; waitToken = null; return true; }
+                if (EditorApplication.isPaused) EditorApplication.isPaused = false;
                 return false;
             }
             return true;
@@ -423,26 +512,81 @@ namespace FlexLab.Live.Hot
         static void StepRun()
         {
             if (waitToken != null && !StepWaitDone()) return;
-            if (EditorApplication.timeSinceStartup < runWaitUntil) return;
+            // a wait in seconds is game time while the game runs (a slow frame doesn't make "1 s" shorter in the game), capped in real time
+            if (runWaitGame >= 0) { if (Time.time < runWaitGame && EditorApplication.isPlaying && EditorApplication.timeSinceStartup < runWaitUntil) return; runWaitGame = -1; }
+            else if (EditorApplication.timeSinceStartup < runWaitUntil) return;
             if (EditorApplication.timeSinceStartup - runStarted > 120) { running = null; waitToken = null; WriteRun("ERROR", "check ran longer than 120 s — stopped it"); return; }
-            Application.logMessageReceived += RunLog;
+            Application.logMessageReceived += RunLog; ConsoleWatch.InCheck = true;
             try
             {
                 if (!running.MoveNext()) { running = null; WriteRun("OK", ""); return; }
-                var c = running.Current;
-                if (c is global::Hot.UntilWait || c is global::Hot.StepWait)
+                var c = running.Current; waited = true;
+                if (c is global::Hot.UntilWait || c is global::Hot.StepWait || c is global::Hot.FilmWait)
                 {
                     waitToken = c; waitStarted = EditorApplication.timeSinceStartup; untilFrame0 = Time.frameCount;
-                    if (c is global::Hot.StepWait sw) { EditorApplication.isPaused = true; stepsLeft = Time.frameCount + sw.Frames; stepAsked = -1; }
+                    if (c is global::Hot.StepWait sw) { pausedAtStep = EditorApplication.isPaused; stepsLeft = Time.frameCount + sw.Frames; EditorApplication.isPaused = false; }
                     return;
                 }
                 double wait = c is float f ? f : c is double d ? d : c is int i ? i : 0;
                 if (c is WaitForSeconds w) wait = (float)typeof(WaitForSeconds).GetField("m_Seconds", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(w);
-                runWaitUntil = EditorApplication.timeSinceStartup + wait;
-                if (c is string str) global::Hot.Out.Add(str);
+                bool gameTime = wait > 0 && EditorApplication.isPlaying && !EditorApplication.isPaused;
+                runWaitGame = gameTime ? Time.time + (float)wait : -1;
+                runWaitUntil = EditorApplication.timeSinceStartup + (gameTime ? wait * 4 + 2 : wait);
+                if (c is string shot && global::Hot.Shots.Contains(shot)) { if (!File.Exists(shot)) { waitToken = shot; waitStarted = EditorApplication.timeSinceStartup; } }
+                else if (c is string str) global::Hot.Out.Add(str);
             }
             catch (Exception e) { running = null; WriteRun("ERROR", Exc(e)); }
-            finally { Application.logMessageReceived -= RunLog; }
+            finally { Application.logMessageReceived -= RunLog; ConsoleWatch.InCheck = false; }
+        }
+
+        // where the moving things were when a check started (players, physics bodies), to say what it left moved
+        static readonly Dictionary<Transform, Vector3> places = new();
+        static double lastCheckEnd = -1000;
+        static void NotePlaces()
+        {
+            // a check soon after another keeps the starting places of the first: a check that puts things back isn't "moving" them
+            if (EditorApplication.timeSinceStartup - lastCheckEnd < 60 && places.Count > 0) return;
+            places.Clear();
+            if (!EditorApplication.isPlaying) return;
+            foreach (var c in UnityEngine.Object.FindObjectsByType<CharacterController>(FindObjectsSortMode.None).Take(50)) places[c.transform] = c.transform.position;
+            foreach (var r in UnityEngine.Object.FindObjectsByType<Rigidbody>(FindObjectsSortMode.None).Take(200)) places[r.transform] = r.transform.position;
+        }
+        static string MovedSince()
+        {
+            lastCheckEnd = EditorApplication.timeSinceStartup;
+            var moved = places.Where(kv => kv.Key && Vector3.Distance(kv.Value, kv.Key.position) > 0.5f)
+                .Select(kv => $"{(global::Hot.PathOf(kv.Key.gameObject))} {kv.Value:F1}→{kv.Key.position:F1}").Take(5).ToList();
+            return string.Join("; ", moved);
+        }
+
+        // a player or body that ended far below every static surface fell out of the world — usually the test put it inside or behind geometry
+        static string Fell()
+        {
+            if (!EditorApplication.isPlaying) return "";
+            var bodies = places.Keys.Concat(global::Hot.Placed).Concat(UnityEngine.Object.FindObjectsByType<CharacterController>(FindObjectsSortMode.None).Take(50).Select(c => c.transform))
+                .Where(t => t).Distinct().ToList();
+            if (bodies.Count == 0) return "";
+            float floor = float.MaxValue;
+            foreach (var c in UnityEngine.Object.FindObjectsByType<Collider>(FindObjectsSortMode.None))
+                if (c.enabled && !c.isTrigger && !c.attachedRigidbody && !(c is CharacterController)) floor = Mathf.Min(floor, c.bounds.min.y);
+            if (floor == float.MaxValue) return "";
+            var fell = bodies.Where(t => t.position.y < floor - 2).Take(3).Select(t => $"{t.name} fell to y {t.position.y:0.#}").ToList();
+            return fell.Count == 0 ? "" : $"{string.Join("; ", fell)}: below every floor (lowest surface y {floor:0.#}); the test likely put it inside/behind geometry";
+        }
+
+        // keys a check held and didn't release (it threw, or forgot): they would keep the player walking after the check
+        static bool InputUsed()
+        {
+            var t = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("FlexLab.Live.HotInput", false)).FirstOrDefault(x => x != null);
+            try { return t != null && (bool)t.GetMethod("TakeUsed").Invoke(null, null); } catch { return false; }
+        }
+
+        static string ReleaseHeldInput()
+        {
+            var t = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("FlexLab.Live.HotInput", false)).FirstOrDefault(x => x != null);
+            if (t == null) return "";
+            try { var held = (string)t.GetMethod("HeldNames")?.Invoke(null, null) ?? ""; if (held.Length > 0) t.GetMethod("UpAll")?.Invoke(null, null); return held; }
+            catch { return ""; }
         }
 
         static void RunLog(string m, string st, LogType t) { if (!m.StartsWith("[hot]")) runLog.Add((t == LogType.Log ? "log: " : t + ": ") + m.Split('\n')[0]); }
@@ -473,14 +617,34 @@ namespace FlexLab.Live.Hot
                 EditorApplication.update += w;
                 return;
             }
-            if (kind == "OK") EditorApplication.delayCall += () => RunPassed?.Invoke();
+            if (kind == "OK" && global::Hot.Checks.All(c => c.ok)) Later.Run(() => RunPassed?.Invoke());   // a failed Hot.Expect isn't a pass
+            var held = ReleaseHeldInput();
+            bool unlockedInput = EditorApplication.isPlaying && InputUsed() && Cursor.lockState != CursorLockMode.Locked;
             int frames = Time.frameCount - runFrame0;
             var secs = EditorApplication.timeSinceStartup - runStarted;
+            bool still = EditorApplication.isPlaying && frames == 0 && secs > 0.3 && waited;
             var sb = new StringBuilder($"{DateTime.Now:HH:mm:ss} {kind} check took {secs:F1} s, game frames: {frames}" +
-                (EditorApplication.isPlaying && frames == 0 && secs > 0.3 && !EditorApplication.isPaused ? " — WARNING: the game is frozen (no frames ran), result is unreliable" : "") + "\n");
+                (still && EditorApplication.isPaused ? " — the game is paused (Unity's Pause button): no game time ran; Hot.Resume() continues it"
+                 : still ? " — WARNING: the game is frozen (no frames ran), result is unreliable" : "") + "\n");
+            var kept = HotKeep.TakeReceipt();   // what the last Play's end saved (Hot.Keep)
+            if (kept.Length > 0) sb.AppendLine(kept);
+            sb.Append(global::Hot.CheckRows());
             foreach (var l in global::Hot.Out) sb.AppendLine("say: " + l);
+            // screenshots taken in the check — even when it didn't print their paths (open them with Read)
+            var shots = global::Hot.Shots.Distinct().Where(File.Exists).ToList();
+            foreach (var s in shots) if (!global::Hot.Out.Any(l => l.Contains(s))) sb.AppendLine("shot: " + s);
+            if (shots.Count > 1) { var sheet = global::Hot.Sheet(shots); if (sheet != null) sb.AppendLine($"sheet: {sheet} (all {shots.Count} shots above in one image, in that order — open this one)"); }
+            if (held.Length > 0) sb.AppendLine("released keys the check left held: " + held);
+            if (unlockedInput) sb.AppendLine("note: keys/mouse were sent while the cursor wasn't locked — many games ignore movement and look then; Hot.LockCursor() first");
+            var fell = Fell();
+            if (fell.Length > 0) sb.AppendLine(fell);
+            var back = global::Hot.PutBack();   // after the fall check: where the test left them is what counts there
+            if (back.Length > 0) sb.AppendLine(back);
+            var moved = MovedSince();
+            if (moved.Length > 0) sb.AppendLine("moved since the checks began (put them back if that was only for a test): " + moved);
             foreach (var l in runLog.Take(100)) sb.AppendLine(l);
             if (text.Length > 0) sb.AppendLine(text);
+            sb.Append(ConsoleWatch.Take());
             try { File.WriteAllText(RunResult, sb.ToString()); } catch { }
             var tcs = runTcs; runTcs = null; tcs?.TrySetResult(sb.ToString());
         }
@@ -551,6 +715,18 @@ namespace FlexLab.Live.Hot
                 var args = new object[] { name, paths, paths.Select(p => sources[p]).ToArray(), References().ToArray(),
                     EditorUserBuildSettings.activeScriptCompilationDefines, "__hot" + gen, dll, pdb, known, null, null };
                 var err = (string)compile.Invoke(null, args);
+                // Files that didn't compile before often belong to this edit (a class saved first, the member or class it needs a
+                // moment later): when this edit fails alone, compile them all together — and report what still fails among all of them.
+                var earlier = failed.Where(f => !paths.Contains(f) && File.Exists(f)).ToList();
+                if (err != null && !err.StartsWith("NEEDBASE|") && earlier.Count > 0)
+                {
+                    foreach (var f in earlier) { var t = File.ReadAllText(f); sources[f] = t; hashes[f] = Hash(t); }
+                    paths = paths.Concat(earlier).ToArray();
+                    files = files.Concat(earlier).ToList();
+                    label = string.Join(", ", files.Select(Path.GetFileName));
+                    args[1] = paths; args[2] = paths.Select(x => sources[x]).ToArray(); args[9] = args[10] = null;
+                    err = (string)compile.Invoke(null, args);
+                }
                 // New override of a non-empty method: compile the base class too (its source comes from the snapshot taken on entering Play).
                 for (int tries = 0; err != null && err.StartsWith("NEEDBASE|") && tries < 3; tries++)
                 {
@@ -580,9 +756,11 @@ namespace FlexLab.Live.Hot
                     Failed++;
                     var lines = err.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
                     foreach (var line in lines) Debug.LogError("[hot] " + line);
+                    lastErrors = lines;
                     var broken = new Dictionary<string, string>();
                     foreach (var line in lines) { var m = System.Text.RegularExpressions.Regex.Match(line, @"^(Assets/[^(]+)\("); if (m.Success && !broken.ContainsKey(m.Groups[1].Value)) broken[m.Groups[1].Value] = line; }
                     try { FilesChecked?.Invoke(files.Where(f => !broken.ContainsKey(f)).ToArray(), broken.Count > 0 ? broken : files.ToDictionary(f => f, f => lines.FirstOrDefault() ?? "error")); } catch { }
+                    failed.UnionWith(files);
                     Status = $"✗ {label}: error — the game keeps running the old code";
                     Report("ERROR", Status, lines);
                     Done?.Invoke(label, false);
@@ -659,6 +837,13 @@ namespace FlexLab.Live.Hot
                 Report(restart.Count > 0 ? "RESTART" : "OK", Status, restart.Select(r => "RESTART: " + r).Concat(bad.Where(b => !b.StartsWith("RESTART"))).Concat(notes.Where(n => !n.StartsWith("RESTART"))));
                 reported:
                 Done?.Invoke(label, bad.Count == 0);
+                failed.ExceptWith(files);
+                if (failed.Count > 0)
+                {
+                    foreach (var f in failed.Where(File.Exists)) { var text = File.ReadAllText(f); sources[f] = text; hashes[f] = Hash(text); pending.Add(f); }
+                    Debug.Log("[hot] trying again what did not compile before: " + string.Join(", ", failed.Select(Path.GetFileName)));
+                    failed.Clear(); due = EditorApplication.timeSinceStartup + 0.05;
+                }
             }
             catch (Exception e)
             {
@@ -1077,7 +1262,7 @@ namespace FlexLab.Live.Hot
                 if (!File.Exists(dll))
                 {
                     Roslyn.Load();
-                    var err = Roslyn.Build(src, References().Concat(Roslyn.Files).ToArray(), dll, "FlexLabHotNet");
+                    var err = Roslyn.Build(src, Roslyn.With(References()), dll, "FlexLabHotNet");
                     if (err != null) { Debug.LogWarning("[hot] FishNet bridge did not compile (new RPCs need a restart): " + err); return null; }
                 }
                 netType = Assembly.Load(File.ReadAllBytes(dll)).GetType("FlexLab.Live.HotRuntime.HotNet");
@@ -1122,7 +1307,7 @@ namespace FlexLab.Live.Hot
                 if (!File.Exists(dll))
                 {
                     Roslyn.Load();
-                    var err = Roslyn.Build(src, References().Concat(Roslyn.Files).ToArray(), dll, "FlexLabHotMessages");
+                    var err = Roslyn.Build(src, Roslyn.With(References()), dll, "FlexLabHotMessages");
                     if (err != null) { Debug.LogWarning("[hot] message relay did not compile: " + err); return null; }
                 }
                 proxyType = Assembly.Load(File.ReadAllBytes(dll)).GetType("FlexLab.Live.HotRuntime.HotMessages");
@@ -1254,7 +1439,7 @@ namespace FlexLab.Live.Hot
         }
 
         // ── our own Update/LateUpdate/FixedUpdate for new methods ──
-        struct HotUpdate { } struct HotLate { } struct HotFixed { } struct HotFrame { }
+        struct HotUpdate { } struct HotLate { } struct HotFixed { } struct HotFrame { } struct HotStepEnd { }
 
         static void InstallLoop(bool on)
         {
@@ -1262,19 +1447,23 @@ namespace FlexLab.Live.Hot
             for (int i = 0; i < root.subSystemList.Length; i++)
             {
                 var sys = root.subSystemList[i];
-                var list = sys.subSystemList?.Where(s => s.type != typeof(HotUpdate) && s.type != typeof(HotLate) && s.type != typeof(HotFixed) && s.type != typeof(HotFrame)).ToList() ?? new List<PlayerLoopSystem>();
+                var list = sys.subSystemList?.Where(s => s.type != typeof(HotUpdate) && s.type != typeof(HotLate) && s.type != typeof(HotFixed) && s.type != typeof(HotFrame) && s.type != typeof(HotStepEnd)).ToList() ?? new List<PlayerLoopSystem>();
                 if (on)
                 {
                     if (sys.type == typeof(UnityEngine.PlayerLoop.Initialization)) list.Insert(0, new PlayerLoopSystem { type = typeof(HotFrame), updateDelegate = HotFields.NewFrame });
                     if (sys.type == typeof(UnityEngine.PlayerLoop.Update)) list.Add(new PlayerLoopSystem { type = typeof(HotUpdate), updateDelegate = () => Run("Update") });
                     else if (sys.type == typeof(UnityEngine.PlayerLoop.PreLateUpdate)) list.Add(new PlayerLoopSystem { type = typeof(HotLate), updateDelegate = () => Run("LateUpdate") });
                     else if (sys.type == typeof(UnityEngine.PlayerLoop.FixedUpdate)) list.Add(new PlayerLoopSystem { type = typeof(HotFixed), updateDelegate = () => Run("FixedUpdate") });
+                    else if (sys.type == typeof(UnityEngine.PlayerLoop.PostLateUpdate)) list.Add(new PlayerLoopSystem { type = typeof(HotStepEnd), updateDelegate = StepEnd });
                 }
                 sys.subSystemList = list.ToArray();
                 root.subSystemList[i] = sys;
             }
             PlayerLoop.SetPlayerLoop(root);
         }
+
+        // end of a game frame: a check waiting for Hot.Step goes on right after its n-th frame
+        static void StepEnd() { if (running != null && waitToken is global::Hot.StepWait && Time.frameCount >= stepsLeft) StepRun(); }
 
         static double lastError;
         static void Run(string loop)
@@ -1369,7 +1558,7 @@ namespace FlexLab.Live.Hot
             var cached = Path.Combine(cacheDir, "HotCompiler-" + Hash(src + Application.unityVersion) + ".dll");
             if (!File.Exists(cached))
             {
-                var err = Roslyn.Build(src, References().Concat(Roslyn.Files).ToArray(), cached);
+                var err = Roslyn.Build(src, Roslyn.With(References()), cached);
                 if (err != null) throw new Exception("hot-edit compiler did not compile:\n" + err);
             }
             var asm = Assembly.Load(File.ReadAllBytes(cached));

@@ -1,5 +1,35 @@
 # What's new in FlexLab
 
+## 0.6.17 — 2026-12-01
+- FlexLab AI is about 2× faster than Claude Code + Unity CLI or Unity MCP on the same tasks, at about half the cost (measured on a portal gun and six everyday tasks).
+- Each chat has its own Claude Code: several chats work at once, and a message written while it works reaches it right away. Two chats never change one file at the same time.
+- While the model thinks, the chat shows what it is doing. After a request, a card lists the files it changed, each with its diff and its own undo.
+- Stop interrupts the request and keeps the chat ready for the next one. A chat no longer hangs when Claude Code fails: you see its error (and how to sign in, if that's the problem).
+- Check results and their pictures show in the chat. Compile errors in Play come back as soon as a file is saved.
+- New check helpers for the agent: one row per requirement (`Hot.Expect`), safe test teleports that put things back (`Hot.Place`), per-frame position traces with jumps, a warning when a test drops something through the floor, and a receipt for what is kept after Play.
+- "Auto" model is always Opus. Windows: launch options no longer break on quotes; Russian text reaches the agent intact.
+- Setting "Big tasks with helpers" (off by default): a big mechanic is split into parts that helpers build at the same time — faster, costs more.
+
+## 0.6.16 — 2026-12-01
+- FlexLab AI: **Revert this request** under each request — files and scenes go back to how they were before it.
+- FlexLab AI: the latest Console error shows above the input with **Fix this** (one click sends it with its stack).
+- **Pins and sketches** in the Scene view (+ menu): click to drop numbered pins, draw a path or an area; FlexLab AI gets them with your message ("put a lamp at pin 1").
+- FlexLab AI shows how full the chat's context is (% next to the model); past ~80% start a new chat.
+- The agent's rules are 62% shorter per request (details are read only when needed) — faster, cheaper turns.
+- `Hot.Film`: the agent films a few seconds of play as one image of frames to check movement and animation.
+- No modal "install com.unity.pipeline?" dialog any more — the FlexLab window shows an Install banner instead.
+
+## 0.6.15 — 2026-12-01
+- Autosave never writes your scene file any more: unsaved scenes go into the snapshot as copies (it once saved a room's runaway duplicates into the real scene). The room host no longer auto-saves scenes either — saving is yours.
+- Ctrl+Z undoes your own edits, not a teammate's value changes that just arrived.
+- The room journal keeps only its tail (it grew to 50 MB in a day and was re-read on every Play); someone further behind gets the current state instead.
+- Big messages (scenes, files) travel in pieces, so game traffic in Play and edits get through in between.
+- Play together: guests are called whenever the host's game server comes up (also later, from the game's own menu) and let go when it stops; a guest already in Play joins then.
+- Voice: if the direct link to someone doesn't come up (strict NAT), voice to them goes through the room (Opus).
+
+## 0.6.14 — 2026-11-30
+- Play together over the internet: the game's own network traffic (FishNet over UDP) now rides the room connection, so everyone in a room — on the LAN or by a room link — joins the host's game in Play and runs around together. The game connects to `FLEXLAB_JOIN` (FlexLab's relay on 127.0.0.1); see README, "Play together".
+
 ## 0.6.13 — 2026-11-30
 - Fixed: two people in a room could start duplicating objects in a loop (Barrel (5)…(25)) and Unity froze. Changes to an object a teammate holds are no longer undone with Undo — only its values are put back; a delete, move or component change goes through with a warning.
 - Leaving Play no longer counts FlexLab's own restore of your Play tweaks as your edit (no more "your change was undone" flood).

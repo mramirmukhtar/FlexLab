@@ -39,6 +39,17 @@ namespace FlexLab.Live
         public static string SceneOf(int id) => sceneOfPerson.TryGetValue(id, out var s) ? s : id == 0 && !IsHost ? HostInfo.scene : null;
         const double IdleSeconds = 300;
         static readonly Dictionary<int, string> names = new();
+        static readonly Dictionary<int, string[]> agentFilesOf = new();   // member → project files their FlexLab AI is changing now
+
+        /// Files teammates' FlexLab AI is changing now (project paths like Assets/…/Dash.cs) and who.
+        public static IEnumerable<(string who, string file)> TeamAgentFiles()
+        {
+            foreach (var kv in agentFilesOf)
+                foreach (var f in kv.Value)
+                    yield return (names.TryGetValue(kv.Key, out var n) ? n : "a teammate", f);
+        }
+        /// Tell the room now (my FlexLab AI took or let go of a file).
+        public static void AgentFilesChanged() { if (Active) SendSelection(); }
 
         const string Resume = "FlexLab.Live.Resume";
 
@@ -53,7 +64,7 @@ namespace FlexLab.Live
             AssemblyReloadEvents.beforeAssemblyReload += () => { if (Net != null) { Sync?.SaveIds(); Net.Stop(); Sync?.Stop(); } };
             EditorApplication.quitting += () => SessionState.EraseString(Resume);
             var r = SessionState.GetString(Resume, "");
-            if (r.Length > 0) EditorApplication.delayCall += () => { var j = JObject.Parse(r); Start((bool)j["host"], (string)j["address"], (int)j["port"], (string)j["key"], true); };
+            if (r.Length > 0) Later.Run(() => { var j = JObject.Parse(r); Start((bool)j["host"], (string)j["address"], (int)j["port"], (string)j["key"], true); });
         }
 
         static bool syncStarted;
@@ -88,7 +99,8 @@ namespace FlexLab.Live
                 if (id == -2) { Say("host is gone (script reload?), reconnecting"); return; }
                 if (id < 0) { Say(Net.Status); return; }
                 Say($"{name} left");
-                names.Remove(id); selectionOf.Remove(id); Recount();
+                GameRelay.Drop(id);
+                names.Remove(id); selectionOf.Remove(id); agentFilesOf.Remove(id); Recount(); LiveAgent.TeamFilesChanged();
             };
             if (host) { Net.Host(port, key, Name, SessionState.GetString("FlexLab.Live.MySession", Guid.NewGuid().ToString("N")), resumed); Sync.Start(); syncStarted = true; Say($"room open · {Git.branch} · port {port}"); }
             else Net.Join(address, port, key, Name);
@@ -101,7 +113,7 @@ namespace FlexLab.Live
             if (Net == null) return;
             Sync?.Stop(); Net.Stop(); Net = null; Sync = null;
             FlexLabNote = (null, false);
-            Selected.Clear(); selectionOf.Clear(); names.Clear(); sceneOfPerson.Clear(); followAt = 0; mySince.Clear(); heldSince.Clear(); aiTouched.Clear(); RoomHistory.Clear();
+            Selected.Clear(); selectionOf.Clear(); agentFilesOf.Clear(); names.Clear(); sceneOfPerson.Clear(); followAt = 0; mySince.Clear(); heldSince.Clear(); aiTouched.Clear(); RoomHistory.Clear();
             if (forget) SessionState.EraseString(Resume);
             Changed?.Invoke();
         }
@@ -184,6 +196,8 @@ namespace FlexLab.Live
                     selectionOf[from] = (ids, since, (bool?)m["ai"] == true);
                     names[from] = (string)m["name"];
                     if (m["scene"] != null) sceneOfPerson[from] = (string)m["scene"];
+                    agentFilesOf[from] = m["agentFiles"] is JArray af ? af.Select(x => (string)x).ToArray() : new string[0];
+                    LiveAgent.TeamFilesChanged();
                     Recount();
                     break;
                 }
@@ -217,7 +231,7 @@ namespace FlexLab.Live
                 case "git.done":
                     FlexGit.OnMessage(m);
                     break;
-                case "voice.state": case "voice.sig":
+                case "voice.state": case "voice.sig": case "voice.a":
                     FlexVoice.OnNet(from, m);
                     break;
                 case "code.ver":
@@ -243,7 +257,7 @@ namespace FlexLab.Live
             foreach (var gone in mySince.Keys.Where(k => !sel.Contains(k)).ToList()) mySince.Remove(gone);
             foreach (var id in sel) if (!mySince.ContainsKey(id)) mySince[id] = nowMs;
             var held = idle ? new List<string>() : sel.Concat(aiTouched.Keys).Distinct().ToList();
-            Net.Send(new JObject { ["op"] = "sel", ["ids"] = new JArray(held), ["since"] = new JArray(held.Select(id => mySince.TryGetValue(id, out var t) ? t : nowMs)), ["name"] = Name, ["ai"] = LiveAgent.Busy,
+            Net.Send(new JObject { ["op"] = "sel", ["ids"] = new JArray(held), ["since"] = new JArray(held.Select(id => mySince.TryGetValue(id, out var t) ? t : nowMs)), ["name"] = Name, ["ai"] = LiveAgent.Busy, ["agentFiles"] = new JArray(AgentMcp.ProjectFiles()),
                 ["scene"] = UnityEngine.SceneManagement.SceneManager.GetActiveScene().path });
         }
 

@@ -345,11 +345,11 @@ namespace FlexLab.Live
             };
             UnityEditor.Compilation.CompilationPipeline.compilationStarted += _ => SessionState.EraseString(FailKey);
             // A failed compile does not reload the domain: handle it now; a good one after the reload (below).
-            UnityEditor.Compilation.CompilationPipeline.compilationFinished += _ => { if (LoadMap(FailKey).Count > 0) EditorApplication.delayCall += EvaluateCompile; };
+            UnityEditor.Compilation.CompilationPipeline.compilationFinished += _ => { if (LoadMap(FailKey).Count > 0) Later.Run(EvaluateCompile); };
             Hot.HotReload.FilesChecked += OnHotChecked;
             Hot.HotReload.RunPassed += () => { if (LocalFirst) SendReady("agent check in the game passed"); };
             Hot.HotReload.ExtraStatus.Add(StatusLines);
-            EditorApplication.delayCall += EvaluateCompile;
+            Later.Run(EvaluateCompile);
             EditorApplication.update += SendSoon;
         }
 

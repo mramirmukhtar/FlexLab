@@ -120,7 +120,9 @@ version of a file, there is a line in the FlexLab window and `VERSION: <name> ha
 The room host enters Play — their game hosts as usual, and everyone else in the room enters Play **automatically** and joins the host's game
 as clients: everyone plays as game characters, while code and data edits go through the room. The host leaves — everyone leaves (same for
 restarting Play: the host restarts, everyone follows). Setting "Play together: everyone joins the host's game" in the FlexLab window.
-The game receives the host's address through the environment variable `FLEXLAB_JOIN="address:port"`. If the game doesn't start networking itself,
+It works wherever the room works — the LAN or a room link over the internet: the game's own traffic (FishNet over UDP) rides the room
+connection (`GameRelay`). The game receives the address to connect to through the environment variable `FLEXLAB_JOIN="127.0.0.1:port"`
+(FlexLab's relay on this computer — connect there, not to the host directly). If the game doesn't start networking itself,
 FlexLab connects a FishNet client (Tugboat) on its own. If the game hosts itself in the editor, add this at the start of its launcher:
 ```csharp
 #if UNITY_EDITOR
@@ -180,7 +182,7 @@ away); new fields in a `struct`; `[Replicate]`/`[Reconcile]`; Unity/FishNet/.NET
 - **Game errors after an edit** — in `hot-status.txt` as `GAME_ERROR (Nx) … Assets/File.cs:line` lines (the agent sees that its code fails).
 - **Checks in the game** — C# lines in `Library/FlexLabLive/run.cs` run in Play, the outcome goes to `run-result.txt` (the `Hot` helper:
   find objects, `Hot.Say`, `Hot.Shot` — a Game view screenshot with UI, `yield return seconds` — wait,
-  `Hot.Until(condition, seconds)` — wait for a condition, `Hot.Step(n)` — pause and run n frames). The result says how many frames ran
+  `Hot.Until(condition, seconds)` — wait for a condition, `Hot.Step(n)` — exactly n frames, then the check goes on). The result says how many frames ran
   (`game frames: 0` — "WARNING: the game is frozen", the check is unreliable). The game doesn't freeze when Unity is out of focus: Run In Background
   is turned on for Play, and the editor ticks by itself (setting "Game keeps running when Unity is not in focus" in the window).
 - **What you make in Play stays** — objects and components added in Play by hand (Hierarchy, Inspector) or by the agent via

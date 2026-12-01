@@ -194,7 +194,7 @@ namespace FlexLab.Live.Hot
                 throw new InvalidOperationException($"FlexLab: loop ran longer than {LoopSeconds:0} s in one frame — stopped (infinite loop?)");
             }
         }
-        public static void NewFrame() => frameStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        public static void NewFrame() { frameStart = System.Diagnostics.Stopwatch.GetTimestamp(); global::Hot.RaiseFrame(); }
         /// Enter/exit of a recursive method in hot code: deeper than 3000 — stop it (otherwise the stack overflows and Unity crashes).
         public static void Enter() { if (++depth > 3000) { depth = 0; throw new InvalidOperationException("FlexLab: recursion deeper than 3000 — stopped (infinite recursion?)"); } }
         public static void Exit() { if (depth > 0) depth--; }

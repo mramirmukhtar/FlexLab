@@ -78,7 +78,6 @@ namespace FlexLab.Live
         public static bool ClaudeMissing { get; private set; }
         static double checkedAt;
 
-        static double askAt = EditorApplication.timeSinceStartup + 8;
         static void Tick()
         {
             if (EditorApplication.timeSinceStartup - checkedAt > 5)
@@ -92,15 +91,7 @@ namespace FlexLab.Live
                 Note = installing.IsFaulted ? "couldn't install: " + installing.Exception?.InnerException?.Message : installing.Result;
                 installing = null; Debug.Log("[flexlab] " + Note); Changed?.Invoke();
             }
-            if (askAt <= 0 || EditorApplication.timeSinceStartup < askAt) return;
-            askAt = 0;
-            if (SessionState.GetBool("FlexLab.Live.SetupAsked", false)) return;   // once per Unity start
-            SessionState.SetBool("FlexLab.Live.SetupAsked", true);
-            var miss = Missing();
-            if (miss.Count == 0 || EditorPrefs.GetBool("FlexLab.Live.SetupNever." + Application.productName, false)) return;
-            int a = EditorUtility.DisplayDialogComplex("FlexLab", $"FlexLab AI needs {string.Join(" and ", miss)} to change the open scene. Install now? (about a minute)", "Install", "Later", "Don't ask again");
-            if (a == 0) Install();
-            else if (a == 2) EditorPrefs.SetBool("FlexLab.Live.SetupNever." + Application.productName, true);
+            // no modal dialog: it blocked Unity (and any agent driving it) until clicked — the FlexLab window shows an Install banner instead
         }
 
         /// Install what is missing: the package through Package Manager, the CLI with Unity's own installer.

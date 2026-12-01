@@ -468,14 +468,46 @@ async function vjoin(id){
   if(new URLSearchParams(location.search).get('fake')){ const o=ctx.createOscillator(), g=ctx.createGain(), d=ctx.createMediaStreamDestination(); g.gain.value=0.3; o.connect(g); g.connect(d); o.start(); vs=d.stream; }   // self-tests
   else vs=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
   an=ctx.createAnalyser(); an.fftSize=1024; ctx.createMediaStreamSource(vs).connect(an);
-  vtracks(); vpost({type:'joined'});
+  vtracks(); vrelayStart(); vpost({type:'joined'});
 }
-function vleave(){ for(const id of [...peers.keys()]) vdrop(id); if(vs) vs.getTracks().forEach(t=>t.stop()); vs=null; if(ctx) ctx.close().catch(()=>{}); ctx=null; an=null; }
+// ── voice through the room: when the direct (WebRTC) link to someone doesn't come up in 6 s (strict NAT, no TURN),
+// Opus frames go page → Unity → room → their Unity → their page. Whoever hears someone directly ignores these.
+let enc=null, encQ=[], encSr=48000, encCh=1, rx=new Map();
+const relayNeeded=()=>[...peers.values()].some(p=>p.pc.connectionState!=='connected'&&performance.now()-p.t0>6000);
+const b64=(u8)=>{ let s=''; for(let i=0;i<u8.length;i++) s+=String.fromCharCode(u8[i]); return btoa(s); };
+const unb64=(s)=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+function vrelayStart(){
+  if(enc||!vs||!('AudioEncoder' in window)||!('MediaStreamTrackProcessor' in window)) return;
+  const tr=vs.getAudioTracks()[0]; if(!tr) return;
+  enc=new AudioEncoder({output:(ch)=>{ const u=new Uint8Array(ch.byteLength); ch.copyTo(u); encQ.push(b64(u)); },error:()=>{}});
+  const reader=new MediaStreamTrackProcessor({track:tr}).readable.getReader();
+  (async()=>{ for(;;){ const r=await reader.read().catch(()=>({done:true})); if(r.done) return; const a=r.value;
+    try{ if(enc&&enc.state==='unconfigured'){ encSr=a.sampleRate; encCh=a.numberOfChannels; enc.configure({codec:'opus',sampleRate:encSr,numberOfChannels:encCh,bitrate:24000}); }
+      if(enc&&enc.state==='configured'&&!muted&&talk&&relayNeeded()) enc.encode(a); }catch(x){}
+    a.close(); } })();
+}
+setInterval(()=>{ if(encQ.length){ vpost({type:'vframes',d:encQ,sr:encSr,ch:encCh}); encQ=[]; } },60);
+function vin(from,list,sr,ch){
+  if(!ctx||!('AudioDecoder' in window)) return;
+  const p=peers.get(from); if(p&&p.pc.connectionState==='connected') return;   // the direct link works: that's what we hear
+  let r=rx.get(from);
+  if(!r){
+    const g=ctx.createGain(); g.gain.value=deaf?0:1; g.connect(ctx.destination); const a2=ctx.createAnalyser(); a2.fftSize=1024; g.connect(a2);
+    r={g:g,an:a2,next:0,ts:0};
+    r.dec=new AudioDecoder({output:(ad)=>{ const n=ad.numberOfFrames, f=new Float32Array(n); ad.copyTo(f,{planeIndex:0,format:'f32-planar'});
+      const buf=ctx.createBuffer(1,n,ad.sampleRate); buf.copyToChannel(f,0); const rate=ad.sampleRate; ad.close();
+      const t=Math.max(ctx.currentTime+0.12,r.next); if(t-ctx.currentTime>0.6){ r.next=ctx.currentTime+0.12; return; }   // too far behind: drop, catch up
+      const s=ctx.createBufferSource(); s.buffer=buf; s.connect(r.g); s.start(t); r.next=t+n/rate; },error:()=>{}});
+    r.dec.configure({codec:'opus',sampleRate:sr||48000,numberOfChannels:ch||1}); rx.set(from,r);
+  }
+  for(const d of list){ try{ r.dec.decode(new EncodedAudioChunk({type:'key',timestamp:(r.ts+=20000),data:unb64(d)})); }catch(x){} }
+}
+function vleave(){ for(const id of [...peers.keys()]) vdrop(id); if(enc){ try{enc.close();}catch(x){} enc=null; } for(const r of rx.values()){ try{r.dec.close();}catch(x){} r.g.disconnect(); } rx.clear(); if(vs) vs.getTracks().forEach(t=>t.stop()); vs=null; if(ctx) ctx.close().catch(()=>{}); ctx=null; an=null; }
 function vtracks(){ if(vs) vs.getAudioTracks().forEach(t=>t.enabled=!muted&&talk); }
 function vpeer(id){
   if(peers.has(id)) return peers.get(id);
   const pc=new RTCPeerConnection(ice), audio=new Audio(); audio.autoplay=true; audio.muted=deaf; document.body.append(audio);
-  const p={pc,audio,q:[],an:null}; peers.set(id,p);
+  const p={pc,audio,q:[],an:null,t0:performance.now()}; peers.set(id,p);
   vs.getTracks().forEach(t=>pc.addTrack(t,vs));
   pc.onicecandidate=(e)=>{ if(e.candidate) vpost({type:'signal',to:id,data:{candidate:e.candidate.toJSON()}}); };
   pc.ontrack=(e)=>{ const st=e.streams[0]||new MediaStream([e.track]); audio.srcObject=st; audio.play().catch(()=>{});
@@ -492,7 +524,7 @@ async function vsignal(from,d){
 }
 function vdrop(id){ const p=peers.get(id); if(!p) return; p.pc.close(); p.audio.srcObject=null; p.audio.remove(); peers.delete(id); }
 function rms(a){ if(!a) return 0; const b=new Float32Array(a.fftSize); a.getFloatTimeDomainData(b); let s=0; for(const x of b) s+=x*x; return Math.sqrt(s/b.length); }
-setInterval(()=>{ if(!vs) return; const spk={}, lv={}; lv[me]=rms(an); spk[me]=!muted&&talk&&lv[me]>0.02; for(const [id,p] of peers){ lv[id]=rms(p.an); spk[id]=!deaf&&lv[id]>0.015; }
+setInterval(()=>{ if(!vs) return; const spk={}, lv={}; lv[me]=rms(an); spk[me]=!muted&&talk&&lv[me]>0.02; for(const [id,p] of peers){ lv[id]=rms(p.an); spk[id]=!deaf&&lv[id]>0.015; } for(const [id,r] of rx){ const v=rms(r.an); if(!(lv[id]>v)){ lv[id]=v; spk[id]=!deaf&&v>0.015; } }
   const k=JSON.stringify(spk); if(k!==lastSpk){ lastSpk=k; vpost({type:'speaking',who:spk}); } },150);
 async function vpoll(){
   try{ const r=await fetch('/vcmd?v=__V__&t='+T); if(r.ok){ const list=await r.json();
@@ -503,7 +535,8 @@ async function vpoll(){
       else if(m.type==='signal') await vsignal(m.from,m.data).catch(()=>{});
       else if(m.type==='mute'){ muted=!!m.on; vtracks(); }
       else if(m.type==='talk'){ talk=!!m.on; vtracks(); }
-      else if(m.type==='deaf'){ deaf=!!m.on; for(const p of peers.values()) p.audio.muted=deaf; }
+      else if(m.type==='deaf'){ deaf=!!m.on; for(const p of peers.values()) p.audio.muted=deaf; for(const r of rx.values()) r.g.gain.value=deaf?0:1; }
+      else if(m.type==='vin') vin(m.from,m.d,m.sr,m.ch);
     } } }catch(e){}
   setTimeout(vpoll,100);
 }

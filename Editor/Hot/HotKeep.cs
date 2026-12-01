@@ -60,7 +60,7 @@ namespace FlexLab.Live.Hot
             EditorApplication.playModeStateChanged += s =>
             {
                 if (s == PlayModeStateChange.EnteredPlayMode) { Remember(); }
-                if (s == PlayModeStateChange.EnteredEditMode) { ReloadChangedScenes(); EditorApplication.delayCall += () => Apply(false); }
+                if (s == PlayModeStateChange.EnteredEditMode) { ReloadChangedScenes(); Later.Run(() => Apply(false)); }
                 // Play is started again before the queue was processed (agent restart, RESTART) — apply before entering.
                 if (s == PlayModeStateChange.ExitingEditMode && SessionState.GetString(Key, "").Length > 0)
                 {
@@ -71,7 +71,7 @@ namespace FlexLab.Live.Hot
                         EditorApplication.isPlaying = false;
                         SessionState.SetBool(ReenterKey, true);
                         Debug.Log("[hot] compiling code to keep what was made in Play in the scene — Play will start by itself");
-                        EditorApplication.delayCall += () => AssetDatabase.Refresh();
+                        Later.Run(() => AssetDatabase.Refresh());
                     }
                 }
             };
@@ -84,15 +84,15 @@ namespace FlexLab.Live.Hot
             }
             // After a script reload (new classes now exist) — apply what was postponed.
             if (!EditorApplication.isPlayingOrWillChangePlaymode && SessionState.GetString(Key, "").Length > 0)
-                EditorApplication.delayCall += () => Apply(true);
+                Later.Run(() => Apply(true));
             else if (!EditorApplication.isPlayingOrWillChangePlaymode && SessionState.GetBool(ReenterKey, false))
-                EditorApplication.delayCall += Reenter;
+                Later.Run(Reenter);
         }
         const string ReenterKey = "FlexLab.Hot.KeepReenter";
         static void Reenter()
         {
             if (!SessionState.GetBool(ReenterKey, false) || EditorApplication.isPlayingOrWillChangePlaymode) return;
-            if (EditorApplication.isCompiling) { EditorApplication.delayCall += Reenter; return; }
+            if (EditorApplication.isCompiling) { Later.Run(Reenter); return; }
             SessionState.SetBool(ReenterKey, false);
             EditorApplication.EnterPlaymode();
         }
@@ -152,15 +152,46 @@ namespace FlexLab.Live.Hot
         }
         static void Forget() { original.Clear(); keep.Clear(); fieldEdits.Clear(); }
         /// Called from HotReload when leaving Play — before the values of new fields are reset.
-        internal static void Exiting() { try { if (Enabled) Save(); } catch (Exception e) { Debug.LogWarning("[hot] could not record what was made in Play: " + e.Message); } Forget(); }
+        internal static void Exiting() { try { if (Enabled) Save(); } catch (Exception e) { Debug.LogWarning("[hot] could not record what was made in Play: " + e.Message); Receipt("NOT kept — could not record what was made in Play: " + e.Message); } Forget(); }
 
         /// Keep after Play: an object created in the game (whole, with children) or a component added in the game.
-        /// prefab — path to a prefab: added components (and their values) go into it (for spawned objects).
-        public static void Keep(Object o, string prefab = null)
+        /// prefab — path to a prefab: added components (and their values) go into it (for spawned objects); a prefab that
+        /// doesn't exist yet is made from the whole object.
+        /// Returns what will be written after Play (or why nothing will).
+        public static string Keep(Object o, string prefab = null)
         {
-            if (!EditorApplication.isPlaying || !o) return;
-            keep[o.GetInstanceID()] = prefab ?? "";
+            if (!EditorApplication.isPlaying) return "Hot.Keep: works only in Play — nothing will be kept";
+            if (!o) return "Hot.Keep: no object — nothing will be kept";
+            if (!Enabled) return "Hot.Keep: keeping what was made in Play is off (FlexLab settings) — nothing will be kept";
+            var go = o as GameObject ?? (o as Component)?.gameObject;
+            var what = o is Component oc ? $"component {go.name}.{oc.GetType().Name}" : go.name;
+            if (!string.IsNullOrEmpty(prefab))
+            {
+                keep[o.GetInstanceID()] = prefab;
+                return File.Exists(prefab) ? $"Hot.Keep: after Play {what} (components added in Play, with their values) goes into prefab {prefab}"
+                                           : $"Hot.Keep: after Play {go.transform.root.name} (whole, with children) is saved as a new prefab {prefab}";
+            }
+            if (string.IsNullOrEmpty(go.scene.path))
+                return $"Hot.Keep: {go.name} is in no saved scene (DontDestroyOnLoad or an unsaved scene) — nothing will be kept; keep it into a prefab: Hot.Keep(x, \"Assets/….prefab\")";
+            keep[o.GetInstanceID()] = "";
+            var scene = Path.GetFileNameWithoutExtension(go.scene.path);
+            var top = go.transform; while (top.parent && !original.Contains(top.parent.gameObject.GetInstanceID())) top = top.parent;
+            if (!original.Contains(top.gameObject.GetInstanceID())) return $"Hot.Keep: after Play the new object {top.name} (whole, with children) is added to scene {scene}";
+            if (o is Component && !original.Contains(o.GetInstanceID())) return $"Hot.Keep: after Play {what} is added to {go.name} in scene {scene}";
+            return $"Hot.Keep: after Play the current values of {what} (position, fields…{(o is GameObject ? ", components added in Play" : "")}) are put back in scene {scene}";
         }
+
+        /// What was kept after Play (or what failed), one line — for the chat; the next check's result starts with it too.
+        public static event Action<string> Kept;
+        const string ReceiptKey = "FlexLab.Hot.KeptReceipt";
+        internal static void Receipt(string line)
+        {
+            line = "after Play: " + line;
+            SessionState.SetString(ReceiptKey, (SessionState.GetString(ReceiptKey, "") + "\n" + line).Trim());
+            try { if (File.Exists(HotReload.RunResult)) File.AppendAllText(HotReload.RunResult, line + "\n"); } catch { }
+            try { Kept?.Invoke(line); } catch (Exception e) { Debug.LogException(e); }
+        }
+        internal static string TakeReceipt() { var s = SessionState.GetString(ReceiptKey, ""); if (s.Length > 0) SessionState.EraseString(ReceiptKey); return s; }
 
         public static void FieldEdited(Component c, string field)
         {
@@ -448,7 +479,7 @@ namespace FlexLab.Live.Hot
         static void Apply(bool afterReload, bool exiting = false)
         {
             if (exiting ? EditorApplication.isPlaying : EditorApplication.isPlayingOrWillChangePlaymode) return;
-            if (EditorApplication.isCompiling && !exiting) { EditorApplication.delayCall += () => Apply(afterReload); return; }
+            if (EditorApplication.isCompiling && !exiting) { Later.Run(() => Apply(afterReload)); return; }
             var json = SessionState.GetString(Key, "");
             if (json.Length == 0) return;
             var store = Store.Unpack(json);
@@ -457,7 +488,7 @@ namespace FlexLab.Live.Hot
             if (missing && !afterReload) return;
             SessionState.EraseString(Key);
             try { File.Delete(Journal); } catch { }   // postponed ones (scene not open) are written again below
-            if (SessionState.GetBool(ReenterKey, false)) EditorApplication.delayCall += Reenter;
+            if (SessionState.GetBool(ReenterKey, false)) Later.Run(Reenter);
 
             var report = new List<string>(); var lost = new List<string>(); var deferred = new List<Obj>();
             var wasDirty = new Dictionary<string, bool>();
@@ -498,26 +529,13 @@ namespace FlexLab.Live.Hot
                 }
                 catch (Exception e) { lost.Add((rec.name ?? rec.path) + ": " + e.Message); }
             }
-            // Values go in once all objects exist (they reference each other).
-            foreach (var (rec, go, _) in made)
-            {
-                var cs = go.GetComponents<Component>();
-                foreach (var c in rec.comps)
-                {
-                    var t = Resolve(c.type);
-                    if (t == null) continue;
-                    var all = go.GetComponents(t);
-                    var comp = c.type.StartsWith("=") ? (c.index < all.Length ? all[c.index] : null) : all.LastOrDefault();
-                    if (rec.created && c.index < all.Length) comp = all[c.index];
-                    if (comp) SetAll(comp, c, go.scene, lost);
-                }
-            }
+            SetValues(made, lost);
             if (deferred.Count > 0)
             {
                 var keepLater = new Store(); keepLater.items.AddRange(deferred);
                 SessionState.SetString(Key, keepLater.Pack());
                 try { File.WriteAllText(Journal, keepLater.Pack()); } catch { }
-                if (!waitingScene) { waitingScene = true; EditorSceneManager.sceneOpened += (sc, m) => EditorApplication.delayCall += () => Apply(true); }
+                if (!waitingScene) { waitingScene = true; EditorSceneManager.sceneOpened += (sc, m) => Later.Run(() => Apply(true)); }
                 report.Add("waiting for the scene to open: " + string.Join(", ", deferred.Select(d => System.IO.Path.GetFileNameWithoutExtension(d.scene)).Distinct()));
             }
             foreach (var s in touched)
@@ -533,6 +551,7 @@ namespace FlexLab.Live.Hot
                 Debug.Log("[hot] " + msg);
                 foreach (var l in lost) Debug.LogWarning("[hot] could not carry over from Play: " + l);
                 HotReload.Report(lost.Count > 0 && report.Count == 0 ? "ERROR" : "OK", msg, lost.Select(l => "KEEP: could not carry over " + l));
+                Receipt(msg + (lost.Count > 0 ? "; could NOT carry over: " + string.Join("; ", lost.Take(5)) : ""));
             }
         }
 
@@ -606,8 +625,40 @@ namespace FlexLab.Live.Hot
         }
 
         // ── into a prefab: components the prefab doesn't have, at the same relative paths ──
+        // Values go in once all objects exist (they reference each other).
+        static void SetValues(List<(Obj rec, GameObject go, Transform root)> made, List<string> lost)
+        {
+            foreach (var (rec, go, _) in made)
+            {
+                foreach (var c in rec.comps)
+                {
+                    var t = Resolve(c.type);
+                    if (t == null) continue;
+                    var all = go.GetComponents(t);
+                    var comp = c.type.StartsWith("=") ? (c.index < all.Length ? all[c.index] : null) : all.LastOrDefault();
+                    if (rec.created && c.index < all.Length) comp = all[c.index];
+                    if (comp) SetAll(comp, c, go.scene, lost);
+                }
+            }
+        }
+
         static void ToPrefab(Obj rec, List<string> report, List<string> lost)
         {
+            // A prefab that doesn't exist yet (a new class can't go into an asset during Play): build the kept object, save it as one
+            if (!File.Exists(rec.prefab))
+            {
+                var made = new List<(Obj, GameObject, Transform)>();
+                var go = Build(rec, null, SceneManager.GetActiveScene(), made, lost);
+                try
+                {
+                    SetValues(made, lost);
+                    Directory.CreateDirectory(Path.GetDirectoryName(rec.prefab));
+                    if (PrefabUtility.SaveAsPrefabAsset(go, rec.prefab)) report.Add(Shorten(rec.prefab) + " (new prefab)");
+                    else lost.Add($"prefab {rec.prefab} could not be saved");
+                }
+                finally { Object.DestroyImmediate(go); }
+                return;
+            }
             var root = PrefabUtility.LoadPrefabContents(rec.prefab);
             if (!root) { lost.Add($"prefab {rec.prefab} not found"); return; }
             try

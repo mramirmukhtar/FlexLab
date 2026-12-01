@@ -22,7 +22,7 @@ namespace FlexLab.Live
         {
             EditorApplication.playModeStateChanged += s =>
             {
-                if (s == PlayModeStateChange.EnteredPlayMode) { registered.Clear(); EditorApplication.delayCall += RegisterAll; }
+                if (s == PlayModeStateChange.EnteredPlayMode) { registered.Clear(); Later.Run(RegisterAll); }
                 if (s == PlayModeStateChange.ExitingPlayMode) { registered.Clear(); Call("Clear"); }
             };
             EditorApplication.update += () => { if (EditorApplication.isPlaying && pendingAt > 0 && EditorApplication.timeSinceStartup > pendingAt) { pendingAt = 0; RegisterAll(); } };

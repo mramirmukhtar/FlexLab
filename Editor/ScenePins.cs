@@ -1,0 +1,145 @@
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Reflection;
+using UnityEditor;
+using UnityEngine;
+
+namespace FlexLab.Live
+{
+    /// Pins and sketches in the Scene view for FlexLab AI: "put it HERE", "a path like THIS", "fill THIS area". The person clicks
+    /// (a pin on the surface under the mouse) or draws (a path; ending near its start makes an area); the marks are numbered,
+    /// drawn in the Scene view, and every request to FlexLab AI carries them as text (points in world space + the object under them).
+    [InitializeOnLoad]
+    public static class ScenePins
+    {
+        public enum Mode { None, Pin, Sketch }
+        public class Mark { public int n; public bool sketch, area; public List<Vector3> pts = new(); public string on; }
+        public static readonly List<Mark> Marks = new();
+        public static Mode Now { get; private set; }
+        public static event System.Action Changed;
+        static Mark drawing;
+
+        static ScenePins()
+        {
+            SceneView.duringSceneGui += OnScene;
+            EditorApplication.playModeStateChanged += s => { if (s == PlayModeStateChange.ExitingEditMode) Begin(Mode.None); };
+        }
+
+        public static void Begin(Mode m)
+        {
+            Now = m; drawing = null;
+            var sv = SceneView.lastActiveSceneView;
+            if (m != Mode.None && sv)
+            {
+                sv.Focus();
+                sv.ShowNotification(new GUIContent(m == Mode.Pin ? "Click to drop pins for FlexLab AI · Esc — done" : "Draw a path (end near the start — an area) · Esc — done"), 3);
+            }
+            SceneView.RepaintAll(); Changed?.Invoke();
+        }
+        public static void Clear() { Marks.Clear(); drawing = null; SceneView.RepaintAll(); Changed?.Invoke(); }
+
+        /// For the request: what the person marked, in words an agent can use.
+        public static string Describe()
+        {
+            if (Marks.Count == 0) return "";
+            string V(Vector3 v) => string.Format(CultureInfo.InvariantCulture, "({0:0.##}, {1:0.##}, {2:0.##})", v.x, v.y, v.z);
+            var lines = Marks.Select(k =>
+            {
+                var on = string.IsNullOrEmpty(k.on) ? "" : $" on \"{k.on}\"";
+                if (!k.sketch) return $"{k.n}. pin at {V(k.pts[0])}{on}";
+                var pts = Resample(k.pts, 12);
+                return $"{k.n}. {(k.area ? "area (closed outline)" : "path")}{on} through {string.Join(" ", pts.Select(V))}";
+            });
+            return "Marks the person placed in the Scene view (world coordinates; \"pin 2\" etc. in the request means these):\n" + string.Join("\n", lines) + "\n";
+        }
+
+        static List<Vector3> Resample(List<Vector3> p, int max)
+        {
+            if (p.Count <= max) return p;
+            return Enumerable.Range(0, max).Select(i => p[Mathf.RoundToInt(i * (p.Count - 1) / (float)(max - 1))]).ToList();
+        }
+
+        // ── Scene view ──
+        static GUIStyle label;
+        static void OnScene(SceneView sv)
+        {
+            Draw();
+            if (Now == Mode.None) return;
+            var e = Event.current;
+            int id = GUIUtility.GetControlID(FocusType.Passive);
+            if (e.type == EventType.Layout) HandleUtility.AddDefaultControl(id);   // our clicks, not selection
+            if (e.type == EventType.KeyDown && e.keyCode == KeyCode.Escape || e.type == EventType.MouseDown && e.button == 1) { e.Use(); Begin(Mode.None); return; }
+            if (e.button != 0 || e.alt) return;   // Alt+drag still orbits the view
+            if (e.type == EventType.MouseDown)
+            {
+                if (!Hit(e.mousePosition, out var p, out var on)) return;
+                if (Now == Mode.Pin) { Marks.Add(new Mark { n = Marks.Count + 1, pts = { p }, on = on }); Changed?.Invoke(); }
+                else drawing = new Mark { n = Marks.Count + 1, sketch = true, pts = { p }, on = on };
+                e.Use();
+            }
+            else if (e.type == EventType.MouseDrag && drawing != null)
+            {
+                if (Hit(e.mousePosition, out var p, out _) && Vector3.Distance(p, drawing.pts[^1]) > HandleUtility.GetHandleSize(p) * 0.05f) drawing.pts.Add(p);
+                e.Use(); sv.Repaint();
+            }
+            else if (e.type == EventType.MouseUp && drawing != null)
+            {
+                if (drawing.pts.Count > 1)
+                {
+                    float len = 0; for (int i = 1; i < drawing.pts.Count; i++) len += Vector3.Distance(drawing.pts[i - 1], drawing.pts[i]);
+                    drawing.area = drawing.pts.Count > 3 && Vector3.Distance(drawing.pts[0], drawing.pts[^1]) < Mathf.Max(0.5f, len * 0.15f);
+                    Marks.Add(drawing); Changed?.Invoke();
+                }
+                drawing = null; e.Use();
+            }
+        }
+
+        static void Draw()
+        {
+            if (Marks.Count == 0 && drawing == null) return;
+            label ??= new GUIStyle(EditorStyles.boldLabel) { normal = { textColor = Color.white }, fontSize = 12, alignment = TextAnchor.MiddleCenter };
+            var color = new Color(0.91f, 0.45f, 0.29f);   // FlexLab accent
+            foreach (var k in drawing == null ? Marks : Marks.Append(drawing))
+            {
+                Handles.color = color;
+                if (k.sketch)
+                {
+                    var pts = k.area ? k.pts.Append(k.pts[0]).ToArray() : k.pts.ToArray();
+                    Handles.DrawAAPolyLine(5, pts);
+                }
+                else
+                {
+                    var s = HandleUtility.GetHandleSize(k.pts[0]) * 0.08f;
+                    Handles.SphereHandleCap(0, k.pts[0], Quaternion.identity, s, EventType.Repaint);
+                    Handles.DrawAAPolyLine(3, k.pts[0], k.pts[0] + Vector3.up * s * 4);
+                }
+                Handles.BeginGUI();
+                var gp = HandleUtility.WorldToGUIPoint(k.pts[0] + (k.sketch ? Vector3.zero : Vector3.up * HandleUtility.GetHandleSize(k.pts[0]) * 0.4f));
+                var r = new Rect(gp.x - 11, gp.y - 11, 22, 22);
+                GUI.DrawTexture(r, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0, color, 0, 11);
+                GUI.Label(r, k.n.ToString(), label);
+                Handles.EndGUI();
+            }
+        }
+
+        /// The point on a surface under the mouse: a collider, else the mesh of the object under the mouse, else the ground (y = 0).
+        static MethodInfo intersect;
+        static bool Hit(Vector2 mouse, out Vector3 point, out string on)
+        {
+            point = default; on = null;
+            var ray = HandleUtility.GUIPointToWorldRay(mouse);
+            var go = HandleUtility.PickGameObject(mouse, false);
+            if (go) on = global::Hot.PathOf(go);
+            if (Physics.Raycast(ray, out var h, 10000)) { point = h.point; on ??= global::Hot.PathOf(h.collider.gameObject); return true; }
+            if (go && go.TryGetComponent<MeshFilter>(out var mf) && mf.sharedMesh)
+            {
+                intersect ??= typeof(HandleUtility).GetMethod("IntersectRayMesh", BindingFlags.Static | BindingFlags.NonPublic);
+                var args = new object[] { ray, mf.sharedMesh, go.transform.localToWorldMatrix, null };
+                if (intersect != null && (bool)intersect.Invoke(null, args)) { point = ((RaycastHit)args[3]).point; return true; }
+            }
+            if (new Plane(Vector3.up, Vector3.zero).Raycast(ray, out var d) && d < 10000) { point = ray.GetPoint(d); return true; }
+            return false;
+        }
+    }
+}

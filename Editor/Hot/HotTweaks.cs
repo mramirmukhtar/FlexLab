@@ -31,7 +31,7 @@ namespace FlexLab.Live.Hot
             // Unity crashed in Play: tweaks come from the journal on disk.
             if (!EditorApplication.isPlayingOrWillChangePlaymode && System.IO.File.Exists(Journal) && SessionState.GetString(Key, "").Length == 0)
             {
-                try { SessionState.SetString(Key, System.IO.File.ReadAllText(Journal)); EditorApplication.delayCall += Apply; } catch { }
+                try { SessionState.SetString(Key, System.IO.File.ReadAllText(Journal)); Later.Run(Apply); } catch { }
             }
             EditorApplication.playModeStateChanged += s =>
             {
@@ -214,7 +214,7 @@ namespace FlexLab.Live.Hot
                 var j = JsonUtility.ToJson(new List { items = later });
                 SessionState.SetString(Key, j);
                 try { System.IO.File.WriteAllText(Journal, j); } catch { }
-                if (!waiting) { waiting = true; EditorSceneManager.sceneOpened += (sc, m) => EditorApplication.delayCall += Apply; }
+                if (!waiting) { waiting = true; EditorSceneManager.sceneOpened += (sc, m) => Later.Run(Apply); }
             }
             if (ok > 0)
             {
@@ -224,6 +224,7 @@ namespace FlexLab.Live.Hot
                 var msg = $"kept tweaks from Play ({ok}): {string.Join(", ", names.Distinct().Take(8))} — " + (saved ? "scene saved" : "scene changed, please save it");
                 Debug.Log("[hot] " + msg);
                 HotReload.Report("OK", msg, new string[0]);
+                HotKeep.Receipt(msg);
             }
         }
 

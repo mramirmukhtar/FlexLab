@@ -23,11 +23,12 @@ namespace FlexLab.Live
     [InitializeOnLoad]
     public static class LiveAgent
     {
-        public enum Kind { Me, Ai, Step, Error, Done, Plan }
-        [Serializable] public class Line { public Kind kind; public string text; public string at; public List<string> files = new(); public bool queued; }
+        public enum Kind { Me, Ai, Step, Error, Done, Plan, Check, Files }   // Check: a check in the game — what it measured and its picture; Files: what a request changed
+        [Serializable] public class Line { public Kind kind; public string text; public string at; public List<string> files = new(); public bool queued; public string checkpoint; }
         [Serializable] public class Chat
         {
-            public string id, title, session; public long updated; public List<Line> lines = new(); public bool archived;
+            public string id, title, session, facts; public long updated; public List<Line> lines = new(); public bool archived;   // facts: project facts sent last — a resumed chat gets only what changed
+            public int ctx, ctxMax;   // how full the conversation's context is (tokens of the last turn / the model's window)
             public bool Empty => lines.Count == 0;
             public string Title => string.IsNullOrWhiteSpace(title) ? "New chat" : title;
         }
@@ -36,7 +37,6 @@ namespace FlexLab.Live
         static string ChatsDir => Path.Combine(Dir, "chats");
         static string CurrentFile => Path.Combine(Dir, "current.txt");
         static Dictionary<string, Chat> all; static Chat current;
-        public static string Now { get; private set; }
         public static event Action Changed;
 
         /// Model aliases of Claude Code: each always means the newest model of its family.
@@ -49,21 +49,81 @@ namespace FlexLab.Live
         /// Full access: like the person's own Claude Code — their MCP servers (Blender, Maya, audio tools…), skills, plugins, any
         /// command and program on this computer. Off: only the project, Unity and a few safe commands.
         public static bool FullAccess { get => EditorPrefs.GetBool("FlexLab.Live.AgentFull", true); set => EditorPrefs.SetBool("FlexLab.Live.AgentFull", value); }
+        /// Big new mechanics are split into parts that helper agents build at the same time — faster, costs more tokens.
+        public static bool BigHelpers { get => EditorPrefs.GetBool("FlexLab.Live.BigHelpers", false); set => EditorPrefs.SetBool("FlexLab.Live.BigHelpers", value); }
 
-        // Run state lives in SessionState (survives script reloads): process id, chat, output file, how much was read.
-        static int Pid { get => SessionState.GetInt("FlexLab.Live.AgentPid", 0); set => SessionState.SetInt("FlexLab.Live.AgentPid", value); }
-        static string RunChatId { get => SessionState.GetString("FlexLab.Live.AgentChat", ""); set => SessionState.SetString("FlexLab.Live.AgentChat", value); }
-        static string OutFile { get => SessionState.GetString("FlexLab.Live.AgentOut", ""); set => SessionState.SetString("FlexLab.Live.AgentOut", value); }
-        static int ReadPos { get => SessionState.GetInt("FlexLab.Live.AgentPos", 0); set => SessionState.SetInt("FlexLab.Live.AgentPos", value); }
-        static float StartedAt { get => SessionState.GetFloat("FlexLab.Live.AgentT", 0); set => SessionState.SetFloat("FlexLab.Live.AgentT", value); }
+        // Each chat has its own Claude Code process, and several chats can work at once. The process stays while the chat is in use:
+        // the next request and anything written while it works go straight into it (stream-json on its input), with no restart.
+        // Run state lives in SessionState (survives script reloads): process, its input and output files, how much was read.
+        [Serializable] class Run
+        {
+            public string chat, inFile, outFile, now, setup, lastRaw;
+            public int pid, readPos;
+            public float startedAt, idleSince;
+            public bool working, gotResult, answeredEarly;
+            public int helpers;   // background helpers still at work: the request isn't done until they are and the agent has put it together
+            public float stopping;   // Stop asked it to interrupt (when): the process stays for the next request
+            public int thinkTok;     // thinking tokens of the current step so far (shown while it thinks)
+        }
+        static Dictionary<string, Run> runs;
+        static Dictionary<string, Run> Runs => runs ??= (Newtonsoft.Json.JsonConvert.DeserializeObject<List<Run>>(SessionState.GetString("FlexLab.Live.AgentRuns", "[]")) ?? new List<Run>()).ToDictionary(r => r.chat);
+        static void SaveRuns() => SessionState.SetString("FlexLab.Live.AgentRuns", Newtonsoft.Json.JsonConvert.SerializeObject(Runs.Values.ToList()));
+        static Run RunOf(Chat c) => c != null && Runs.TryGetValue(c.id, out var r) ? r : null;
 
-        public static bool Busy => Pid != 0;
-        public static bool BusyIn(Chat c) => Busy && c != null && RunChatId == c.id;
-        public static Chat RunChat => Busy && All.TryGetValue(RunChatId, out var c) ? c : null;
-        /// How long the current run takes: "42 s", "2:05".
-        public static string Elapsed { get { var t = (int)(EditorApplication.timeSinceStartup - StartedAt); return t < 60 ? t + " s" : $"{t / 60}:{t % 60:00}"; } }
+        /// Some chat's agent is working (FlexLab Live and the editor keep-awake use this).
+        public static bool Busy => Runs.Values.Any(r => r.working);
+        public static bool BusyIn(Chat c) => RunOf(c)?.working == true;
+        /// The open chat if its agent works, else another chat that works.
+        public static Chat RunChat => BusyIn(Current) ? Current : Runs.Values.Where(r => r.working).Select(r => All.TryGetValue(r.chat, out var c) ? c : null).FirstOrDefault(c => c != null);
+        /// What the agent is doing now ("edits Dash.cs") — of the open chat if it works, else of a chat that works.
+        public static string Now => (BusyIn(Current) ? RunOf(Current) : Runs.Values.FirstOrDefault(r => r.working))?.now;
+        /// How long the open chat's current work takes: "42 s", "2:05".
+        public static string Elapsed { get { var r = RunOf(Current); var t = r == null ? 0 : (int)(EditorApplication.timeSinceStartup - r.startedAt); return t < 60 ? t + " s" : $"{t / 60}:{t % 60:00}"; } }
 
-        static LiveAgent() { EditorApplication.update += Tick; EditorApplication.quitting += Stop; }
+        static LiveAgent()
+        {
+            EditorApplication.update += Tick; EditorApplication.quitting += StopAll;
+            Application.logMessageReceivedThreaded += (text, stack, type) =>
+            {   // the latest Console error: the agent window offers "Fix this" (one click → a request with the error and its stack)
+                if (type != LogType.Error && type != LogType.Exception) return;
+                if (text == null || text.StartsWith("[live]") || text.StartsWith("[flexlab") || text.StartsWith("[hot]")) return;
+                LastErrorStack = stack ?? ""; LastError = text;
+            };
+        }
+        public static volatile string LastError, LastErrorStack;
+
+        /// A short line in the open chat (e.g. what a revert did).
+        public static void Say(string text) { Add(Current, Kind.Done, text); }
+
+        /// One file of a request's changed-files card back to how it was before the request (scenes and prefabs: outside Play).
+        public static string RevertFile(Line card, string path)
+        {
+            if (EditorApplication.isPlaying && Regex.IsMatch(path, @"\.(unity|prefab)$")) return "leave Play first to put a scene or prefab back";
+            if (!Autosave.RestoreFile(card.checkpoint, path)) return "couldn't restore " + Path.GetFileName(path);
+            card.text = string.Join("\n", card.text.Split('\n').Select(r => r.EndsWith("\t" + path) ? "↶\t" + path : r));
+            if (Current != null) Save(Current);
+            AssetDatabase.Refresh();
+            Changed?.Invoke();
+            return "put back: " + Path.GetFileName(path);
+        }
+
+        /// What a file of a request's card looked like before and now, as a diff file opened in the default app.
+        public static void ShowDiff(Line card, string path)
+        {
+            var root = Autosave.Root; if (root.Length == 0) return;
+            var full = Path.Combine(root, path);
+            var diff = Autosave.Git(root, null, $"diff --no-color {card.checkpoint} -- \"{path}\"").outp;
+            if (string.IsNullOrWhiteSpace(diff) && File.Exists(full)) { EditorUtility.OpenWithDefaultApp(full); return; }   // a new file: the file itself
+            var f = Path.GetFullPath(Path.Combine(Dir, "diff-" + Path.GetFileName(path) + ".diff"));
+            File.WriteAllText(f, diff); EditorUtility.OpenWithDefaultApp(f);
+        }
+
+        /// "Fix this" on a Console error.
+        public static void FixError(string text, string stack)
+        {
+            var st = string.Join("\n", (stack ?? "").Split('\n').Where(l => l.Trim().Length > 0).Take(8));
+            Ask("Fix this error from the Unity Console — find the cause, fix it, then check it's gone:\n" + text.Trim() + (st.Length > 0 ? "\n" + st : ""));
+        }
 
         // ── is Claude Code installed ──
         static string claude;
@@ -71,13 +131,15 @@ namespace FlexLab.Live
         public static string Problem => ClaudePath.Length == 0 ? "Claude Code is not installed on this computer." : null;
         public static void Recheck() { claude = null; Changed?.Invoke(); }
         /// Doesn't block the agent, but worth knowing: a variable is set that can make Claude Code bill the paid API instead of the subscription.
-        public static string Note => EnvProblem() is string env ? $"{env} is set — Claude Code may use the paid API instead of your subscription." : null;
-
-        static string EnvProblem()
+        /// Claude Code runs on the person's subscription only: the variables that would send it to a paid API key, another
+        /// server or a cloud provider are not passed on to it.
+        static void SubscriptionOnly(ProcessStartInfo psi)
         {
-            foreach (var name in new[] { "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX" })
-                if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name))) return name;
-            return null;
+            foreach (var name in new[] { "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY" })
+                psi.EnvironmentVariables.Remove(name);
+            // a shell command's output (project docs read with one cat) is cut to a short preview past ~30 KB, and the agent
+            // goes on without the rest; a person's own setting wins
+            if (string.IsNullOrEmpty(psi.EnvironmentVariables["BASH_MAX_OUTPUT_LENGTH"])) psi.EnvironmentVariables["BASH_MAX_OUTPUT_LENGTH"] = "100000";
         }
 
         /// Claude Code: `claude` on PATH, ~/.local/bin, Homebrew, or the one inside the Claude app (newest).
@@ -171,7 +233,7 @@ namespace FlexLab.Live
                 psi.WorkingDirectory = cwd; psi.UseShellExecute = false; psi.CreateNoWindow = true;
                 psi.RedirectStandardInput = true; psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
                 psi.StandardOutputEncoding = Encoding.UTF8;
-                psi.EnvironmentVariables["DISABLE_AUTOUPDATER"] = "1";
+                psi.EnvironmentVariables["DISABLE_AUTOUPDATER"] = "1"; SubscriptionOnly(psi);
                 if (!windows) psi.EnvironmentVariables["PATH"] = ShellPath();
                 using var p = Process.Start(psi);
                 p.StandardInput.WriteLine("/usage"); p.StandardInput.Close();
@@ -215,7 +277,7 @@ namespace FlexLab.Live
                 psi.WorkingDirectory = cwd; psi.UseShellExecute = false; psi.CreateNoWindow = true;
                 psi.RedirectStandardInput = true; psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
                 psi.StandardOutputEncoding = Encoding.UTF8;
-                psi.EnvironmentVariables["DISABLE_AUTOUPDATER"] = "1";
+                psi.EnvironmentVariables["DISABLE_AUTOUPDATER"] = "1"; SubscriptionOnly(psi);
                 if (!windows) psi.EnvironmentVariables["PATH"] = ShellPath();
                 using var p = Process.Start(psi);
                 var w = new StreamWriter(p.StandardInput.BaseStream, new UTF8Encoding(false)); w.Write(prompt); w.Close();
@@ -354,8 +416,13 @@ namespace FlexLab.Live
             if (string.IsNullOrWhiteSpace(text) && files.Count == 0) return;
             var chat = Current;
             if (Problem != null) { Add(chat, Kind.Error, Problem); return; }
-            if (Busy) { if (BusyIn(chat)) Add(chat, Kind.Me, text, files, queued: true); return; }
             Add(chat, Kind.Me, text, files);
+            if (BusyIn(chat))
+            {   // it is working on this chat: the message reaches it now, in the middle of the work, like typing into Claude Code
+                Send(RunOf(chat), "(The person adds while you work:) " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : text) +
+                    (files.Count == 0 ? "" : "\nAttached:\n" + string.Join("\n", files.Select(f => "- " + AttachInfo(f)))));
+                return;
+            }
             Start(chat, text, files);
             var task = text.Trim().Split('\n')[0];
             RoomHistory.Mine("asked FlexLab AI: " + (task.Length > 70 ? task.Substring(0, 70) + "…" : task), "ai:" + chat.id);
@@ -435,27 +502,76 @@ namespace FlexLab.Live
 
         static void Start(Chat chat, string text, List<string> files)
         {
+            // the project as it is before this request: "Revert this request" goes back here
+            var me = chat.lines.FindLast(x => x.kind == Kind.Me);
+            if (me != null && me.checkpoint == null) me.checkpoint = Autosave.Checkpoint(Autosave.AgentRef, "before FlexLab AI: " + (text ?? "").Split('\n')[0]);
             Directory.CreateDirectory(Dir);
             var root = Path.GetFullPath(".");
-            var prompt = Path.GetFullPath(Path.Combine(Dir, "prompt.txt"));
-            var outp = Path.GetFullPath(Path.Combine(Dir, $"run-{DateTime.Now:HHmmss}.jsonl"));
-            File.WriteAllText(prompt, Prompt(text, files), new UTF8Encoding(false));
-            var model = Model == "auto" ? (text.Length < 80 ? "sonnet" : "opus") : Model;   // short asks go to the fast model
-            var args = new List<string> { "--print", "--output-format", "stream-json", "--verbose", "--model", model, "--max-turns", "120" };
+            var model = Model == "auto" ? "opus" : Model;   // Auto = the strongest model: a short ask is often a new mechanic too
+            var setup = model + "|" + Effort + "|" + FullAccess;
+            var run = RunOf(chat);
+            if (run != null && Alive(run) && run.setup == setup)
+            {   // its process is still there (the chat was used a moment ago): the request goes straight into it
+                run.working = true; run.gotResult = false; run.answeredEarly = false; run.lastRaw = null; run.now = "thinking"; run.stopping = 0; run.thinkTok = 0;
+                run.startedAt = (float)EditorApplication.timeSinceStartup; SaveRuns();
+                Send(run, Prompt(text, files, chat));
+                Hot.HotReload.KeepAwakeForAgent(); Changed?.Invoke();
+                return;
+            }
+            if (run != null) Kill(run);   // gone, or the model/effort/access changed: a new process (the conversation goes on with --resume)
+            var stamp = $"{DateTime.Now:HHmmss}-{Guid.NewGuid().ToString("N").Substring(0, 6)}";   // each process its own files, even two started in the same second
+            var inp = Path.GetFullPath(Path.Combine(Dir, $"in-{stamp}.jsonl"));
+            var outp = Path.GetFullPath(Path.Combine(Dir, $"run-{stamp}.jsonl"));
+            File.WriteAllText(inp, "", new UTF8Encoding(false));
+            run = new Run { chat = chat.id, inFile = inp, outFile = outp, setup = setup, working = true, now = "thinking", startedAt = (float)EditorApplication.timeSinceStartup };
+            Send(run, Prompt(text, files, chat));
+            var args = new List<string> { "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", model, "--max-turns", "120" };
+            // FlexLab's own tools (checks in the game with their pictures in the reply) as an MCP server in this editor
+            // JSON options go as files, not in the command line: no quoting trouble in cmd.exe on Windows
+            string Cfg(string name, string json) { var f = Path.GetFullPath(Path.Combine(Dir, $"cfg-{stamp}-{name}.json")); File.WriteAllText(f, json, new UTF8Encoding(false)); return f; }
+            var flexMcp = Cfg("mcp", "{\"mcpServers\":{" + (AgentMcp.ConfigEntry() ?? "") + "}}");
             if (FullAccess)
-                // like the person's own Claude Code: their MCP servers, skills and plugins load as usual; every command and program is allowed
-                args.AddRange(new[] { "--permission-mode", "bypassPermissions" });
+            {   // like the person's own Claude Code: their MCP servers, skills and plugins load as usual; every command and program is allowed
+                args.AddRange(new[] { "--permission-mode", "bypassPermissions", "--mcp-config", flexMcp });
+                // benchmarks: the same tools for every contender — none of the person's own MCP servers
+                if (Environment.GetEnvironmentVariable("FLEXLAB_AGENT_NO_MCP") == "1") args.Add("--strict-mcp-config");
+            }
             else
                 args.AddRange(new[] { "--permission-mode", "acceptEdits",
-                    "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}",
-                    "--allowedTools", "Read,Edit,Write,MultiEdit,Glob,Grep,TodoWrite,WebSearch,WebFetch,Skill,Bash(unity:*),Bash(sleep:*),Bash(ls:*),Bash(touch:*),Bash(grep:*),Bash(mkdir:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*)" });
+                    "--strict-mcp-config", "--mcp-config", flexMcp,
+                    "--allowedTools", "Read,Edit,Write,MultiEdit,Glob,Grep,TodoWrite,Task,WebSearch,WebFetch,Skill,mcp__flexlab__run,mcp__flexlab__status,Bash(unity:*),Bash(sleep:*),Bash(ls:*),Bash(touch:*),Bash(grep:*),Bash(mkdir:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*)" });
             // scene/asset files are never edited as text (Unity has them open) — blocked, not only asked; scene files aren't read either
             args.Add("--disallowedTools"); args.Add(string.Join(",", new[] { "unity", "prefab", "mat", "asset", "controller", "anim" }.SelectMany(x => new[] { $"Edit(**/*.{x})", $"Write(**/*.{x})", $"MultiEdit(**/*.{x})" }).Concat(new[] { "Read(**/*.unity)", "Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh repo sync:*)" })));
             // the FlexLab rules go with every run — they work even if nobody copied them into CLAUDE.md
-            if (RulesFile() is string rules) { args.Add("--append-system-prompt-file"); args.Add(rules); }
+            if (RulesFile() is string rules)
+            {
+                args.Add("--append-system-prompt-file"); args.Add(rules);
+                // helpers for parallel parts start fresh: a FlexLab helper reads the same rules first (they aren't in CLAUDE.md)
+                args.Add("--agents"); args.Add(Cfg("agents", new JObject
+                {
+                    ["flexlab-helper"] = new JObject
+                    {
+                        ["description"] = "A FlexLab AI helper for one independent part of a bigger task (its own files, a scene part, an asset) in this Unity project, worked on at the same time as other parts.",
+                        ["prompt"] = $"You help FlexLab AI with one part of a task in this Unity project, at the same time as other helpers. First read the FlexLab rules: {rules} (and the project's CLAUDE.md/AGENTS.md if the part needs them). " +
+                            "If the task names a contract (Library/FlexLabLive/agent/plan.md), follow its public API exactly — the other parts are written against it. " +
+                            "Don't run checks in the game: save your part and make it compile (mcp__flexlab__status shows its errors) — the main agent checks everything together. " +
+                            "Other helpers work on the other parts at the same time: change only the files of your part; if your part needs a change in someone else's file, " +
+                            "don't make it — say so in your report. A file another FlexLab AI chat is changing is refused by FlexLab: leave it and report. " +
+                            "Changes in the scene/assets and quick checks go through mcp__flexlab__run (checks wait their turn). Finish with what you changed and how you checked it, in a few lines.",
+                    },
+                }.ToString(Newtonsoft.Json.Formatting.None)));
+            }
             if (Array.IndexOf(Efforts, Effort) >= 0) { args.Add("--effort"); args.Add(Effort); }
             // commits are the person's: no "Co-Authored-By: Claude" or "Generated with Claude" lines
-            args.Add("--settings"); args.Add("{\"includeCoAuthoredBy\":false,\"attribution\":{\"commit\":\"\",\"pr\":\"\"}}");
+            var settings = new JObject { ["includeCoAuthoredBy"] = false, ["attribution"] = new JObject { ["commit"] = "", ["pr"] = "" } };
+            // two chats at once never change one file: before each edit Claude Code asks this editor (a hook) whether another chat holds it
+            if (AgentMcp.HookCommand() is string hook)
+                settings["hooks"] = new JObject { ["PreToolUse"] = new JArray { new JObject { ["matcher"] = "Edit|Write|MultiEdit|NotebookEdit|Bash",
+                    ["hooks"] = new JArray { new JObject { ["type"] = "command", ["command"] = hook } } } },
+                    // in Play a saved .cs is compiled at once: its errors come back with the write, not at the next check
+                    ["PostToolUse"] = new JArray { new JObject { ["matcher"] = "Edit|Write|MultiEdit",
+                    ["hooks"] = new JArray { new JObject { ["type"] = "command", ["command"] = hook } } } } };
+            args.Add("--settings"); args.Add(Cfg("settings", settings.ToString(Newtonsoft.Json.Formatting.None)));
             if (!string.IsNullOrEmpty(chat.session)) { args.Add("--resume"); args.Add(chat.session); }
             // attached files and folders outside the project: let the agent read them
             foreach (var dir in files.Where(f => !IsObjectRef(f)).Select(f => Directory.Exists(f) ? f : Path.GetDirectoryName(f)).Where(d => !string.IsNullOrEmpty(d)).Distinct())
@@ -463,14 +579,21 @@ namespace FlexLab.Live
             bool windows = Application.platform == RuntimePlatform.WindowsEditor;
             // Windows: backslashes before a closing quote are doubled (D:\ would otherwise eat the quote)
             string Q(string a) => windows ? "\"" + Regex.Replace(a.Replace("\"", "\\\""), @"(\\+)$", "$1$1") + "\"" : "'" + a.Replace("'", "'\\''") + "'";
-            var cmd = Q(ClaudePath) + " " + string.Join(" ", args.Select(Q)) + " < " + Q(prompt) + " > " + Q(outp) + " 2>&1";
+            // its input is a file the requests are appended to, followed as it grows (tail -f / Get-Content -Wait)
+            var feed = windows ? "powershell -NoProfile -Command \"Get-Content -LiteralPath '" + inp.Replace("'", "''") + "' -Wait -Encoding UTF8\""
+                               : "tail -n +1 -f " + Q(inp);
+            // the follower outlives Claude Code (it only ends on its next write), so the shell can't tell that Claude Code exited:
+            // a last line in its output says so — FlexLab then ends the request with Claude Code's own error instead of waiting
+            var claude = Q(ClaudePath) + " " + string.Join(" ", args.Select(Q)) + " > " + Q(outp) + " 2>&1";
+            var cmd = windows ? feed + " | (" + claude + " & echo " + ExitLine + ">> " + Q(outp) + ")"
+                              : feed + " | { " + claude + "; echo '" + ExitLine + "' >> " + Q(outp) + "; }";
             var psi = windows ? new ProcessStartInfo("cmd.exe", "/c \"" + cmd + "\"") : new ProcessStartInfo("/bin/sh", "-c " + Q(cmd));
             psi.WorkingDirectory = root; psi.UseShellExecute = false; psi.CreateNoWindow = true;
             if (!windows)
             {
                 psi.EnvironmentVariables["PATH"] = ShellPath();
             }
-            psi.EnvironmentVariables["DISABLE_AUTOUPDATER"] = "1";
+            psi.EnvironmentVariables["DISABLE_AUTOUPDATER"] = "1"; SubscriptionOnly(psi);
             psi.EnvironmentVariables["MCP_TIMEOUT"] = "15000";   // an MCP server that doesn't answer must not hold the run
             // FlexLab never pushes (the owner's rule): even a push hidden in a script goes to an address that doesn't exist
             var pushTo = new[] { "https://", "http://", "git@", "ssh://", "git://", "file://", "/" };
@@ -483,41 +606,58 @@ namespace FlexLab.Live
             try
             {
                 var p = Process.Start(psi);
-                runProc = p; Pid = p.Id; RunChatId = chat.id; OutFile = outp; ReadPos = 0; StartedAt = (float)EditorApplication.timeSinceStartup;
+                run.pid = p.Id; Runs[chat.id] = run; SaveRuns();
+                Hot.HotReload.KeepAwakeForAgent();
                 CleanOldRuns();
-                Now = "thinking"; Changed?.Invoke();
+                Changed?.Invoke();
             }
             catch (Exception e) { Add(chat, Kind.Error, "Couldn't start Claude Code: " + e.Message); }
         }
 
-        static string Prompt(string text, List<string> files)
+        static string Prompt(string text, List<string> files, Chat chat)
         {
             var scene = UnityEditor.SceneManagement.EditorSceneManager.GetActiveScene();
+            var facts = ProjectFacts.Describe();
+            var request = "Request: " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : SkillAsk(text)) +
+                (BigHelpers ? "\n(If this is a big new mechanic or system of several files, or several separate parts, do it in parallel: after reading the rules, " +
+                    "a short think on the split, then write the contract to Library/FlexLabLive/agent/plan.md — the files, each class's public members and who " +
+                    "calls what, how it attaches to the scene, the requirements each part must meet. In ONE message start one flexlab-helper per part but one " +
+                    "(each writes only its part from the contract), do the remaining part yourself and write the one check of all requirements while they work; " +
+                    "when they report, read their files once, fix the seams, run the check.)" : "") +
+                (files.Count == 0 ? "" : "\n\nAttached (files: look with Read; pictures are screenshots or references; scene objects are what the person selected in Unity):\n" +
+                    string.Join("\n", files.Select(f => "- " + AttachInfo(f))));
+            bool resumed = chat != null && !string.IsNullOrEmpty(chat.session) && chat.facts != null;
+            var before = chat?.facts; if (chat != null) chat.facts = facts;
+            if (resumed)
+            {   // the same conversation: the setup and rules are in it already — only the state now and the facts that changed
+                var changed = facts.Split('\n').Except(before.Split('\n')).Where(l => l.Trim().Length > 0).ToList();
+                return "(Same setup and rules as earlier in this conversation.)\n" +
+                    $"Unity right now: {(EditorApplication.isPlaying ? "IN PLAY (the game is running)" : "Edit mode (not in Play)")}, open scene " +
+                    $"{(scene.path.Length > 0 ? scene.path : "(untitled)")}{(scene.isDirty ? " — it has unsaved edits of the person" : "")}.\n" +
+                    (changed.Count > 0 ? "Project facts that changed since the last request:\n" + string.Join("\n", changed) + "\n\n" : "") +
+                    Board(chat) + ScenePins.Describe() + request;
+            }
             return
             "You are FlexLab AI, an AI agent working right from the open Unity editor of this game project. Be quick and direct: " +
-            "a simple ask is one or two commands — don't explore the project, don't read files you don't need.\n" +
+            "a simple ask (move, recolor, tune a value) is one or two commands — don't explore the project for it, don't read files you don't need. " +
+            "New mechanics and systems: follow the project's own rules first, like a teammate (CLAUDE.md and the docs it points to); a new mechanic " +
+            "lives in its own files — don't change other systems (weapons, physics, combat) unless the request names them.\n" +
             $"Unity right now: {(EditorApplication.isPlaying ? "IN PLAY (the game is running)" : "Edit mode (not in Play)")}, open scene " +
             $"{(scene.path.Length > 0 ? scene.path : "(untitled)")}{(scene.isDirty ? " — it has unsaved edits of the person" : "")}.\n" +
-            "Objects in the scene, prefabs, materials, component values: ONE call `unity command flexlab run --project-path . --code '<C#>'` " +
-            "(code with ' or many lines: write it to Library/FlexLabLive/agent-run.txt and pass --file instead). Inside: get the object " +
-            "(Hot.Obj(id), if null Hot.Find(\"Path/In/Hierarchy\")), Undo.RecordObject(...) before each change, for a material use r.sharedMaterial " +
-            "(a new one: new Material(old) + AssetDatabase.CreateAsset(m, AssetDatabase.GenerateUniqueAssetPath(\"<folder of the old one>/Name.mat\"))), then " +
-            (EditorApplication.isPlaying ? "Hot.Keep(go) so it stays after Play, " : "save the scene only if it had no unsaved edits before: if (!wasDirty) EditorSceneManager.SaveScene(go.scene); ") +
-            "and `return` the new values to check.\n" +
+            facts +
+            "Scene objects, assets and every check in the game go through the tool mcp__flexlab__run (the rules for it are in your instructions).\n" +
             "Work like a normal Claude Code: small details — pick the obvious option yourself and say it (rotate = around world Y, \"a bit\" = 0.5 m). " +
             "If something that changes the result is unclear (which object, how a mechanic should behave, a risky or irreversible step), " +
             "ask BEFORE doing it: end your answer with exactly\nQUESTION: <one short question>\n1. <option> (recommended)\n2. <option>\n(2–4 options) — " +
-            "the person picks a button or writes their own answer, and you continue. For bigger work keep a plan with TodoWrite.\n" +
-            "Code (mechanics): edit .cs files — the FlexLab rules (code in Play without a recompile, checks in the game) are in your instructions.\n" +
+            "the person picks a button or writes their own answer, and you continue. \n" +
             (FullAccess ? "You have this whole computer like a normal Claude Code: other programs (Blender, Maya, audio tools, ffmpeg…) through their " +
                 "command line (e.g. Blender in the background: `/Applications/Blender.app/Contents/MacOS/Blender -b --python file.py`, export .fbx/.glb " +
                 "into Assets/…, then AssetDatabase.ImportAsset + place it with flexlab run) or through your MCP servers; use subagents for big parallel work.\n" : "") +
             "Save to git when asked (\"commit\", \"save\"): `unity command flexlab commit --project-path . --message '<short message>'` — a local commit, works in Play; " +
             "in a FlexLab room only the host can. NEVER git push. No Co-Authored-By / Claude / AI lines in commit messages.\n" +
-            "Finish with 1–3 short sentences on what you did, in the language of the request.\n\n" +
-            "Request: " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : SkillAsk(text)) +
-            (files.Count == 0 ? "" : "\n\nAttached (files: look with Read; pictures are screenshots or references; scene objects are what the person selected in Unity):\n" +
-                string.Join("\n", files.Select(f => "- " + AttachInfo(f))));
+            "Finish in the language of the request, in 2–4 lines unless the person asks for detail: what changed and where, the number " +
+            "the check measured, one caveat only if it changes what the person does.\n\n" +
+            Board(chat) + ScenePins.Describe() + request;
         }
 
         /// "/name rest" typed in the chat — use that skill (or slash command) of the person's Claude Code for the rest.
@@ -534,7 +674,17 @@ namespace FlexLab.Live
             {
                 var pkg = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(LiveAgent).Assembly);
                 var f = pkg != null ? Path.Combine(pkg.resolvedPath, "AGENT.md") : null;
-                return f != null && File.Exists(f) ? f : null;
+                if (f == null || !File.Exists(f)) return null;
+                // the short core goes with every request; the details are a file inside the project the agent reads only when needed
+                Directory.CreateDirectory(Dir);
+                var more = Path.Combine(pkg.resolvedPath, "AGENT-MORE.md");
+                var moreCopy = Path.GetFullPath(Path.Combine(Dir, "agent-more.md"));
+                if (File.Exists(more)) File.Copy(more, moreCopy, true);
+                var rules = Path.GetFullPath(Path.Combine(Dir, "agent-rules.md"));
+                // from the rules themselves on (the top tells a person how to copy them — not for the agent)
+                var all = File.ReadAllText(f); var at = all.IndexOf("## Objects in the scene", StringComparison.Ordinal);
+                File.WriteAllText(rules, (at > 0 ? all.Substring(at) : all) + (File.Exists(more) ? $"\n`AGENT-MORE.md` is at `{moreCopy}`.\n" : ""));
+                return rules;
             }
             catch { return null; }
         }
@@ -543,104 +693,249 @@ namespace FlexLab.Live
         static void CleanOldRuns()
         {
             try { foreach (var f in new DirectoryInfo(Dir).GetFiles("run-*.jsonl").OrderByDescending(f => f.LastWriteTime).Skip(20)) f.Delete(); } catch { }
+            try { foreach (var f in new DirectoryInfo(Dir).GetFiles("in-*.jsonl").OrderByDescending(f => f.LastWriteTime).Skip(20)) f.Delete(); } catch { }
+            try { foreach (var f in new DirectoryInfo(Dir).GetFiles("cfg-*.json").OrderByDescending(f => f.LastWriteTime).Skip(60)) f.Delete(); } catch { }
         }
 
-        public static void Stop()
+        /// Stop the open chat's agent (its work so far stays).
+        public static void Stop() => Stop(BusyIn(Current) ? Current : RunChat);
+        public static void Stop(Chat chat)
         {
-            if (!Busy) return;
-            // Stop Claude Code itself too (it is a child of the shell).
+            var run = RunOf(chat);
+            if (run == null || !run.working) return;
+            if (run.stopping > 0 || !Alive(run)) { Kill(run); FinishTurn(run, "stopped"); return; }   // a second Stop, or no process: at once
+            // interrupt the request, keep the process (the next request goes on with no restart); killed if it doesn't stop in 5 s
+            SendJson(run, new JObject { ["type"] = "control_request", ["request_id"] = "stop-" + Guid.NewGuid().ToString("N").Substring(0, 8), ["request"] = new JObject { ["subtype"] = "interrupt" } });
+            run.stopping = (float)EditorApplication.timeSinceStartup; run.now = "stopping"; SaveRuns(); Changed?.Invoke();
+        }
+
+        static void StopAll() { foreach (var r in Runs.Values.ToList()) Kill(r); Runs.Clear(); SaveRuns(); }
+
+        // a chat's process and what it started (Claude Code and the input follower are children of the shell)
+        static void Kill(Run run)
+        {
             try
             {
                 var psi = Application.platform == RuntimePlatform.WindowsEditor
-                    ? new ProcessStartInfo("taskkill", $"/T /F /PID {Pid}") : new ProcessStartInfo("/usr/bin/pkill", $"-TERM -P {Pid}");
+                    ? new ProcessStartInfo("taskkill", $"/T /F /PID {run.pid}")
+                    // its children and theirs (Claude Code runs in a subshell of the shell)
+                    : new ProcessStartInfo("/bin/sh", $"-c \"for c in $(/usr/bin/pgrep -P {run.pid}); do /usr/bin/pkill -TERM -P $c; done; /usr/bin/pkill -TERM -P {run.pid}\"");
                 psi.UseShellExecute = false; psi.CreateNoWindow = true;
                 Process.Start(psi)?.WaitForExit(3000);
             }
             catch { }
-            try { Process.GetProcessById(Pid).Kill(); } catch { }
-            Finish("stopped");
+            try { Process.GetProcessById(run.pid).Kill(); } catch { }
+            run.pid = 0;
+            SaveRuns();
+        }
+
+        const string ExitLine = "{\"type\":\"flexlab_exit\"}";   // written after Claude Code exits (see Start)
+
+        // a raw error of Claude Code in words the person can act on
+        static string Explain(string raw)
+        {
+            if (Regex.IsMatch(raw ?? "", @"/login|not logged in|log in|Invalid API key|OAuth|authenticat", RegexOptions.IgnoreCase))
+                return "Claude Code isn't signed in on this computer. Open a terminal, run `claude`, sign in (/login), then send the request again.";
+            return Short(raw);
+        }
+
+        // drop a run from the list — only if it is still that chat's run (a new one may have taken its place)
+        static void Forget(Run run) { if (Runs.TryGetValue(run.chat, out var r) && r == run) Runs.Remove(run.chat); }
+
+        static bool Alive(Run run)
+        {
+            if (run.pid == 0) return false;
+            try { return !Process.GetProcessById(run.pid).HasExited; } catch { return false; }
+        }
+
+        // one message into a chat's process: a line of stream-json appended to the file it follows
+        static void Send(Run run, string text) => SendJson(run, new JObject { ["type"] = "user", ["message"] = new JObject { ["role"] = "user", ["content"] = text } });
+        static void SendJson(Run run, JObject msg)
+        {
+            // plain ASCII (\uXXXX for the rest): PowerShell's pipe on Windows re-encodes text, Russian and "—" would arrive garbled
+            var json = Newtonsoft.Json.JsonConvert.SerializeObject(msg, new Newtonsoft.Json.JsonSerializerSettings { StringEscapeHandling = Newtonsoft.Json.StringEscapeHandling.EscapeNonAscii });
+            try { File.AppendAllText(run.inFile, json + "\n", new UTF8Encoding(false)); }
+            catch (Exception e) { Debug.LogWarning("[live] FlexLab AI: couldn't send the message: " + e.Message); }
         }
 
         /// Text of queued messages that never went out (the run was stopped) — the window puts it back into the input.
         public static string Unsent;
 
-        static void Finish(string error)
+        /// For the file-edit hook: which chat a Claude Code session belongs to, and which other working chat holds a file (with its task).
+        public static (string me, string other, string task) Owners(string session, string file)
         {
-            ReadNew();
-            var chat = RunChat;
-            Pid = 0; Now = null;
-            if (error != null) Add(chat, Kind.Error, error == "stopped" ? "Stopped. What was done before stays (Ctrl+Z or Restore from autosave in FlexLab)." : "Failed: " + error);
-            else if (!gotResult) Add(chat, Kind.Error, "Claude Code returned nothing. " + Short(lastRaw));
-            gotResult = false; lastRaw = null; RunChatId = "";
-            limitsAt = -999;   // a run used some of the limit — show the new numbers
-            var queued = chat?.lines.Where(l => l.queued).ToList() ?? new List<Line>();
-            foreach (var l in queued) l.queued = false;
-            if (chat != null && queued.Count > 0 && error == "stopped")
+            var me = All.Values.FirstOrDefault(c => c.session == session && Runs.ContainsKey(c.id))?.id;
+            foreach (var r in Runs.Values.Where(r => r.working && r.chat != me))
+                if (AgentMcp.FilesOf(r.chat).Contains(file) && All.TryGetValue(r.chat, out var c))
+                    return (me, r.chat, c.Title);
+            // a teammate's FlexLab AI in the room (same project paths on their machine)
+            var rel = ProjectPath(file);
+            foreach (var (who, f) in LiveSession.TeamAgentFiles())
+                if (f == rel) return (me, "team:" + who, who);
+            return (me, null, null);
+        }
+
+        static string ProjectPath(string full)
+        {
+            var root = Path.GetFullPath(".").Replace('\\', '/').TrimEnd('/') + "/";
+            var f = full.Replace('\\', '/');
+            return f.StartsWith(root) ? f.Substring(root.Length) : f;
+        }
+
+        /// A teammate's FlexLab AI let go of files: chats waiting for them go on.
+        public static void TeamFilesChanged()
+        {
+            var held = LiveSession.TeamAgentFiles().Select(x => x.file).ToHashSet();
+            foreach (var w in waiting.Where(w => w.Value.holder.StartsWith("team:") && !held.Contains(ProjectPath(w.Value.file))).ToList())
             {
-                foreach (var l in queued) chat.lines.Remove(l);
-                Unsent = string.Join("\n\n", queued.Select(l => l.text).Where(t => t.Length > 0));
-                queued.Clear();
+                waiting[w.Key] = ("", w.Value.file);   // its holder is gone: free
+                ResumeIfFree(w.Key);
             }
-            runProc = null;
-            if (chat != null && queued.Count > 0 && error != "stopped")
-            {   // messages written while it worked go next, in the same conversation
-                Save(chat);
-                Start(chat, string.Join("\n\n", queued.Select(l => l.text).Where(t => t.Length > 0)), queued.SelectMany(l => l.files).Distinct().ToList());
-                return;
-            }
+        }
+
+        // other chats at work now (here and teammates' in the room) and the files they are changing — so a new request plans around them
+        static string Board(Chat chat)
+        {
+            var others = Runs.Values.Where(r => r.working && r.chat != chat?.id && All.ContainsKey(r.chat)).ToList();
+            var team = LiveSession.TeamAgentFiles().ToList();
+            if (others.Count == 0 && team.Count == 0) return "";
+            return "Other FlexLab AI agents are working in this project right now — don't change their files; if your task needs one, do the rest first or say so:\n" +
+                string.Join("\n", others.Select(r => $"- chat “{All[r.chat].Title}”: " + (AgentMcp.FilesOf(r.chat) is var f && f.Length > 0 ? "changing " + string.Join(", ", f.Select(x => Path.GetFileName(x))) : "no files changed yet"))
+                    .Concat(team.GroupBy(t => t.who).Select(g => $"- {g.Key}'s FlexLab AI (teammate in the room): changing " + string.Join(", ", g.Select(t => Path.GetFileName(t.file)))))) + "\n\n";
+        }
+
+        // a chat refused a file another chat holds: it is continued as soon as that chat finishes
+        static readonly Dictionary<string, (string holder, string file)> waiting = new();
+        public static void WaitFor(string chat, string holder, string file) => waiting[chat] = (holder, file);
+
+        static void ResumeIfFree(string chatId)
+        {
+            if (!waiting.TryGetValue(chatId, out var w) || !All.TryGetValue(chatId, out var chat) || BusyIn(chat)) return;
+            if (AgentMcp.FilesOf(w.holder).Contains(w.file)) return;   // the other chat's write on that file isn't done yet: in a moment
+            if (w.holder.StartsWith("team:") && LiveSession.TeamAgentFiles().Any(t => t.file == ProjectPath(w.file))) return;   // a teammate still has it
+            waiting.Remove(chatId);
+            var holderTitle = All.TryGetValue(w.holder, out var hc) ? hc.Title : w.holder.StartsWith("team:") ? w.holder.Substring(5) + "'s FlexLab AI" : "the other agent";
+            Add(chat, Kind.Step, $"continues: {Path.GetFileName(w.file)} is free now");
+            Start(chat, $"(FlexLab:) {Path.GetFileName(w.file)} is free now — “{holderTitle}” finished. Read it again (it has that chat's changes) and apply the change you prepared on top of them, then check.", new List<string>());
+        }
+
+        // the end of one request in a chat (its process may stay for the next one)
+        static void FinishTurn(Run run, string error, bool read = true)
+        {
+            if (read) ReadNew(run);
+            AgentMcp.Release(run.chat);   // its files are free for the other chats
+            All.TryGetValue(run.chat, out var chat);
+            run.working = false; run.now = null; run.idleSince = (float)EditorApplication.timeSinceStartup;
+            if (error != null) Add(chat, Kind.Error, error == "stopped" ? "Stopped. What was done before stays (Ctrl+Z or Restore from autosave in FlexLab)." : "Failed: " + error);
+            else if (!run.gotResult) Add(chat, Kind.Error, "Claude Code returned nothing. " + Explain(run.lastRaw));
+            run.gotResult = false; run.answeredEarly = false; run.lastRaw = null; run.stopping = 0; run.thinkTok = 0;
+            if (chat != null) AddFiles(chat);
+            if (run.pid == 0) Forget(run);
+            SaveRuns();
+            limitsAt = -999;   // a run used some of the limit — show the new numbers
             if (chat != null) Save(chat);
             if (!UnityEditorInternal.InternalEditorUtility.isApplicationActive) EditorApplication.Beep();   // done while you were elsewhere
+            // chats waiting for this one's files go on now; this chat, if it waited and its holder is done, goes on too (at once)
+            foreach (var w in waiting.Where(w => w.Value.holder == run.chat || w.Key == run.chat).ToList()) ResumeIfFree(w.Key);
             Changed?.Invoke();
         }
 
-        static bool gotResult; static string lastRaw; static Process runProc; static double nextTick;
+        const float IdleKeep = 600;   // an unused chat's process goes after 10 minutes (the conversation goes on later with --resume)
+        static double nextTick;
         static void Tick()
         {
             ApplyInfo();
-            if (!Busy) return;
+            if (Runs.Count == 0) return;
             var now = EditorApplication.timeSinceStartup;
             if (now < nextTick) return;
             nextTick = now + 0.2;   // 5 times a second is plenty — the game keeps its frames
-            ReadNew();
-            bool alive;
-            try { runProc ??= Process.GetProcessById(Pid); alive = !runProc.HasExited; } catch { alive = false; }
-            if (!alive) { Finish(null); return; }
-            if (now - StartedAt > 1800) Stop();
+            foreach (var w in waiting.ToList()) ResumeIfFree(w.Key);   // a waiting chat goes on as soon as the other's short lease on its file ends
+            foreach (var run in Runs.Values.ToList())
+            {
+                ReadNew(run);
+                bool alive = Alive(run);
+                if (!alive) { run.pid = 0; if (run.working) FinishTurn(run, null); else { Forget(run); SaveRuns(); } continue; }
+                if (run.working && run.stopping > 0 && now - run.stopping > 5) { Kill(run); FinishTurn(run, "stopped"); }
+                else if (run.working && now - run.startedAt > 1800) Stop(All.TryGetValue(run.chat, out var c) ? c : null);
+                else if (!run.working && now - run.idleSince > IdleKeep) { Kill(run); Forget(run); SaveRuns(); }
+            }
         }
 
-        static void ReadNew()
+        static void ReadNew(Run run)
         {
-            var f = OutFile;
+            var f = run.outFile;
             if (string.IsNullOrEmpty(f) || !File.Exists(f)) return;
             byte[] bytes;
             try
             {
                 using var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                if (fs.Length <= ReadPos) return;
-                fs.Seek(ReadPos, SeekOrigin.Begin);   // only what was added since last time (ReadPos counts bytes)
-                bytes = new byte[fs.Length - ReadPos]; int n = 0;
+                if (fs.Length <= run.readPos) return;
+                fs.Seek(run.readPos, SeekOrigin.Begin);   // only what was added since last time (readPos counts bytes)
+                bytes = new byte[fs.Length - run.readPos]; int n = 0;
                 while (n < bytes.Length) { int r = fs.Read(bytes, n, bytes.Length - n); if (r <= 0) break; n += r; }
                 if (n < bytes.Length) Array.Resize(ref bytes, n);
             }
             catch { return; }
             var end = Array.LastIndexOf(bytes, (byte)'\n');
             if (end < 0) return;
-            ReadPos += end + 1;
-            foreach (var line in Encoding.UTF8.GetString(bytes, 0, end).Split('\n')) OnLine(line.Trim());
+            run.readPos += end + 1;
+            foreach (var line in Encoding.UTF8.GetString(bytes, 0, end).Split('\n')) OnLine(run, line.Trim());
+            SaveRuns();
         }
 
-        static void OnLine(string line)
+        static void OnLine(Run run, string line)
         {
             if (line.Length == 0) return;
-            if (!line.StartsWith("{")) { lastRaw = line; return; }
+            if (!line.StartsWith("{")) { run.lastRaw = line; return; }
             JObject ev; try { ev = JObject.Parse(line); } catch { return; }
-            var chat = RunChat;
+            All.TryGetValue(run.chat, out var chat);
+            if ((string)ev["type"] == "flexlab_exit")
+            {   // Claude Code exited (an error, an old version, a crash): end the request now with what it said
+                var said = run.lastRaw; bool working = run.working;
+                Kill(run);
+                if (!working) { Forget(run); SaveRuns(); return; }
+                if (chat != null && !string.IsNullOrEmpty(chat.session) && Regex.IsMatch(said ?? "", "No conversation found", RegexOptions.IgnoreCase))
+                {   // the earlier conversation is gone (cleaned up, project moved): the same request in a new one
+                    chat.session = null; run.working = false; Forget(run); SaveRuns();
+                    var last = chat.lines.FindLast(x => x.kind == Kind.Me && !x.queued);
+                    Add(chat, Kind.Step, "the earlier conversation is gone — starting a new one");
+                    if (last != null) { Start(chat, last.text, new List<string>()); return; }
+                }
+                FinishTurn(run, null, read: false);
+                return;
+            }
             if ((string)ev["session_id"] is string sid && sid.Length > 0 && chat != null) chat.session = sid;
+            if ((string)ev["type"] == "system" && (string)ev["subtype"] == "background_tasks_changed" && ev["tasks"] is JArray bg)
+            {
+                run.helpers = bg.Count;
+                if (chat != null && bg.Count > 0) run.now = bg.Count == 1 ? "a helper works on its part" : $"{bg.Count} helpers work on their parts";
+                Changed?.Invoke();
+            }
+            if ((string)ev["type"] == "system" && (string)ev["subtype"] == "thinking_tokens")
+            {   // a long think shows that it thinks and how much
+                run.thinkTok = (int?)ev["estimated_tokens"] ?? run.thinkTok;
+                if (run.working && run.stopping == 0) { run.now = run.thinkTok >= 1000 ? $"thinks · {run.thinkTok / 1000f:0.#}k tokens" : "thinks"; Changed?.Invoke(); }
+                return;
+            }
+            if ((string)ev["type"] == "system" && (string)ev["subtype"] == "task_summary" && (string)ev["detail"] is string detail && detail.Length > 0 && chat != null && run.working)
+            {   // Claude Code's own short line on what it is doing now
+                Add(chat, Kind.Step, char.ToLowerInvariant(detail[0]) + detail.Substring(1)); return;
+            }
             if ((string)ev["type"] == "system" && (string)ev["subtype"] == "init" && ev["skills"] is JArray sk)
                 try { File.WriteAllLines(SkillsFile, sk.Select(x => x.Type == JTokenType.String ? (string)x : (string)x["name"]).Where(x => !string.IsNullOrEmpty(x))); skills = null; } catch { }
             switch ((string)ev["type"])
             {
                 case "assistant":
+                    if (!run.working && run.helpers == 0 && Alive(run))
+                    {   // it goes on after its answer (a message that came in at the end): working again
+                        run.working = true; run.startedAt = (float)EditorApplication.timeSinceStartup;
+                    }
+                    run.thinkTok = 0;
+                    if (chat != null && ev["message"]?["usage"] is JObject u)
+                    {
+                        int used = ((int?)u["input_tokens"] ?? 0) + ((int?)u["cache_creation_input_tokens"] ?? 0) + ((int?)u["cache_read_input_tokens"] ?? 0);
+                        if (used > 0) chat.ctx = used;
+                    }
                     foreach (var b in ev["message"]?["content"] as JArray ?? new JArray())
                     {
                         if ((string)b["type"] == "tool_use" && (string)b["name"] == "TodoWrite" && b["input"]?["todos"] is JArray todos && chat != null)
@@ -649,15 +944,59 @@ namespace FlexLab.Live
                             var lastMe = chat.lines.FindLastIndex(x => x.kind == Kind.Me && !x.queued);
                             var plan = chat.lines.FindLastIndex(x => x.kind == Kind.Plan);
                             if (plan > lastMe) { chat.lines[plan].text = planText; Save(chat); Changed?.Invoke(); } else Add(chat, Kind.Plan, planText);
-                            Now = todos.FirstOrDefault(t => (string)t["status"] == "in_progress")?["activeForm"]?.ToString() ?? "plans";
+                            run.now = todos.FirstOrDefault(t => (string)t["status"] == "in_progress")?["activeForm"]?.ToString() ?? "makes a plan";
                         }
-                        else if ((string)b["type"] == "tool_use") { var s = Describe((string)b["name"], b["input"] as JObject); Add(chat, Kind.Step, s); Now = s; }
-                        else if ((string)b["type"] == "text" && ((string)b["text"])?.Trim().Length > 0) Now = "writing the answer";
+                        else if ((string)b["type"] == "tool_use")
+                        {
+                            var s = Describe((string)b["name"], b["input"] as JObject); Add(chat, Kind.Step, s); run.now = s;
+                            if ((string)b["name"] == "mcp__flexlab__run") checkCalls.Add((string)b["id"] ?? "");
+                        }
+                        else if ((string)b["type"] == "text" && ((string)b["text"])?.Trim().Length > 0)
+                        {   // its own words: a note between steps (kept as a step) or the start of the answer
+                            var note = Plain(((string)b["text"]).Trim().Split('\n')[0]);
+                            run.now = Short(note, 60);
+                            if ((string)ev["message"]?["stop_reason"] != "end_turn" && chat != null) Add(chat, Kind.Step, "“" + Short(note, 110) + "”");
+                        }
+                    }
+                    // the final answer: shown now — the result line comes 2–3 s later with the same text
+                    if ((string)ev["message"]?["stop_reason"] == "end_turn" && chat != null)
+                    {
+                        var answer = string.Join("\n", (ev["message"]?["content"] as JArray ?? new JArray()).Where(b => (string)b["type"] == "text").Select(b => (string)b["text"])).Trim();
+                        if (answer.Length > 0) { Add(chat, Kind.Ai, Plain(answer)); run.answeredEarly = true; }
+                        if (run.helpers == 0 && run.stopping == 0)
+                        {   // the request is done: no need to wait 2–3 s for the result line (its numbers are read when it comes)
+                            run.gotResult = true;
+                            var took = EditorApplication.timeSinceStartup - run.startedAt;
+                            if (took > 0) Add(chat, Kind.Done, took < 60 ? $"{took:0} s" : $"{(int)took / 60} min {(int)took % 60} s");
+                            FinishTurn(run, null, read: false);
+                            return;
+                        }
                     }
                     Changed?.Invoke();
                     break;
+                case "user":
+                    // a check's reply: what it measured and its picture, right in the chat
+                    foreach (var c in ev["message"]?["content"] as JArray ?? new JArray())
+                        if ((string)c["type"] == "tool_result" && checkCalls.Remove((string)c["tool_use_id"] ?? "") && chat != null) AddCheck(chat, c["content"]);
+                    break;
                 case "result":
-                    gotResult = true;
+                    if (chat != null && ev["modelUsage"] is JObject mu0)
+                        foreach (var kv in mu0) if ((int?)kv.Value?["contextWindow"] is int cw0 && cw0 > 0) { chat.ctxMax = cw0; EditorPrefs.SetInt("FlexLab.Live.CtxWindow." + Model, cw0); }
+                    if (!run.working) break;   // the request was finished at its answer, or a background helper's own result after it
+                    if (run.stopping > 0) { FinishTurn(run, "stopped", read: false); break; }   // interrupted by Stop: the process waits for the next request
+                    if (run.helpers > 0)
+                    {   // the agent paused for its helpers (or its own background waits): it goes on (puts the parts together, checks) when they are done
+                        run.answeredEarly = false; run.now = run.helpers == 1 ? "waits for its helper" : $"waits for its {run.helpers} helpers";
+                        Add(chat, Kind.Step, run.now);
+                        // while it only waits it changes no file: its files are free for the other chats (else two waiting chats hold each other)
+                        AgentMcp.Release(run.chat);
+                        foreach (var w in waiting.Where(w => w.Value.holder == run.chat).ToList()) ResumeIfFree(w.Key);
+                        Changed?.Invoke();
+                        break;
+                    }
+                    run.gotResult = true;
+                    if (chat != null && ev["modelUsage"] is JObject mu)
+                        foreach (var kv in mu) if ((int?)kv.Value?["contextWindow"] is int cw && cw > 0) { chat.ctxMax = cw; EditorPrefs.SetInt("FlexLab.Live.CtxWindow." + Model, cw); }
                     var text = (string)ev["result"];
                     if ((bool?)ev["is_error"] == true)
                     {
@@ -667,37 +1006,133 @@ namespace FlexLab.Live
                             EditorPrefs.SetString("FlexLab.Live.ModelsSeen", string.Join(",", EditorPrefs.GetString("FlexLab.Live.ModelsSeen", "").Split(',').Where(x => x != Model)));
                             Model = "auto";
                         }
-                        Add(chat, Kind.Error, "Claude Code returned an error: " + Short(text ?? (string)ev["subtype"]));
+                        Add(chat, Kind.Error, "Claude Code returned an error: " + Explain(text ?? (string)ev["subtype"]));
                     }
-                    else Add(chat, Kind.Ai, string.IsNullOrWhiteSpace(text) ? "Done." : Plain(text));
-                    var secs = EditorApplication.timeSinceStartup - StartedAt;
+                    else if (!run.answeredEarly) Add(chat, Kind.Ai, string.IsNullOrWhiteSpace(text) ? "Done." : Plain(text));
+                    var secs = EditorApplication.timeSinceStartup - run.startedAt;
                     if (secs > 0) Add(chat, Kind.Done, secs < 60 ? $"{secs:0} s" : $"{(int)secs / 60} min {(int)secs % 60} s");
+                    FinishTurn(run, null, read: false);   // this request is done; the process waits for the next one
                     break;
             }
+        }
+
+        static readonly HashSet<string> checkCalls = new();
+
+        /// After a request: the files it changed (since its checkpoint), each with its own revert.
+        static void AddFiles(Chat chat)
+        {
+            var me = chat.lines.FindLastIndex(x => x.kind == Kind.Me && !x.queued);
+            if (me < 0 || chat.lines[me].checkpoint == null || chat.lines.Skip(me).Any(x => x.kind == Kind.Files)) return;
+            List<(string status, string path)> diff;
+            try { diff = Autosave.Diff(chat.lines[me].checkpoint).Where(d => !d.path.Contains("/Library/") && !d.path.StartsWith("Library/")).ToList(); } catch { return; }
+            if (diff.Count == 0) return;
+            Add(chat, Kind.Files, string.Join("\n", diff.Take(40).Select(d => d.status.Substring(0, 1) + "\t" + d.path)));
+            chat.lines[chat.lines.Count - 1].checkpoint = chat.lines[me].checkpoint;
+        }
+
+        static void AddCheck(Chat chat, JToken content)
+        {
+            var text = content is JArray parts ? string.Join("\n", parts.Where(x => (string)x["type"] == "text").Select(x => (string)x["text"])) : (string)content ?? "";
+            var lines = text.Split('\n').Select(l => l.Trim()).ToList();
+            var head = lines.FirstOrDefault() ?? "";
+            var said = lines.Where(l => l.StartsWith("say: ")).Select(l => l.Substring(5)).Concat(lines.Where(l => l.StartsWith("Error") || l.StartsWith("Exception") || l.Contains("error CS")))
+                .Select(l => l.Length > 140 ? l.Substring(0, 140) + "…" : l).Take(6).ToList();
+            var summary = (head.Contains(" ERROR ") ? "✗ " : "✓ ") + Regex.Replace(head, @"^\d\d:\d\d:\d\d (OK|ERROR) ", "") + (said.Count > 0 ? "\n" + string.Join("\n", said) : "");
+            var files = new List<string>();
+            if (content is JArray arr)
+                foreach (var img in arr.Where(x => (string)x["type"] == "image"))
+                    try
+                    {
+                        var dir = Path.Combine(Dir, "checks"); Directory.CreateDirectory(dir);
+                        var f = Path.GetFullPath(Path.Combine(dir, $"{DateTime.Now:HHmmss}-{files.Count}.jpg"));
+                        File.WriteAllBytes(f, Convert.FromBase64String((string)img["data"])); files.Add(f);
+                    }
+                    catch { }
+            Add(chat, Kind.Check, summary, files);
         }
 
         /// An agent step in plain words.
         public static string Describe(string tool, JObject input)
         {
             string F(string key) => Path.GetFileName((string)input?[key] ?? "");
-            var cmd = (string)input?["command"] ?? "";
+            string S(string key, int max = 40) => Short(((string)input?[key] ?? "").Replace('\n', ' ').Trim(), max);
             switch (tool)
             {
-                case "Read": return "reads " + F("file_path");
+                case "Read": return Regex.IsMatch(F("file_path"), @"\.(png|jpe?g|gif|webp|bmp)$", RegexOptions.IgnoreCase) ? "looks at " + F("file_path") : "reads " + F("file_path");
+                case "Write": return "writes " + F("file_path");   // decided when drawn, after the write: the file always exists by then
                 case "Edit": case "MultiEdit": return "edits " + F("file_path");
-                case "Write": return (File.Exists((string)input?["file_path"] ?? "") ? "rewrites " : "creates ") + F("file_path");
-                case "Glob": case "Grep": return "searches the project";
-                case "TodoWrite": return "makes a plan";
-                case "Bash":
-                    if (cmd.Contains("flexlab run")) return "checks in the game";
-                    if (cmd.Contains("flexlab wait")) return "waits for the change to apply";
-                    if (cmd.Contains("flexlab restart")) return "restarts the game";
-                    if (cmd.Contains("flexlab shot")) return "looks at the game screen";
-                    if (cmd.Contains("flexlab status")) return "checks how the change went";
-                    if (cmd.Contains("hot-status") || cmd.Contains("run-result")) return "reads the check result";
-                    if (cmd.StartsWith("sleep")) return "waits";
-                    return "runs: " + Short(cmd, 50);
-                default: return tool;
+                case "NotebookEdit": return "edits " + F("notebook_path");
+                case "Glob": return "finds files " + S("pattern");
+                case "Grep": return "searches the code for “" + S("pattern") + "”";
+                case "LS": return "looks in the folder " + F("path");
+                case "TodoWrite": case "TaskCreate": case "TaskUpdate": return "updates the plan";
+                case "Task": case "Agent": return "gives a part to a helper agent: " + S("description");
+                case "mcp__flexlab__run": return "checks in the game";
+                case "mcp__flexlab__status": return "checks how the last code change went";
+                case "WebFetch": return "reads a web page " + (Uri.TryCreate((string)input?["url"] ?? "", UriKind.Absolute, out var u) ? u.Host : "");
+                case "WebSearch": return "searches the web: " + S("query");
+                case "Skill": return "uses the skill " + S("skill");
+                case "ToolSearch": return "loads more tools";
+                case "AskUserQuestion": return "asks you a question";
+                case "BashOutput": case "TaskOutput": return "reads the output of a command";
+                case "KillShell": case "KillBash": case "TaskStop": return "stops a command";
+                case "Bash": return DescribeShell((string)input?["command"] ?? "");
+                default:
+                    var mcp = Regex.Match(tool ?? "", @"^mcp__(.+?)__(.+)$");
+                    return mcp.Success ? $"uses {mcp.Groups[1].Value}: {mcp.Groups[2].Value.Replace('_', ' ')}" : tool;
+            }
+        }
+
+        /// A shell command in plain words: what it changes first (if anything), then the FlexLab command in it; otherwise its first
+        /// real command (after `cd … &&`).
+        static string DescribeShell(string cmd)
+        {
+            var flex = cmd.Contains("flexlab run") ? (cmd.Contains("--everywhere") ? "checks in the game for everyone in the room" : "checks in the game")
+                : cmd.Contains("flexlab wait") ? "waits for the code change to apply"
+                : cmd.Contains("flexlab restart") ? "restarts Play"
+                : cmd.Contains("flexlab shot") ? "takes a screenshot of the game"
+                : cmd.Contains("flexlab status") ? "checks how the last code change went"
+                : cmd.Contains("flexlab undo") ? "undoes the last code change"
+                : cmd.Contains("flexlab commit") ? "saves to git"
+                : cmd.Contains("hot-status") || cmd.Contains("run-result") ? "reads the check result" : null;
+            // files written with a heredoc (the check's own agent-run.txt is part of the check)
+            var written = Regex.Matches(cmd, @"(?:^|[\s;&])(?:cat|tee)\b[^\n]*?>\s*['""]?([^\s'""<>|&;]+)").Cast<Match>()
+                .Select(m => Path.GetFileName(m.Groups[1].Value)).Where(f => f != "agent-run.txt").Distinct().ToList();
+            var part = Regex.Split(cmd.Trim(), @"\s*(?:&&|\|\||;|\n)\s*").Select(p => p.Trim()).FirstOrDefault(p => p.Length > 0 && !Regex.IsMatch(p, @"^cd(\s|$)")) ?? "";
+            var first = written.Count > 0 && cmd.Contains("<<") ? "writes " + string.Join(", ", written.Take(3)) + (written.Count > 3 ? "…" : "")
+                : flex != null && cmd.Contains("agent-run.txt") ? null : DescribePart(part, cmd);
+            if (flex == null) return first ?? "writes the check";
+            bool changes = first != null && Regex.IsMatch(first, @"^(writes|edits|runs a Python|marks|deletes|moves|copies)");
+            return changes ? first + ", then " + flex : flex;
+        }
+
+        static string DescribePart(string part, string cmd)
+        {
+            string File1(string s) { var m = Regex.Match(s, @"(?:^|\s)([^\s'""<>|&;]+\.[A-Za-z0-9]{1,8})(?=['""]?(\s|$))"); return m.Success ? Path.GetFileName(m.Groups[1].Value) : "files"; }
+            var w = part.Split(' ')[0];
+            switch (w)
+            {
+                case "unity": var c = Regex.Match(part, @"^unity\s+command\s+([\w.-]+(?:\s+[\w.-]+)?)"); return c.Success ? "runs the Unity command " + c.Groups[1].Value : "runs the Unity CLI";
+                case "cat": case "head": case "tail": case "less": case "wc": return "reads " + File1(part);
+                case "sed": return Regex.IsMatch(part, @"\s-i\b") ? "edits " + File1(part) : "reads part of " + File1(part);
+                case "grep": case "rg": case "ag": return "searches the code";
+                case "ls": case "find": case "tree": return "looks through folders";
+                case "mkdir": return "makes a folder";
+                case "rm": return "deletes " + File1(part);
+                case "mv": return "moves " + File1(part);
+                case "cp": return "copies " + File1(part);
+                case "touch": return "marks " + File1(part) + " changed";
+                case "echo": case "printf": return part.Contains(">") ? "edits " + File1(part.Substring(part.LastIndexOf('>'))) : "prints a line";
+                case "sleep": return "waits";
+                case "git": var g = part.Split(' '); return "git " + (g.Length > 1 ? g[1] : "");
+                case "python": case "python3":
+                    // a script that rewrites a file: name it
+                    var py = Regex.Match(cmd, @"['""]([^'""\s]+\.(?:cs|shader|hlsl|json|md|txt|uss|uxml|asmdef))['""]");
+                    return py.Success && cmd.Contains("open(") ? "edits " + Path.GetFileName(py.Groups[1].Value) : "runs a Python script";
+                case "node": case "npx": case "npm": return "runs " + w;
+                case "sips": case "magick": case "convert": case "ffmpeg": return "processes an image or video";
+                case "open": return "opens " + File1(part);
+                default: return part.Contains("Blender") ? "runs Blender" : "runs: " + Short(part, 50);
             }
         }
 
@@ -736,8 +1171,8 @@ namespace FlexLab.Live
             w.focusInput = true;
         }
 
-        void OnEnable() { LiveAgent.Changed += Repaint; FlexDictation.Changed += OnDictation; Selection.selectionChanged += SelectionChanged; wantsMouseMove = true; titleContent = new GUIContent(" FlexLab AI", TubeTab); }
-        void OnDisable() { LiveAgent.Changed -= Repaint; FlexDictation.Changed -= OnDictation; Selection.selectionChanged -= SelectionChanged; }
+        void OnEnable() { LiveAgent.Changed += Repaint; ScenePins.Changed += Repaint; FlexDictation.Changed += OnDictation; Selection.selectionChanged += SelectionChanged; wantsMouseMove = true; titleContent = new GUIContent(" FlexLab AI", TubeTab); }
+        void OnDisable() { LiveAgent.Changed -= Repaint; ScenePins.Changed -= Repaint; FlexDictation.Changed -= OnDictation; Selection.selectionChanged -= SelectionChanged; }
 
         /// Hierarchy / Scene / Project right-click → "Add to FlexLab AI": the selection goes into the message.
         [MenuItem("CONTEXT/Component/Add to FlexLab AI")]
@@ -922,7 +1357,7 @@ namespace FlexLab.Live
         }
 
         // ── conversation ──
-        enum B { Me, Ai, Steps, Error, Done, Busy, Empty, Plan }
+        enum B { Me, Ai, Steps, Error, Done, Busy, Empty, Plan, Check, Files }
         struct Block { public B type; public int a, b; public float h, gap; public bool open; public string key; }
 
         void Main(Rect r, bool sideOn)
@@ -945,8 +1380,12 @@ namespace FlexLab.Live
             float boxH = 10 + selH + attH + 2 + th + 6 + 30 + 6;
             var box = new Rect(boxX, r.yMax - 12 - boxH, boxW, boxH);
 
-            var area = new Rect(r.x, Header + 1, r.width, box.y - 8 - Header - 1);
+            var err = LiveAgent.LastError;
+            bool showErr = err != null && err != dismissedErr && !LiveAgent.Busy;
+            float errH = showErr ? 34 : 0;
+            var area = new Rect(r.x, Header + 1, r.width, box.y - 8 - Header - 1 - errH);
             Messages(area, chat);
+            if (showErr) ErrorChip(new Rect(boxX, box.y - errH, boxW, 28), err);
             Composer(box, th, attH, selH, chat);
         }
 
@@ -974,7 +1413,7 @@ namespace FlexLab.Live
                     case LiveAgent.Kind.Me:
                     {
                         var (bw, th, fh) = MeSize(l, cw);
-                        blocks.Add(new Block { type = B.Me, a = i, h = th + fh + 18 + (l.queued ? 16 : 0), gap = 18 }); break;
+                        blocks.Add(new Block { type = B.Me, a = i, h = th + fh + 18 + (l.queued || l.checkpoint != null ? 18 : 0), gap = 18 }); break;
                     }
                     case LiveAgent.Kind.Ai:
                     {
@@ -987,6 +1426,10 @@ namespace FlexLab.Live
                         blocks.Add(new Block { type = B.Plan, a = i, h = l.text.Split('\n').Length * 20 + 14, gap = 8 }); break;
                     case LiveAgent.Kind.Error:
                         blocks.Add(new Block { type = B.Error, a = i, h = TextH(l, sErr, cw - 24) + 16, gap = 10 }); break;
+                    case LiveAgent.Kind.Files:
+                        blocks.Add(new Block { type = B.Files, a = i, h = 26 + l.text.Split('\n').Length * 18, gap = 8 }); break;
+                    case LiveAgent.Kind.Check:
+                        blocks.Add(new Block { type = B.Check, a = i, h = TextH(l, sStep, cw - 24) + 14 + (l.files?.Count > 0 ? 100 : 0), gap = 8 }); break;
                     default:
                         blocks.Add(new Block { type = B.Done, a = i, h = 16, gap = 4 }); break;
                 }
@@ -1049,6 +1492,14 @@ namespace FlexLab.Live
                         }
                         if (th > 0) EditorGUI.SelectableLabel(new Rect(r.x + 12, r.y + 9 + fh, bw - 24, th), l.text, sText);
                         if (l.queued) GUI.Label(new Rect(full.x, r.yMax + 2, full.xMax - full.x - 6, 14), "queued — goes right after the current work", new GUIStyle(sSideSub) { alignment = TextAnchor.MiddleRight });
+                        else if (l.checkpoint != null && !busyHere)
+                        {   // undo everything since this request: files and scenes
+                            var rv = new GUIStyle(sSideSub) { fontSize = 11, alignment = TextAnchor.MiddleRight };
+                            var rr = new Rect(full.xMax - 160, r.yMax + 2, 154, 16);
+                            if (Over(rr)) rv.normal.textColor = text;
+                            EditorGUIUtility.AddCursorRect(rr, MouseCursor.Link);
+                            if (GUI.Button(rr, new GUIContent("↶  Revert this request", "Put files and scenes back as they were before this request"), rv)) RevertRequest(l);
+                        }
                         break;
                     }
                     case B.Ai:
@@ -1082,6 +1533,51 @@ namespace FlexLab.Live
                         break;
                     case B.Done:
                         GUI.Label(new Rect(full.x + 24, y, cw - 24, 16), "✓  " + l.text, sStep); break;
+                    case B.Check:
+                    {   // a check in the game: what it measured, and its picture (click — open it)
+                        Box(full, hover, 10);
+                        float th = TextH(l, sStep, cw - 24);
+                        EditorGUI.SelectableLabel(new Rect(full.x + 12, y + 7, cw - 24, th), l.text, sStep);
+                        float px = full.x + 12;
+                        foreach (var f in l.files ?? new List<string>())
+                        {
+                            var tex = Thumb(f); if (tex == null) continue;
+                            var tile = new Rect(px, y + 9 + th, 160, 90);
+                            if (Paint) GUI.DrawTexture(tile, tex, ScaleMode.ScaleAndCrop, true, 0, Color.white, 0, 7);
+                            if (GUI.Button(tile, new GUIContent("", "Open the picture"), GUIStyle.none)) Application.OpenURL("file://" + f);
+                            px += 166;
+                        }
+                        break;
+                    }
+                    case B.Files:
+                    {   // what the request changed: open, see the diff, or put one file back
+                        Box(full, hover, 10);
+                        var rows = l.text.Split('\n');
+                        GUI.Label(new Rect(full.x + 12, y + 5, cw - 24, 18), $"Changed {rows.Length} file{(rows.Length == 1 ? "" : "s")}", sStep);
+                        var root = Autosave.Root; var project = Path.GetFullPath(".");
+                        for (int k = 0; k < rows.Length; k++)
+                        {
+                            var t = rows[k].Split('\t'); if (t.Length < 2) continue;
+                            var st = t[0]; var path = t[1]; float ry = y + 24 + k * 18;
+                            var rel = root.Length > 0 ? Path.GetRelativePath(project, Path.Combine(root, path)).Replace('\\', '/') : path;
+                            var mark = st == "A" ? "+" : st == "D" ? "−" : st == "↶" ? "↶" : "•";
+                            GUI.Label(new Rect(full.x + 12, ry, 14, 18), mark, sStep);
+                            var nr = new Rect(full.x + 28, ry, cw - 120, 18);
+                            var ns = new GUIStyle(sStep); if (Over(nr)) ns.normal.textColor = text;
+                            EditorGUIUtility.AddCursorRect(nr, MouseCursor.Link);
+                            if (GUI.Button(nr, new GUIContent(Fit(rel, ns, nr.width), "Open " + rel), ns))
+                            {
+                                var a = rel.StartsWith("Assets/") || rel.StartsWith("Packages/") ? AssetDatabase.LoadMainAssetAtPath(rel) : null;
+                                if (a != null) AssetDatabase.OpenAsset(a); else EditorUtility.OpenWithDefaultApp(Path.Combine(root, path));
+                            }
+                            if (st == "↶") continue;
+                            var dr = new Rect(full.xMax - 84, ry, 36, 18); var rr = new Rect(full.xMax - 44, ry, 34, 18);
+                            EditorGUIUtility.AddCursorRect(dr, MouseCursor.Link); EditorGUIUtility.AddCursorRect(rr, MouseCursor.Link);
+                            if (st != "A" && GUI.Button(dr, new GUIContent("diff", "What changed in this file"), sStep)) LiveAgent.ShowDiff(l, path);
+                            if (GUI.Button(rr, new GUIContent("↶", "Put this file back as it was before the request"), sStep)) LiveAgent.Say(LiveAgent.RevertFile(l, path));
+                        }
+                        break;
+                    }
                     case B.Steps:
                         Steps(full, b, lines, busyHere && lines.Skip(b.b + 1).All(x => x.queued)); break;
                     case B.Busy:
@@ -1186,6 +1682,19 @@ namespace FlexLab.Live
             }
         }
 
+        // ── the latest Console error, above the input: "Fix this" sends it (with its stack) to FlexLab AI; ✕ hides it ──
+        string dismissedErr;
+        void ErrorChip(Rect r, string err)
+        {
+            Box(r, errBg, 10); Frame(r, new Color(errText.r, errText.g, errText.b, 0.45f), 10);
+            float bw = 74, xw = 22;
+            var first = err.Split('\n')[0].Trim();
+            var st = new GUIStyle(sSideSub) { fontSize = 11, alignment = TextAnchor.MiddleLeft, normal = { textColor = text } };
+            GUI.Label(new Rect(r.x + 10, r.y, r.width - bw - xw - 26, r.height), new GUIContent(Fit("⚠  " + first, st, r.width - bw - xw - 30), err), st);
+            if (Pill(new Rect(r.xMax - bw - xw - 10, r.y + 3, bw, r.height - 6), "Fix this", true)) { dismissedErr = err; LiveAgent.FixError(err, LiveAgent.LastErrorStack); }
+            if (GUI.Button(new Rect(r.xMax - xw - 4, r.y, xw, r.height), new GUIContent("✕", "Hide this error"), new GUIStyle(sSideSub) { alignment = TextAnchor.MiddleCenter })) dismissedErr = err;
+        }
+
         // ── input ──
         void Composer(Rect box, float th, float attH, float selH, LiveAgent.Chat chat)
         {
@@ -1209,23 +1718,37 @@ namespace FlexLab.Live
             if (Chip(ref cx, rowY, LiveAgent.ModelTitle(LiveAgent.Model), "Model", out var mr)) ModelMenu(mr);
             var eff = Array.IndexOf(LiveAgent.Efforts, LiveAgent.Effort); if (eff < 0) eff = 2;
             if (Chip(ref cx, rowY, LiveAgent.EffortTitles[eff], "Effort: how long it thinks", out var er)) EffortMenu(er);
+            if (ScenePins.Marks.Count > 0 || ScenePins.Now != ScenePins.Mode.None)
+            {   // pins/sketches go with the next requests; ✕ clears them
+                var n = ScenePins.Marks.Count;
+                var t = ScenePins.Now == ScenePins.Mode.None ? $"📍 {n}  ✕" : ScenePins.Now == ScenePins.Mode.Pin ? $"📍 pinning… {n}  ✕" : $"✎ sketching… {n}  ✕";
+                var ps = new GUIStyle(sChip) { normal = { textColor = accent } };
+                float pw = ps.CalcSize(new GUIContent(t)).x + 10;
+                if (GUI.Button(new Rect(cx + 2, rowY + 2, pw, 26), new GUIContent(t, "Marks in the Scene view — FlexLab AI gets them with your message (\"put it at pin 1\"). Click: stop drawing and clear them."), ps)) { ScenePins.Begin(ScenePins.Mode.None); ScenePins.Clear(); }
+                cx += pw + 4;
+            }
+            // the model's window: from this chat's last run, else what Claude Code reported for this model before (no guess)
+            int max = chat.ctxMax > 0 ? chat.ctxMax : EditorPrefs.GetInt("FlexLab.Live.CtxWindow." + LiveAgent.Model, 0);
+            if (chat.ctx > 0 && max > 0)
+            {   // how full this chat is: past ~80% it gets slow and forgetful — a new chat (+) is better
+                int pct = Mathf.Clamp(Mathf.RoundToInt(100f * chat.ctx / max), 0, 100);
+                var cs = new GUIStyle(sChip) { normal = { textColor = pct >= 80 ? errText : pct >= 60 ? accent : muted } };
+                var ct = pct + "%";
+                float cw2 = cs.CalcSize(new GUIContent(ct)).x + 8;
+                GUI.Label(new Rect(cx + 4, rowY, cw2, 30), new GUIContent(ct, $"This chat's context is {pct}% full ({chat.ctx / 1000}k of {max / 1000}k tokens). Past ~80% FlexLab AI gets slower and forgets more — start a new chat (+)."), cs);
+                cx += cw2 + 4;
+            }
             if (EditorApplication.isPlaying)
             {
                 Box(new Rect(cx + 4, rowY + 12, 6, 6), green, 3);
                 GUI.Label(new Rect(cx + 15, rowY, 60, 30), new GUIContent("Play", "The game is running — the agent edits code live, no recompile"), sChip);
                 cx += 50;
             }
-            if (LiveAgent.Note is string note)
-            {
-                var ns = new GUIStyle(sChip) { alignment = TextAnchor.MiddleCenter }; ns.normal.textColor = accent;
-                GUI.Label(new Rect(cx + 2, rowY + 3, 22, 24), new GUIContent("⚠", note), ns);
-                cx += 24;
-            }
 
             // right: send / stop, then the mic
             var sb = new Rect(box.xMax - 8 - 30, rowY, 30, 30);
             bool has = input.Trim().Length > 0 || attach.Count > 0;
-            bool can = has && (!busyAny || busyHere);   // while it works here, the message waits and goes next; during dictation — sends what is heard
+            bool can = has;   // other chats work on their own; while it works here, the message reaches it right away
             if (busyHere && !has)
             {
                 bool hov = Over(sb);
@@ -1238,7 +1761,7 @@ namespace FlexLab.Live
                 bool hov = Over(sb) && can;
                 Box(sb, can ? (hov ? Color.Lerp(accent, Color.white, 0.12f) : accent) : new Color(muted.r, muted.g, muted.b, 0.3f), 15);
                 GUI.Label(new Rect(sb.x, sb.y - 1, sb.width, sb.height), "↑", sArrow);
-                if (GUI.Button(sb, new GUIContent("", busyHere ? "Send — it goes right after the current work" : "Send (Enter). New line: Shift+Enter"), GUIStyle.none) && can) Send();
+                if (GUI.Button(sb, new GUIContent("", busyHere ? "Send — it reaches FlexLab AI right away, in the middle of the work" : "Send (Enter). New line: Shift+Enter"), GUIStyle.none) && can) Send();
             }
             var mic = new Rect(sb.x - 34, rowY + 2, 26, 26);
             if (e.type == EventType.ContextClick && mic.Contains(e.mousePosition)) { LanguageMenu(); e.Use(); }   // right-click: the language
@@ -1282,7 +1805,7 @@ namespace FlexLab.Live
             }
 
             if (input.Length == 0 && Paint)
-                GUI.Label(textR, busyAny && !busyHere ? $"FlexLab AI is busy in “{LiveAgent.RunChat?.Title}”…" : busyHere ? "Add something — it goes right after…" : "Describe a task or ask a question", sHint);
+                GUI.Label(textR, busyHere ? "Add something — it reaches FlexLab AI right away…" : "Describe a task or ask a question", sHint);
             // Cmd/Ctrl+V: files copied in Finder/Explorer or a picture (screenshot) → attached; text pastes as usual
             if (focused && e.type == EventType.ExecuteCommand && e.commandName == "Paste")
             {
@@ -1506,6 +2029,13 @@ namespace FlexLab.Live
 
         /// Show an attached thing in Unity: a scene object (or a component's object) — selected in Hierarchy and the Scene view;
         /// a project file — in Project; anything else — in Finder / Explorer.
+        static void RevertRequest(LiveAgent.Line l)
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode) { EditorUtility.DisplayDialog("FlexLab AI", "Leave Play first, then revert.", "OK"); return; }
+            if (!EditorUtility.DisplayDialog("Revert this request?", "Files and scenes go back to how they were before this request. Everything changed since then is undone — FlexLab AI's work and your own edits after it.", "Revert", "Cancel")) return;
+            LiveAgent.Say("↶ " + Autosave.RevertTo(l.checkpoint));
+        }
+
         static void Reveal(string a)
         {
             if (LiveAgent.IsObjectRef(a))
@@ -1558,6 +2088,8 @@ namespace FlexLab.Live
             var sel = SelectedObjects();
             if (sel.Count > 0) m.AddItem(new GUIContent($"Selected objects ({string.Join(", ", sel.Take(2).Select(g => g.name))}{(sel.Count > 2 ? "…" : "")})"), false, () => AddFiles(sel.Select(LiveAgent.ObjectRef)));
             else m.AddDisabledItem(new GUIContent("Selected objects (select in Hierarchy or Scene)"));
+            m.AddItem(new GUIContent("Pin spots in the Scene view"), ScenePins.Now == ScenePins.Mode.Pin, () => ScenePins.Begin(ScenePins.Now == ScenePins.Mode.Pin ? ScenePins.Mode.None : ScenePins.Mode.Pin));
+            m.AddItem(new GUIContent("Sketch a path or area in the Scene view"), ScenePins.Now == ScenePins.Mode.Sketch, () => ScenePins.Begin(ScenePins.Now == ScenePins.Mode.Sketch ? ScenePins.Mode.None : ScenePins.Mode.Sketch));
             m.AddSeparator("");
             m.AddItem(new GUIContent("Files…"), false, () => { var f = EditorUtility.OpenFilePanel("Attach a file", "", ""); if (!string.IsNullOrEmpty(f)) AddFiles(new[] { f }); });
             m.AddItem(new GUIContent("Folder…"), false, () => { var f = EditorUtility.OpenFolderPanel("Attach a folder", "", ""); if (!string.IsNullOrEmpty(f)) AddFiles(new[] { f }); });
@@ -1612,6 +2144,7 @@ namespace FlexLab.Live
             foreach (var v in LiveAgent.Models) m.AddItem(new GUIContent(LiveAgent.ModelTitle(v)), LiveAgent.Model == v, () => LiveAgent.Model = v);
             m.AddSeparator("");
             m.AddItem(new GUIContent("Full access — your apps, MCP servers, any command"), LiveAgent.FullAccess, () => LiveAgent.FullAccess = !LiveAgent.FullAccess);
+            m.AddItem(new GUIContent("Big tasks with helpers — faster, costs more"), LiveAgent.BigHelpers, () => LiveAgent.BigHelpers = !LiveAgent.BigHelpers);
             var older = LiveAgent.OlderModels();
             if (older.Count > 0) m.AddSeparator("");
             foreach (var v in older) m.AddItem(new GUIContent("More models/" + LiveAgent.ModelTitle(v)), LiveAgent.Model == v, () => LiveAgent.Model = v);

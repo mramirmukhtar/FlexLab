@@ -380,9 +380,12 @@ namespace FlexLab.Live
                 if (p == null) continue;
                 try { Decode(p, (string)pv[1]); } catch { }
                 // Array size first, so its elements appear.
-                if (p.propertyType == SerializedPropertyType.ArraySize) { so.ApplyModifiedProperties(); so.Update(); }
+                if (p.propertyType == SerializedPropertyType.ArraySize) { so.ApplyModifiedPropertiesWithoutUndo(); so.Update(); }
             }
-            so.ApplyModifiedProperties();
+            // not on this person's Undo stack: Ctrl+Z here undoes their own edits, not a teammate's (that undo would be sent back as theirs)
+            so.ApplyModifiedPropertiesWithoutUndo();
+            var owner = o is GameObject g0 ? g0 : o is Component c0 ? c0.gameObject : null;
+            if (owner && owner.scene.IsValid()) UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(owner.scene);
             snap[key] = Props(o).ToDictionary(x => x.path, x => x.value); // our own applied change: not an echo
             Applied++;
         }

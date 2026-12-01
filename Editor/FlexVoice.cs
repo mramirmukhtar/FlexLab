@@ -136,6 +136,8 @@ namespace FlexLab.Live
                 if (!p.inVoice) p.speaking = false;
                 Changed?.Invoke(); SceneView.RepaintAll();
             }
+            else if ((string)m["op"] == "voice.a" && joined && from != myId)
+                FlexDictation.ToPage(new JObject { ["type"] = "vin", ["from"] = from, ["d"] = m["d"], ["sr"] = m["sr"], ["ch"] = m["ch"] });
             else if ((string)m["op"] == "voice.sig" && joined && (int?)m["to"] == myId)
                 FlexDictation.ToPage(new JObject { ["type"] = "signal", ["from"] = from, ["data"] = m["data"] });
         }
@@ -148,6 +150,10 @@ namespace FlexLab.Live
                 case "hello": if (joined) SendJoin(); break;   // the page (re)loaded — tell it again
                 case "joined": Status = ""; Changed?.Invoke(); break;
                 case "error": Status = "voice: " + (string)m["text"]; Changed?.Invoke(); break;
+                case "vframes":   // voice through the room (the direct link to someone didn't come up): to everyone, ephemeral
+                    if (joined && LiveSession.Net != null)
+                        LiveSession.Net.Send(new JObject { ["op"] = "voice.a", ["d"] = m["d"], ["sr"] = m["sr"], ["ch"] = m["ch"] });
+                    break;
                 case "signal":
                     if (joined && LiveSession.Net != null)
                         LiveSession.Net.Send(new JObject { ["op"] = "voice.sig", ["to"] = m["to"], ["data"] = m["data"] });

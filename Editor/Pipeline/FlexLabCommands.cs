@@ -39,22 +39,33 @@ namespace FlexLab.Live.Pipeline
         internal static async Task<ExitCode> Wait(CommandContext cmd,
             [CliArg("seconds", "How long to wait, in seconds (default 30)")] double seconds = 30)
         {
-            var start = EditorApplication.timeSinceStartup;
-            var before = Stamp();
-            // A save does not reach the watcher instantly: give it a moment, then wait for quiet.
-            while (EditorApplication.timeSinceStartup - start < 0.5 && Stamp() == before) await Task.Yield();
-            while (EditorApplication.timeSinceStartup - start < seconds && !cmd.CancellationToken.IsCancellationRequested)
-            {
-                var text = HotReload.StatusText();
-                var kind = Kind(text);
-                bool busy = kind == "RESTARTING" || EditorApplication.isCompiling || EditorApplication.isUpdating
-                            || (EditorApplication.isPlaying && !HotReload.Idle);
-                if (!busy) return Out(cmd, Now(text));
-                await Task.Yield();
-            }
+            var text = await Settle(cmd, seconds);
+            if (text != null) return Out(cmd, Now(text));
             var r = Now(HotReload.StatusText()); r.kind = "TIMEOUT";
             return Out(cmd, r);
         }
+
+        /// Saved files still being applied (in Play) or compiled (outside it): wait until they are, up to `seconds`.
+        /// The status text, or null on timeout.
+        static async Task<string> Settle(CommandContext cmd, double seconds)
+        {
+            var start = EditorApplication.timeSinceStartup;
+            var before = Stamp();
+            // A save does not reach the watcher instantly (in Play ~10–40 ms, then it is queued): give it a moment, then wait for quiet.
+            double grace = EditorApplication.isPlaying ? 0.15 : 0.5;
+            while (EditorApplication.timeSinceStartup - start < grace && Stamp() == before && (!EditorApplication.isPlaying || HotReload.Idle)) await Task.Yield();
+            while (EditorApplication.timeSinceStartup - start < seconds && !cmd.CancellationToken.IsCancellationRequested)
+            {
+                var text = HotReload.StatusText();
+                // in Play Unity holds its own compile until Play ends (isCompiling stays true): FlexLab applies the code itself
+                bool busy = Kind(text) == "RESTARTING" || (EditorApplication.isPlaying ? !HotReload.Idle
+                            : EditorApplication.isCompiling || EditorApplication.isUpdating);
+                if (!busy) return text;
+                await Task.Yield();
+            }
+            return null;
+        }
+        static DateTime lastRunStamp;
 
         static DateTime Stamp() { try { return File.GetLastWriteTimeUtc(HotReload.StatusFile); } catch { return default; } }
 
@@ -66,8 +77,15 @@ namespace FlexLab.Live.Pipeline
         {
             if (string.IsNullOrWhiteSpace(code) && !string.IsNullOrEmpty(file)) code = File.ReadAllText(file);
             if (string.IsNullOrWhiteSpace(code)) { cmd.Log.Error("--code or --file is required"); return ExitCode.InvalidUsage; }
+            // code just saved is applied first (no separate `flexlab wait`); a new outcome of that edit that isn't OK comes on top
+            var status = await Settle(cmd, 30);
+            string edit = "";
+            if (status == null) edit = "code: still applying the last edit after 30 s — this check ran on the previous code\n";
+            else if (Stamp() != lastRunStamp && Kind(status) != "OK") edit = "code: " + status.Trim() + "\n\n";
+            lastRunStamp = Stamp();
             var text = everywhere ? await RemoteRun.Everywhere(code) : await HotReload.RunAsync(code);
-            var r = Now(text);
+            var r = Now(text);   // kind: the check's own outcome
+            r.text = edit + text;
             cmd.Result.Write(r);
             return everywhere ? (text.Contains(" ERROR ") || text.Contains("did not answer") ? ExitCode.Failed : ExitCode.Success) : r.kind == "OK" ? ExitCode.Success : ExitCode.Failed;
         }

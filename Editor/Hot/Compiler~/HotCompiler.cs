@@ -255,7 +255,7 @@ namespace FlexLab.Live.HotCompiler
                     var sb = new StringBuilder();
                     foreach (var d in res.Diagnostics.Where(x => x.Severity == DiagnosticSeverity.Error).Take(20))
                     {
-                        var p = d.Location.GetLineSpan();
+                        var p = d.Location.GetMappedLineSpan();   // a check (run.cs) counts its own lines, not the wrapper around them
                         sb.AppendLine(p.Path + "(" + (p.StartLinePosition.Line + 1) + "," + (p.StartLinePosition.Character + 1) + "): error " + d.Id + ": " + d.GetMessage());
                     }
                     return sb.ToString();

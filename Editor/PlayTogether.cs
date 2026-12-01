@@ -10,7 +10,8 @@ namespace FlexLab.Live
 {
     /// "Play together": the room host enters Play and its game becomes the game's network host (FishNet); everyone else in the room
     /// enters Play on their own and connects to it as clients, playing as game characters, while code/data edits go through the room.
-    /// The game gets the address via the environment variable FLEXLAB_JOIN="address:port": if the game hosts by itself in the editor,
+    /// The game gets the address via the environment variable FLEXLAB_JOIN="127.0.0.1:port" — FlexLab's relay (GameRelay), which carries
+    /// the game's traffic through the room (the LAN or a room link alike). If the game hosts by itself in the editor,
     /// it should join as a client when FLEXLAB_JOIN is set (3 lines, README). If the game doesn't start networking itself, FlexLab connects a client.
     [InitializeOnLoad]
     public static class PlayTogether
@@ -20,7 +21,7 @@ namespace FlexLab.Live
         const string HostGameKey = "FlexLab.Live.HostGame", JoinedKey = "FlexLab.Live.JoinedTogether";
         public static string Status { get; private set; } = "";
 
-        static double hostSince, guestSince; static bool announced;
+        static double hostSince, guestSince, nextLook; static bool announced;
 
         static PlayTogether()
         {
@@ -37,7 +38,8 @@ namespace FlexLab.Live
             {
                 // A guest enters Play on their own while the host is playing: join the host too.
                 bool join = Enabled && LiveSession.Active && !LiveSession.IsHost && HostGame.Length > 0;
-                Environment.SetEnvironmentVariable(EnvJoin, join ? HostGame : null);
+                // the game connects to FlexLab's relay here, which carries it through the room — the LAN or a room link alike
+                Environment.SetEnvironmentVariable(EnvJoin, join ? GameRelay.GuestAddress() : null);
                 SessionState.SetBool(JoinedKey, join);
             }
             if (s == PlayModeStateChange.EnteredPlayMode) { hostSince = guestSince = EditorApplication.timeSinceStartup; announced = false; }
@@ -45,6 +47,7 @@ namespace FlexLab.Live
             {
                 if (announced && LiveSession.Active && LiveSession.IsHost) LiveSession.Net.Send(new JObject { ["op"] = "play.stop" });
                 announced = false;
+                GameRelay.StopHost(); GameRelay.StopGuest();
                 Environment.SetEnvironmentVariable(EnvJoin, null);
                 SessionState.SetBool(JoinedKey, false);
             }
@@ -55,12 +58,16 @@ namespace FlexLab.Live
             if (!Enabled || LiveSession.IsHost) return;
             if ((string)m["op"] == "play.start")
             {
-                var addr = HostAddress();
-                var game = addr + ":" + (int)m["port"];
+                var game = "host:" + (int)m["port"];
                 SessionState.SetString(HostGameKey, game);
-                Status = $"host is playing ({game}), joining their game";
+                Status = "host is playing — joining their game";
                 LiveSession.Note("▶ " + Status);
                 if (!EditorApplication.isPlayingOrWillChangePlaymode) EditorApplication.EnterPlaymode();
+                else if (EditorApplication.isPlaying && !SessionState.GetBool(JoinedKey, false))
+                {   // already playing (the host's server came up later): join now — FlexLab connects the game's client if it doesn't by itself
+                    Environment.SetEnvironmentVariable(EnvJoin, GameRelay.GuestAddress());
+                    SessionState.SetBool(JoinedKey, true); guestSince = EditorApplication.timeSinceStartup;
+                }
             }
             else if ((string)m["op"] == "play.stop")
             {
@@ -78,27 +85,28 @@ namespace FlexLab.Live
                 LiveSession.Net.SendTo(id, new JObject { ["op"] = "play.start", ["port"] = port });
         }
 
-        static string HostAddress()
-        {
-            try
-            {
-                var j = JObject.Parse(SessionState.GetString("FlexLab.Live.Resume", "{}"));
-                var a = (string)j["address"];
-                return string.IsNullOrEmpty(a) ? "127.0.0.1" : a;
-            }
-            catch { return "127.0.0.1"; }
-        }
-
         static void Tick()
         {
             if (!Enabled || !EditorApplication.isPlaying || !LiveSession.Active) return;
             var now = EditorApplication.timeSinceStartup;
             if (LiveSession.IsHost)
             {
-                // Host: as soon as the game server is up, call the others.
-                if (announced || now - hostSince > 60 || !ServerStarted()) return;
+                // Host: whenever the game server comes up (right away, or later from the game's own menu), call the others;
+                // when it goes down (back to the menu), let them go. Looked up twice a second, not every frame.
+                if (now < nextLook) return;
+                nextLook = now + 0.5;
+                bool up = ServerStarted();
+                if (announced && !up)
+                {
+                    announced = false; GameRelay.StopHost();
+                    Status = "host game stopped"; LiveSession.Note("■ " + Status);
+                    LiveSession.Net.Send(new JObject { ["op"] = "play.stop" });
+                    return;
+                }
+                if (announced || !up) return;
                 if (!GamePort(out var port)) return;
                 announced = true;
+                GameRelay.HostGamePort = port;   // guests' game traffic arrives through the room and goes here
                 Status = $"host game is up (port {port}), calling the others";
                 LiveSession.Note("▶ " + Status);
                 LiveSession.Net.Send(new JObject { ["op"] = "play.start", ["port"] = port });
@@ -114,7 +122,7 @@ namespace FlexLab.Live
                 Debug.LogWarning("[live] " + Status);
                 return;
             }
-            var game = HostGame; var i = game.LastIndexOf(':');
+            var game = GameRelay.GuestAddress(); var i = game.LastIndexOf(':');
             if (i > 0 && ushort.TryParse(game.Substring(i + 1), out var p) && Connect(game.Substring(0, i), p)) Status = "connected a FishNet client to the host's game";
         }
 

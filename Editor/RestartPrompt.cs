@@ -39,6 +39,7 @@ namespace FlexLab.Live
         public static void Ask(string reason)
         {
             if (!EditorApplication.isPlaying) return;
+            if (Application.isBatchMode) { RestartNow(); return; }   // no one to ask (tests, CI): restart without a window on someone's screen
             var w = HasOpenInstances<RestartPrompt>() ? GetWindow<RestartPrompt>() : CreateInstance<RestartPrompt>();
             w.why = reason; w.until = EditorApplication.timeSinceStartup + Seconds;
             w.titleContent = new GUIContent("FlexLab");
