@@ -928,7 +928,6 @@ namespace FlexLab.Live
             if (error != null) Add(chat, Kind.Error, error == "stopped" ? "Stopped. What was done before stays (Ctrl+Z or Restore from autosave in FlexLab)." : "Failed: " + error);
             else if (!run.gotResult) Add(chat, Kind.Error, "Claude Code returned nothing. " + Explain(run.lastRaw));
             run.gotResult = false; run.answeredEarly = false; run.lastRaw = null; run.stopping = 0; run.thinkTok = 0;
-            if (chat != null) AddFiles(chat);
             if (run.pid == 0) Forget(run);
             SaveRuns();
             limitsAt = -999;   // a run used some of the limit — show the new numbers
@@ -1017,7 +1016,7 @@ namespace FlexLab.Live
                 return;
             }
             if ((string)ev["type"] == "system" && (string)ev["subtype"] == "task_summary" && (string)ev["detail"] is string detail && detail.Length > 0 && chat != null && run.working
-                && !Regex.IsMatch(detail, @"\bcalls? so far\b|in progress:", RegexOptions.IgnoreCase))   // counters ("3 Bash, 2 Read calls so far") say nothing
+                && !Regex.IsMatch(detail, @"\bcalls? so far\b|in progress:|tool calls|no reply yet", RegexOptions.IgnoreCase))   // counters ("3 Bash, 2 Read calls so far") say nothing
             {   // Claude Code's own short line on what it is doing now
                 Add(chat, Kind.Step, char.ToLowerInvariant(detail[0]) + detail.Substring(1)); return;
             }
@@ -1544,8 +1543,7 @@ namespace FlexLab.Live
                         blocks.Add(new Block { type = B.Plan, a = i, h = l.text.Split('\n').Length * 20 + 14, gap = 8 }); break;
                     case LiveAgent.Kind.Error:
                         blocks.Add(new Block { type = B.Error, a = i, h = TextH(l, sErr, cw - 24) + 16, gap = 10 }); break;
-                    case LiveAgent.Kind.Files:
-                        blocks.Add(new Block { type = B.Files, a = i, h = 26 + l.text.Split('\n').Length * 18, gap = 8 }); break;
+                    case LiveAgent.Kind.Files: continue;   // no changed-files card (like Claude Code: Rewind under the message instead)
                     case LiveAgent.Kind.Check:
                         blocks.Add(new Block { type = B.Check, a = i, h = TextH(l, sStep, cw - 24) + 14 + (l.files?.Count > 0 ? 100 : 0), gap = 8 }); break;
                     default:
@@ -1709,6 +1707,8 @@ namespace FlexLab.Live
                 }
                 y += b.h;
             }
+            DrawTip(x0 + cw);
+            if (Event.current.type == EventType.Repaint) tipTitle = null;
             GUI.EndScrollView();
         }
 
@@ -2149,37 +2149,38 @@ namespace FlexLab.Live
             float x = row.xMax - 6;
             bool point = !l.midRun;   // a message written while it worked is part of that request: Copy only
             Rect Btn() { x -= 24; return new Rect(x, row.y - 2, 22, 22); }
+            // like Claude Code: a highlight under the icon on hover and a card above it — what it does, or why it can't now
             bool Action(Rect r, System.Action<Rect, Color> icon, string tip, string busyTip, bool on = true)
             {
-                bool can = on && !busy; bool over = can && Over(r);
-                if (over) Box(r, hover, 5);
-                if (Paint) icon(r, over ? text : can ? muted : faint);
+                bool can = on && !busy; bool over = Over(r);
+                if (over) { Box(r, hover, 6); var t = (busy && busyTip != null ? busyTip : tip).Split('\n'); tipAt = r; tipTitle = t[0]; tipSub = t.Length > 1 ? t[1] : null; }
+                if (Paint) icon(r, over && can ? text : can ? muted : faint);
                 EditorGUIUtility.AddCursorRect(r, can ? MouseCursor.Link : MouseCursor.Arrow);
-                return GUI.Button(r, new GUIContent("", busy && busyTip != null ? busyTip : tip), GUIStyle.none) && can;
+                return GUI.Button(r, GUIContent.none, GUIStyle.none) && can;
             }
-            if (Action(Btn(), IconCopy, "Copy", null) || false) { EditorGUIUtility.systemCopyBuffer = l.text ?? ""; LiveAgent.Say("copied"); }
+            if (Action(Btn(), IconCopy, "Copy", null)) EditorGUIUtility.systemCopyBuffer = l.text ?? "";
             if (point)
             {
-                if (Action(Btn(), IconPencil, "Edit — the conversation goes back to before this message; change it and send", "Edit is unavailable while FlexLab AI is working"))
-                { var err = LiveAgent.Rewind(chat, index, false); if (err != null) LiveAgent.Say(err); else { focusInput = true; releaseInput = true; } }
+                if (Action(Btn(), IconPencil, "Edit\nThe conversation goes back to before this message; change it and send.", "Edit is unavailable while FlexLab AI is working."))
+                    Later(() => { var err = LiveAgent.Rewind(chat, index, false); if (err != null) LiveAgent.Say(err); else { focusInput = true; releaseInput = true; } });
                 var rw = Btn();
-                if (Action(rw, IconRewind, "Rewind to before this message", "Rewind is unavailable while FlexLab AI is working"))
+                if (Action(rw, IconRewind, "Rewind\nGo back to before this message: the conversation, the files, or both.", "Rewind is unavailable while FlexLab AI is working."))
                 {
                     var m = new GenericMenu();
-                    m.AddItem(new GUIContent("Rewind the conversation (files stay)"), false, () => { var e = LiveAgent.Rewind(chat, index, false); if (e != null) LiveAgent.Say(e); });
+                    m.AddItem(new GUIContent("Rewind the conversation (files stay)"), false, () => Later(() => { var e = LiveAgent.Rewind(chat, index, false); if (e != null) LiveAgent.Say(e); }));
                     if (l.checkpoint != null)
                     {
                         m.AddItem(new GUIContent("Rewind the conversation and files"), false, () =>
                         {
                             if (!EditorUtility.DisplayDialog("Rewind conversation and files?", "The chat and the project's files and scenes go back to how they were before this message. Everything changed since then is undone — FlexLab AI's work and your own edits after it.", "Rewind", "Cancel")) return;
-                            var e = LiveAgent.Rewind(chat, index, true); if (e != null) LiveAgent.Say(e);
+                            Later(() => { var e = LiveAgent.Rewind(chat, index, true); if (e != null) LiveAgent.Say(e); });
                         });
                         m.AddItem(new GUIContent("Rewind files only (the chat stays)"), false, () => RevertRequest(l));
                     }
                     m.DropDown(rw);
                 }
-                if (Action(Btn(), IconFork, "Fork from here — a new chat from this point; this one stays as it is", "Fork is unavailable while FlexLab AI is working"))
-                { var err = LiveAgent.ForkAt(chat, index); if (err != null) LiveAgent.Say(err); }
+                if (Action(Btn(), IconFork, "Fork from here\nStarts a new chat from this point. This one stays as it is.", "Fork is unavailable while FlexLab AI is working."))
+                    Later(() => { var err = LiveAgent.ForkAt(chat, index); if (err != null) LiveAgent.Say(err); });
             }
             var when = Ago(l);
             if (when.Length > 0)
@@ -2187,6 +2188,23 @@ namespace FlexLab.Live
                 var st = new GUIStyle(sSideSub) { fontSize = 11, alignment = TextAnchor.MiddleRight };
                 GUI.Label(new Rect(row.x, row.y, x - row.x - 6, 18), when, st);
             }
+        }
+
+        // a change to the chat's lines from a button runs after this repaint (the loop drawing them must not see them change)
+        void Later(System.Action a) { EditorApplication.delayCall += () => { a(); Repaint(); }; }
+
+        Rect tipAt; string tipTitle, tipSub;
+        // the hover card, drawn after all messages so nothing covers it
+        void DrawTip(float maxX)
+        {
+            if (tipTitle == null || !Paint) return;
+            var ts = new GUIStyle(sText) { fontSize = 12, wordWrap = true }; var ss = new GUIStyle(sSideSub) { fontSize = 11, wordWrap = true };
+            float w = Mathf.Min(260, Mathf.Max(ts.CalcSize(new GUIContent(tipTitle)).x + 22, tipSub != null ? 220 : 0));
+            float th = ts.CalcHeight(new GUIContent(tipTitle), w - 20), sh = tipSub != null ? ss.CalcHeight(new GUIContent(tipSub), w - 20) : 0;
+            var r = new Rect(Mathf.Min(tipAt.center.x - w / 2, maxX - w - 4), tipAt.y - th - sh - 20, w, th + sh + 16);
+            Box(r, bubble, 8); Frame(r, line, 8, 1);
+            GUI.Label(new Rect(r.x + 10, r.y + 7, w - 20, th), tipTitle, ts);
+            if (tipSub != null) GUI.Label(new Rect(r.x + 10, r.y + 9 + th, w - 20, sh), tipSub, ss);
         }
 
         static string Ago(LiveAgent.Line l)

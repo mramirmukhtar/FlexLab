@@ -1,5 +1,11 @@
 # What's new in FlexLab
 
+## 0.6.21 — 2026-12-01
+- Fixed: Edit under a message threw "Index was out of range" (the chat changed while it was being drawn).
+- The buttons under a message show what they do on hover (and why when they can't now), like Claude Code.
+- No "Changed files" card after a request — Rewind under the message does that, like Claude Code.
+- Claude Code's own progress counters ("11 tool calls, no reply yet") are no longer shown as steps.
+
 ## 0.6.20 — 2026-12-01
 - Fixed (Windows): more places where the chat could break on unusual characters — file names with Cyrillic in the changed-files card, quoted folders in PATH, scene paths of teammates, paths in the agent's commands.
 - Report a problem and error reports now go straight to the FlexLab team from anyone — no GitHub login or tools needed.
