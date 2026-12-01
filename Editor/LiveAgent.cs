@@ -29,6 +29,7 @@ namespace FlexLab.Live
         {
             public string id, title, session, facts; public long updated; public List<Line> lines = new(); public bool archived;   // facts: project facts sent last — a resumed chat gets only what changed
             public int ctx, ctxMax;   // how full the conversation's context is (tokens of the last turn / the model's window)
+            public bool fork;         // a fork of another chat: its first request goes on from that conversation as a new one (--fork-session)
             public bool Empty => lines.Count == 0;
             public string Title => string.IsNullOrWhiteSpace(title) ? "New chat" : title;
         }
@@ -357,6 +358,17 @@ namespace FlexLab.Live
         public static Chat NewChat() { if (Current.Empty) return Current; var c = Create(); Open(c); return c; }
         public static void NewConversation() => NewChat();
 
+        /// A copy of a chat to try another way: the same history, and from the next request on its own conversation (the original stays as it was).
+        public static Chat Fork(Chat from)
+        {
+            if (from == null || from.Empty) return null;
+            var c = Create();
+            c.title = from.Title + " (fork)"; c.session = from.session; c.facts = from.facts; c.ctx = from.ctx; c.ctxMax = from.ctxMax;
+            c.fork = !string.IsNullOrEmpty(from.session);
+            c.lines = from.lines.Where(l => !l.queued).Select(l => new Line { kind = l.kind, text = l.text, at = l.at, files = new List<string>(l.files ?? new List<string>()), checkpoint = l.checkpoint }).ToList();
+            Save(c); Open(c); return c;
+        }
+
         public static void Rename(Chat c, string title) { if (c == null || string.IsNullOrWhiteSpace(title)) return; c.title = title.Trim(); Save(c); Changed?.Invoke(); }
         public static void Delete(Chat c)
         {
@@ -572,7 +584,7 @@ namespace FlexLab.Live
                     ["PostToolUse"] = new JArray { new JObject { ["matcher"] = "Edit|Write|MultiEdit",
                     ["hooks"] = new JArray { new JObject { ["type"] = "command", ["command"] = hook } } } } };
             args.Add("--settings"); args.Add(Cfg("settings", settings.ToString(Newtonsoft.Json.Formatting.None)));
-            if (!string.IsNullOrEmpty(chat.session)) { args.Add("--resume"); args.Add(chat.session); }
+            if (!string.IsNullOrEmpty(chat.session)) { args.Add("--resume"); args.Add(chat.session); if (chat.fork) { args.Add("--fork-session"); chat.fork = false; } }
             // attached files and folders outside the project: let the agent read them
             foreach (var dir in files.Where(f => !IsObjectRef(f)).Select(f => Directory.Exists(f) ? f : Path.GetDirectoryName(f)).Where(d => !string.IsNullOrEmpty(d)).Distinct())
                 if (!Path.GetFullPath(dir).StartsWith(root + Path.DirectorySeparatorChar)) { args.Add("--add-dir"); args.Add(dir); }
@@ -1335,6 +1347,8 @@ namespace FlexLab.Live
         {
             var m = new GenericMenu();
             m.AddItem(new GUIContent("Rename"), false, () => { renaming = c.id; renameText = c.Title; Repaint(); });
+            if (c.Empty) m.AddDisabledItem(new GUIContent("Fork — a copy to try another way"));
+            else m.AddItem(new GUIContent("Fork — a copy to try another way"), false, () => LiveAgent.Fork(c));
             if (LiveAgent.BusyIn(c)) m.AddDisabledItem(new GUIContent("Archive (the agent is working)"));
             else m.AddItem(new GUIContent(c.archived ? "Unarchive" : "Archive"), false, () => LiveAgent.Archive(c, !c.archived));
             m.AddSeparator("");

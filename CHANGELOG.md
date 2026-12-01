@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.18 — 2026-12-01
+- FlexLab AI: **Fork** a chat (its menu): a copy with the same history to try another way; from its next request it is its own conversation and the original stays as it was. Subagents work as in Claude Code — ask the agent to start one.
+
 ## 0.6.17 — 2026-12-01
 - FlexLab AI is about 2× faster than Claude Code + Unity CLI or Unity MCP on the same tasks, at about half the cost (measured on a portal gun and six everyday tasks).
 - Each chat has its own Claude Code: several chats work at once, and a message written while it works reaches it right away. Two chats never change one file at the same time.
