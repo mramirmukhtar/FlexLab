@@ -24,7 +24,7 @@ namespace FlexLab.Live
     public static class LiveAgent
     {
         public enum Kind { Me, Ai, Step, Error, Done, Plan, Check, Files }   // Check: a check in the game — what it measured and its picture; Files: what a request changed
-        [Serializable] public class Line { public Kind kind; public string text; public string at; public List<string> files = new(); public bool queued; public string checkpoint; }
+        [Serializable] public class Line { public Kind kind; public string text; public string at; public List<string> files = new(); public bool queued; public string checkpoint; public long ticks; public bool midRun; }
         [Serializable] public class Chat
         {
             public string id, title, session, facts; public long updated; public List<Line> lines = new(); public bool archived;   // facts: project facts sent last — a resumed chat gets only what changed
@@ -358,6 +358,91 @@ namespace FlexLab.Live
         public static Chat NewChat() { if (Current.Empty) return Current; var c = Create(); Open(c); return c; }
         public static void NewConversation() => NewChat();
 
+        // ── fork from a message, rewind, edit — like Claude Code. The original conversation's transcript is never changed:
+        // a fork or a rewind gets a new conversation that is a copy of the transcript up to that point.
+
+        /// Claude Code's own transcript of a conversation (<config>/projects/<project>/<session>.jsonl), or null.
+        static string SessionFile(string session)
+        {
+            if (string.IsNullOrEmpty(session)) return null;
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            foreach (var d in new[] { Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR"), Path.Combine(home, ".claude") }.Where(x => !string.IsNullOrEmpty(x)))
+            {
+                var p = Path.Combine(d, "projects"); if (!Directory.Exists(p)) continue;
+                try { var f = Directory.GetFiles(p, session + ".jsonl", SearchOption.AllDirectories).FirstOrDefault(); if (f != null) return f; } catch { }
+            }
+            return null;
+        }
+
+        /// A new conversation: the chat's transcript up to (not including) the request of line `me`. Null if that point isn't found.
+        static string CopyBefore(Chat chat, int me)
+        {
+            var f = SessionFile(chat.session); if (f == null) return null;
+            var t = chat.lines[me].text ?? "";
+            var needle = t.StartsWith("/") ? t.Split(' ', '\n')[0] : t.Length > 0 ? t : "look at the attached files";
+            int occ = chat.lines.Take(me).Count(x => x.kind == Kind.Me && !x.queued && !x.midRun && (x.text ?? "") == t);
+            var lines = File.ReadAllLines(f); int cut = -1, seen = 0;
+            for (int i = 0; i < lines.Length && cut < 0; i++)
+            {
+                JObject o; try { o = JObject.Parse(lines[i]); } catch { continue; }
+                if ((string)o["type"] != "user") continue;
+                var c = o["message"]?["content"];
+                var text = c?.Type == JTokenType.String ? (string)c : string.Join(" ", (c as JArray ?? new JArray()).Where(b => (string)b["type"] == "text").Select(b => (string)b["text"]));
+                if (!text.Contains("Request: ") || !text.Contains(needle)) continue;
+                if (seen++ == occ) cut = i;
+            }
+            if (cut < 0) return null;
+            var id = Guid.NewGuid().ToString();
+            var copy = lines.Take(cut).Select(l => { try { var o = JObject.Parse(l); if (o["sessionId"] != null) o["sessionId"] = id; return o.ToString(Newtonsoft.Json.Formatting.None); } catch { return l; } });
+            File.WriteAllLines(Path.Combine(Path.GetDirectoryName(f), id + ".jsonl"), copy);
+            return id;
+        }
+
+        static Line CopyLine(Line l) => new Line { kind = l.kind, text = l.text, at = l.at, ticks = l.ticks, midRun = l.midRun, files = new List<string>(l.files ?? new List<string>()), checkpoint = l.checkpoint };
+
+        /// "Fork from here": a new chat with this request and everything before it; the original stays as it is.
+        public static string ForkAt(Chat from, int me)
+        {
+            if (from == null || BusyIn(from) || me < 0 || me >= from.lines.Count) return "can't fork while the agent is working";
+            int next = from.lines.FindIndex(me + 1, x => x.kind == Kind.Me && !x.queued && !x.midRun);
+            string session = null; bool fork = false;
+            if (!string.IsNullOrEmpty(from.session))
+            {
+                if (next < 0) { session = from.session; fork = true; }   // the last request: the whole conversation, as a new one
+                else if ((session = CopyBefore(from, next)) == null) return "couldn't find that point in the conversation";
+            }
+            var c = Create();
+            c.title = from.Title + " (fork)"; c.session = session; c.fork = fork; c.facts = session != null ? from.facts : null; c.ctxMax = from.ctxMax;
+            c.lines = from.lines.Take(next < 0 ? from.lines.Count : next).Where(l => !l.queued).Select(CopyLine).ToList();
+            Save(c); Open(c);
+            return null;
+        }
+
+        /// Rewind to before the request of line `me`: the chat and its conversation go back (a new conversation copied up to there),
+        /// the request's text goes back into the input; with files — the project too.
+        public static string Rewind(Chat chat, int me, bool files)
+        {
+            if (chat == null || BusyIn(chat)) return "can't rewind while the agent is working";
+            var l = chat.lines[me];
+            bool earlier = chat.lines.Take(me).Any(x => x.kind == Kind.Me && !x.queued);
+            string session = null;
+            if (!string.IsNullOrEmpty(chat.session) && earlier && (session = CopyBefore(chat, me)) == null) return "couldn't find that point in the conversation";
+            string reverted = null;
+            if (files && l.checkpoint != null)
+            {
+                reverted = Autosave.RevertTo(l.checkpoint);
+                if (reverted.StartsWith("leave Play") || reverted.StartsWith("couldn't") || reverted.StartsWith("the project isn't")) return reverted;
+            }
+            if (RunOf(chat) is Run run) { Kill(run); Forget(run); SaveRuns(); }   // its process holds the old conversation
+            chat.session = session; if (session == null) chat.facts = null;
+            chat.lines.RemoveRange(me, chat.lines.Count - me); chat.ctx = 0;
+            if (reverted != null) Add(chat, Kind.Done, "↶ " + reverted);
+            Save(chat);
+            Unsent = l.text;
+            Changed?.Invoke();
+            return null;
+        }
+
         /// A copy of a chat to try another way: the same history, and from the next request on its own conversation (the original stays as it was).
         public static Chat Fork(Chat from)
         {
@@ -411,7 +496,7 @@ namespace FlexLab.Live
         static void Add(Chat c, Kind k, string text, List<string> files = null, bool queued = false)
         {
             if (c == null || (string.IsNullOrWhiteSpace(text) && (files == null || files.Count == 0))) return;
-            c.lines.Add(new Line { kind = k, text = (text ?? "").Trim(), at = DateTime.Now.ToString("HH:mm"), files = files?.ToList() ?? new List<string>(), queued = queued });
+            c.lines.Add(new Line { kind = k, text = (text ?? "").Trim(), at = DateTime.Now.ToString("HH:mm"), ticks = DateTime.Now.Ticks, files = files?.ToList() ?? new List<string>(), queued = queued });
             if (k == Kind.Error && !text.StartsWith("Stopped.")) FlexReport.Agent(text);   // FlexLab AI failures go to the FlexLab team too (not the person's own Stop)
             if (c.lines.Count > 600) c.lines.RemoveRange(0, c.lines.Count - 600);
             if (string.IsNullOrWhiteSpace(c.title) && k == Kind.Me) c.title = AutoTitle(c);
@@ -430,7 +515,8 @@ namespace FlexLab.Live
             if (Problem != null) { Add(chat, Kind.Error, Problem); return; }
             Add(chat, Kind.Me, text, files);
             if (BusyIn(chat))
-            {   // it is working on this chat: the message reaches it now, in the middle of the work, like typing into Claude Code
+            {
+                chat.lines[chat.lines.Count - 1].midRun = true;   // part of the request at work: no fork/rewind point of its own   // it is working on this chat: the message reaches it now, in the middle of the work, like typing into Claude Code
                 Send(RunOf(chat), "(The person adds while you work:) " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : text) +
                     (files.Count == 0 ? "" : "\nAttached:\n" + string.Join("\n", files.Select(f => "- " + AttachInfo(f)))));
                 return;
@@ -478,7 +564,7 @@ namespace FlexLab.Live
         }
         public static string AttachName(string a)
         {
-            if (!IsObjectRef(a)) return Path.GetFileName(a.TrimEnd('/', '\\'));
+            if (!IsObjectRef(a)) { var t = a.TrimEnd('/', '\\'); return t.Substring(t.LastIndexOfAny(new[] { '/', '\\' }) + 1); }   // no Path call: Windows throws on odd characters
             var f = a.Substring(4).Split('|'); var pth = f[1].Split(new[] { "@@" }, StringSplitOptions.None)[0]; var name = pth.Substring(pth.LastIndexOf('/') + 1);
             return f.Length > 4 ? $"{f[4]} ({name})" : name;
         }
@@ -929,7 +1015,8 @@ namespace FlexLab.Live
                 if (run.working && run.stopping == 0) { run.now = run.thinkTok >= 1000 ? $"thinks · {run.thinkTok / 1000f:0.#}k tokens" : "thinks"; Changed?.Invoke(); }
                 return;
             }
-            if ((string)ev["type"] == "system" && (string)ev["subtype"] == "task_summary" && (string)ev["detail"] is string detail && detail.Length > 0 && chat != null && run.working)
+            if ((string)ev["type"] == "system" && (string)ev["subtype"] == "task_summary" && (string)ev["detail"] is string detail && detail.Length > 0 && chat != null && run.working
+                && !Regex.IsMatch(detail, @"\bcalls? so far\b|in progress:", RegexOptions.IgnoreCase))   // counters ("3 Bash, 2 Read calls so far") say nothing
             {   // Claude Code's own short line on what it is doing now
                 Add(chat, Kind.Step, char.ToLowerInvariant(detail[0]) + detail.Substring(1)); return;
             }
@@ -1183,8 +1270,8 @@ namespace FlexLab.Live
             w.focusInput = true;
         }
 
-        void OnEnable() { LiveAgent.Changed += Repaint; ScenePins.Changed += Repaint; FlexDictation.Changed += OnDictation; Selection.selectionChanged += SelectionChanged; wantsMouseMove = true; titleContent = new GUIContent(" FlexLab AI", TubeTab); }
-        void OnDisable() { LiveAgent.Changed -= Repaint; ScenePins.Changed -= Repaint; FlexDictation.Changed -= OnDictation; Selection.selectionChanged -= SelectionChanged; }
+        void OnEnable() { FlexUpdate.CheckSoon(); FlexUpdate.Changed += Repaint; LiveAgent.Changed += Repaint; ScenePins.Changed += Repaint; FlexDictation.Changed += OnDictation; Selection.selectionChanged += SelectionChanged; wantsMouseMove = true; titleContent = new GUIContent(" FlexLab AI", TubeTab); }
+        void OnDisable() { FlexUpdate.Changed -= Repaint; LiveAgent.Changed -= Repaint; ScenePins.Changed -= Repaint; FlexDictation.Changed -= OnDictation; Selection.selectionChanged -= SelectionChanged; }
 
         /// Hierarchy / Scene / Project right-click → "Add to FlexLab AI": the selection goes into the message.
         [MenuItem("CONTEXT/Component/Add to FlexLab AI")]
@@ -1258,6 +1345,22 @@ namespace FlexLab.Live
             if (Paint) lastPaint = EditorApplication.timeSinceStartup;
             float W = position.width, H = position.height;
             Box(new Rect(0, 0, W, H), bg, 0);
+            // a new FlexLab: a bar at the very top until it is updated
+            if (FlexUpdate.Available != null || FlexUpdate.Updating)
+            {
+                var bar = new Rect(0, 0, W, 32);
+                Box(bar, new Color(accent.r, accent.g, accent.b, 0.16f), 0);
+                GUI.Label(new Rect(12, 7, W - 120, 18), FlexUpdate.Updating ? "Updating FlexLab…" : "A new version of FlexLab is out", new GUIStyle(sSideTitle) { fontSize = 12 });
+                if (!FlexUpdate.Updating && Pill(new Rect(W - 96, 4, 86, 24), "Update", true)) FlexUpdate.Update();
+                GUI.BeginGroup(new Rect(0, 32, W, H - 32)); H -= 32;
+                try { Rest(W, H); } finally { GUI.EndGroup(); }
+                return;
+            }
+            Rest(W, H);
+        }
+
+        void Rest(float W, float H)
+        {
 
             var problem = LiveAgent.Problem;
             if (problem != null) { Setup(new Rect(0, 0, W, H), problem); return; }
@@ -1427,7 +1530,7 @@ namespace FlexLab.Live
                     case LiveAgent.Kind.Me:
                     {
                         var (bw, th, fh) = MeSize(l, cw);
-                        blocks.Add(new Block { type = B.Me, a = i, h = th + fh + 18 + (l.queued || l.checkpoint != null ? 18 : 0), gap = 18 }); break;
+                        blocks.Add(new Block { type = B.Me, a = i, h = th + fh + 18 + 22, gap = 18 }); break;
                     }
                     case LiveAgent.Kind.Ai:
                     {
@@ -1506,14 +1609,7 @@ namespace FlexLab.Live
                         }
                         if (th > 0) EditorGUI.SelectableLabel(new Rect(r.x + 12, r.y + 9 + fh, bw - 24, th), l.text, sText);
                         if (l.queued) GUI.Label(new Rect(full.x, r.yMax + 2, full.xMax - full.x - 6, 14), "queued — goes right after the current work", new GUIStyle(sSideSub) { alignment = TextAnchor.MiddleRight });
-                        else if (l.checkpoint != null && !busyHere)
-                        {   // undo everything since this request: files and scenes
-                            var rv = new GUIStyle(sSideSub) { fontSize = 11, alignment = TextAnchor.MiddleRight };
-                            var rr = new Rect(full.xMax - 160, r.yMax + 2, 154, 16);
-                            if (Over(rr)) rv.normal.textColor = text;
-                            EditorGUIUtility.AddCursorRect(rr, MouseCursor.Link);
-                            if (GUI.Button(rr, new GUIContent("↶  Revert this request", "Put files and scenes back as they were before this request"), rv)) RevertRequest(l);
-                        }
+                        else MeActions(new Rect(full.x, r.yMax + 4, full.xMax - full.x, 18), b.a, l, busyHere);
                         break;
                     }
                     case B.Ai:
@@ -1588,7 +1684,8 @@ namespace FlexLab.Live
                             var dr = new Rect(full.xMax - 84, ry, 36, 18); var rr = new Rect(full.xMax - 44, ry, 34, 18);
                             EditorGUIUtility.AddCursorRect(dr, MouseCursor.Link); EditorGUIUtility.AddCursorRect(rr, MouseCursor.Link);
                             if (st != "A" && GUI.Button(dr, new GUIContent("diff", "What changed in this file"), sStep)) LiveAgent.ShowDiff(l, path);
-                            if (GUI.Button(rr, new GUIContent("↶", "Put this file back as it was before the request"), sStep)) LiveAgent.Say(LiveAgent.RevertFile(l, path));
+                            if (Paint) IconRewind(new Rect(rr.x + 2, rr.y - 1, 20, 20), Over(rr) ? text : muted);
+                            if (GUI.Button(rr, new GUIContent("", "Put this file back as it was before the request"), GUIStyle.none)) LiveAgent.Say(LiveAgent.RevertFile(l, path));
                         }
                         break;
                     }
@@ -2043,6 +2140,63 @@ namespace FlexLab.Live
 
         /// Show an attached thing in Unity: a scene object (or a component's object) — selected in Hierarchy and the Scene view;
         /// a project file — in Project; anything else — in Finder / Explorer.
+        // under a request, like Claude Code: when, Fork from here, Rewind, Edit, Copy
+        void MeActions(Rect row, int index, LiveAgent.Line l, bool busy)
+        {
+            var chat = LiveAgent.Current;
+            float x = row.xMax - 6;
+            bool point = !l.midRun;   // a message written while it worked is part of that request: Copy only
+            Rect Btn() { x -= 24; return new Rect(x, row.y - 2, 22, 22); }
+            bool Action(Rect r, System.Action<Rect, Color> icon, string tip, string busyTip, bool on = true)
+            {
+                bool can = on && !busy; bool over = can && Over(r);
+                if (over) Box(r, hover, 5);
+                if (Paint) icon(r, over ? text : can ? muted : faint);
+                EditorGUIUtility.AddCursorRect(r, can ? MouseCursor.Link : MouseCursor.Arrow);
+                return GUI.Button(r, new GUIContent("", busy && busyTip != null ? busyTip : tip), GUIStyle.none) && can;
+            }
+            if (Action(Btn(), IconCopy, "Copy", null) || false) { EditorGUIUtility.systemCopyBuffer = l.text ?? ""; LiveAgent.Say("copied"); }
+            if (point)
+            {
+                if (Action(Btn(), IconPencil, "Edit — the conversation goes back to before this message; change it and send", "Edit is unavailable while FlexLab AI is working"))
+                { var err = LiveAgent.Rewind(chat, index, false); if (err != null) LiveAgent.Say(err); else { focusInput = true; releaseInput = true; } }
+                var rw = Btn();
+                if (Action(rw, IconRewind, "Rewind to before this message", "Rewind is unavailable while FlexLab AI is working"))
+                {
+                    var m = new GenericMenu();
+                    m.AddItem(new GUIContent("Rewind the conversation (files stay)"), false, () => { var e = LiveAgent.Rewind(chat, index, false); if (e != null) LiveAgent.Say(e); });
+                    if (l.checkpoint != null)
+                    {
+                        m.AddItem(new GUIContent("Rewind the conversation and files"), false, () =>
+                        {
+                            if (!EditorUtility.DisplayDialog("Rewind conversation and files?", "The chat and the project's files and scenes go back to how they were before this message. Everything changed since then is undone — FlexLab AI's work and your own edits after it.", "Rewind", "Cancel")) return;
+                            var e = LiveAgent.Rewind(chat, index, true); if (e != null) LiveAgent.Say(e);
+                        });
+                        m.AddItem(new GUIContent("Rewind files only (the chat stays)"), false, () => RevertRequest(l));
+                    }
+                    m.DropDown(rw);
+                }
+                if (Action(Btn(), IconFork, "Fork from here — a new chat from this point; this one stays as it is", "Fork is unavailable while FlexLab AI is working"))
+                { var err = LiveAgent.ForkAt(chat, index); if (err != null) LiveAgent.Say(err); }
+            }
+            var when = Ago(l);
+            if (when.Length > 0)
+            {
+                var st = new GUIStyle(sSideSub) { fontSize = 11, alignment = TextAnchor.MiddleRight };
+                GUI.Label(new Rect(row.x, row.y, x - row.x - 6, 18), when, st);
+            }
+        }
+
+        static string Ago(LiveAgent.Line l)
+        {
+            if (l.ticks <= 0) return l.at ?? "";
+            var d = DateTime.Now - new DateTime(l.ticks);
+            if (d.TotalSeconds < 60) return "just now";
+            if (d.TotalMinutes < 60) return (int)d.TotalMinutes == 1 ? "1 minute ago" : $"{(int)d.TotalMinutes} minutes ago";
+            if (d.TotalHours < 24) return (int)d.TotalHours == 1 ? "1 hour ago" : $"{(int)d.TotalHours} hours ago";
+            return new DateTime(l.ticks).ToString("d MMM HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
         static void RevertRequest(LiveAgent.Line l)
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode) { EditorUtility.DisplayDialog("FlexLab AI", "Leave Play first, then revert.", "OK"); return; }

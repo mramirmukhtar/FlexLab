@@ -24,6 +24,7 @@ namespace FlexLab.Live
 
         void OnEnable()
         {
+            FlexUpdate.CheckSoon();
             titleContent = new GUIContent("FlexLab");   // a window kept from an older version still has its old title
             address = EditorPrefs.GetString("FlexLab.Live.Address", "");
             if (address == "127.0.0.1") address = "";   // the old default: a guest joining itself
@@ -294,7 +295,19 @@ namespace FlexLab.Live
                 menu.DropDown(plus);
             }
             var msg = fbResult.Length > 0 ? fbResult : FlexReport.Status.Length > 0 ? FlexReport.Status : "goes straight to the FlexLab team";
-            GUI.Label(new Rect(x + 14, y + 146, cw - 28, 18), Fit(msg, sSideSub, cw - 28), new GUIStyle(sSideSub) { normal = { textColor = fbResult.StartsWith("sent") ? Green : muted } });
+            bool needGh = msg.Contains("GitHub CLI");
+            if (needGh)
+            {   // nothing goes out without the person's GitHub login: say it plainly and show where to get it
+                var get = new Rect(card.xMax - 12 - 150, y + 143, 150, 22);
+                GUI.Label(new Rect(x + 14, y + 146, cw - 190, 18), Fit("Saved, not sent yet — needs GitHub CLI (gh) signed in", sSideSub, cw - 190), new GUIStyle(sSideSub) { normal = { textColor = Orange } });
+                if (Pill(get, "Get GitHub CLI", false))
+                {
+                    EditorGUIUtility.systemCopyBuffer = "gh auth login";
+                    Application.OpenURL("https://cli.github.com");
+                    fbResult = "install it, then run `gh auth login` in a terminal (copied) — saved reports go out by themselves";
+                }
+            }
+            else GUI.Label(new Rect(x + 14, y + 146, cw - 28, 18), Fit(msg, sSideSub, cw - 28), new GUIStyle(sSideSub) { normal = { textColor = fbResult.StartsWith("sent") ? Green : muted } });
             Mark("report", y0, y0 + h);
             return y0 + h;
         }

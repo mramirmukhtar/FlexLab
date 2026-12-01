@@ -107,7 +107,14 @@ namespace FlexLab.Live
         public static string GroqKey { get => EditorPrefs.GetString("FlexLab.Live.GroqKey", ""); set => EditorPrefs.SetString("FlexLab.Live.GroqKey", (value ?? "").Trim()); }
         /// Settings switch: Groq instead of Chrome (used only when a key is set).
         public static bool GroqOn { get => EditorPrefs.GetBool("FlexLab.Live.DictGroq", true); set => EditorPrefs.SetBool("FlexLab.Live.DictGroq", value); }
-        static bool UseGroq => GroqOn && GroqKey.Length > 0;
+        // FlexLab's shared key, so dictation through Groq works for everyone at once (stored turned around, not as plain text);
+        // the person's own key (Settings) is used instead when set. When the shared one is refused or its limit is used up,
+        // dictation goes on through Chrome until Unity restarts.
+        const string Shared = "bXpCZlRHNXRnRUdOQkZ3UFBIdlp5ckQ0WUYzYnlkR1dyVTY2UHYzR2FuUm16OE5yUklvMF9rc2c=";
+        static string SharedKey { get { try { var k = Encoding.UTF8.GetString(Convert.FromBase64String(Shared)).ToCharArray(); Array.Reverse(k); return new string(k); } catch { return ""; } } }
+        static bool SharedOut { get => SessionState.GetBool("FlexLab.Live.GroqSharedOut", false); set => SessionState.SetBool("FlexLab.Live.GroqSharedOut", value); }
+        static string Key => GroqKey.Length > 0 ? GroqKey : SharedOut ? "" : SharedKey;
+        static bool UseGroq => GroqOn && Key.Length > 0;
         /// Dictation through Groq: the text comes all at once at the end, not word by word.
         public static bool Batch => micMode || (!Active && UseGroq);
         public static bool Transcribing => micMode && transcribing != null;
@@ -147,9 +154,11 @@ namespace FlexLab.Live
                 micMode = false; Active = false; finished = ""; Status = status = why; Changed?.Invoke(); return;
             }
             Status = status = "transcribing"; Changed?.Invoke();
-            var wav = Wav(data, ch, micRate); var key = GroqKey; var lang = Language;
+            var wav = Wav(data, ch, micRate); var key = Key; var lang = Language; usedShared = GroqKey.Length == 0;
             transcribing = System.Threading.Tasks.Task.Run(() => Groq(wav, key, lang));
         }
+
+        static bool usedShared;
 
         static void MicTick()
         {
@@ -158,6 +167,10 @@ namespace FlexLab.Live
             var r = transcribing.IsFaulted ? "!dictation failed: " + transcribing.Exception?.InnerException?.Message : transcribing.Result;
             transcribing = null; micMode = false; Active = false;
             bool bad = r.StartsWith("!");
+            if (bad && usedShared && (r.Contains("key doesn't work") || r.Contains("free limit")))
+            {   // the shared key is out: Chrome from now on
+                SharedOut = true; r = "!Groq dictation is used up for now — switched to Chrome dictation: click the mic again";
+            }
             finished = bad ? "" : r; Live = "";
             Status = status = bad ? r.Substring(1) : "";
             Changed?.Invoke();

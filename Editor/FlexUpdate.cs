@@ -28,7 +28,10 @@ namespace FlexLab.Live
         public static bool Checking => checking != null;
         public static bool Updating { get; private set; }
         // kept across script reloads (otherwise every compile would check 20 s later)
-        static double nextCheck { get => SessionState.GetFloat("FlexLab.Live.UpdateNext", 20); set => SessionState.SetFloat("FlexLab.Live.UpdateNext", (float)value); }
+        static double nextCheck { get => SessionState.GetFloat("FlexLab.Live.UpdateNext", 3); set => SessionState.SetFloat("FlexLab.Live.UpdateNext", (float)value); }   // each Unity start: in a few seconds
+        static double lastCheck { get => SessionState.GetFloat("FlexLab.Live.UpdateLast", -999); set => SessionState.SetFloat("FlexLab.Live.UpdateLast", (float)value); }
+        /// A FlexLab window opened: check now unless checked in the last 10 minutes.
+        public static void CheckSoon() { if (EditorApplication.timeSinceStartup - lastCheck > 600) nextCheck = 0; }
 
         static readonly bool mac = Application.platform == RuntimePlatform.OSXEditor;   // read on the main thread
         static FlexUpdate() { EditorApplication.update += Tick; }
@@ -132,7 +135,7 @@ namespace FlexLab.Live
         {
             if (comingReady != null) { Coming = comingReady; comingReady = null; Changed?.Invoke(); }
             var now = EditorApplication.timeSinceStartup;
-            if (now > nextCheck && checking == null) { nextCheck = now + 6 * 3600; Check(); }
+            if (now > nextCheck && checking == null) { nextCheck = now + 6 * 3600; lastCheck = now; Check(); }
             if (checking == null || !checking.IsCompleted) return;
             var r = checking.IsFaulted ? "error " + checking.Exception?.InnerException?.Message : checking.Result;
             checking = null;

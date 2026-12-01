@@ -133,6 +133,12 @@ function run(argv){
             }
         }
 
-        public static bool IsImage(string path) => new[] { ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff" }.Contains(Path.GetExtension(path).ToLowerInvariant());
+        // by the name only (no Path call: on Windows it throws on '|', '<'… and an attached scene object "obj:…|…" has them)
+        public static bool IsImage(string path)
+        {
+            if (string.IsNullOrEmpty(path) || path.StartsWith("obj:")) return false;
+            int dot = path.LastIndexOf('.'); if (dot < 0 || dot < path.LastIndexOfAny(new[] { '/', '\\' })) return false;
+            return new[] { ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff" }.Contains(path.Substring(dot).ToLowerInvariant());
+        }
     }
 }

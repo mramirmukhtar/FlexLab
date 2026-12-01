@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using UnityEditor;
 using UnityEngine;
 
@@ -152,6 +153,24 @@ namespace FlexLab.Live
             // an × from small squares along the two diagonals
             for (int i = -3; i <= 3; i++) { Box(new Rect(r.center.x + i - 0.8f, r.center.y + i - 0.8f, 1.6f, 1.6f), c, 0.8f); Box(new Rect(r.center.x + i - 0.8f, r.center.y - i - 0.8f, 1.6f, 1.6f), c, 0.8f); }
         }
+        // line icons like Claude Code's message actions (16 px, 1.5 px strokes)
+        static void Lines(Rect r, Color c, params Vector2[][] paths)
+        {
+            var o = new Vector2(r.center.x - 8, r.center.y - 8);
+            var was = Handles.color; Handles.color = c;
+            foreach (var p in paths) Handles.DrawAAPolyLine(2.2f, p.Select(v => (Vector3)(o + v)).ToArray());
+            Handles.color = was;
+        }
+        static Vector2 V(float x, float y) => new Vector2(x, y);
+        static Vector2[] Arc(float cx, float cy, float rad, float from, float to, int n = 14) =>
+            Enumerable.Range(0, n + 1).Select(i => { var a = Mathf.Deg2Rad * Mathf.Lerp(from, to, i / (float)n); return V(cx + Mathf.Cos(a) * rad, cy + Mathf.Sin(a) * rad); }).ToArray();
+        public static void IconCopy(Rect r, Color c) { var b = Center(r, 9, 9); b.x += 2; b.y += 2; Frame(b, c, 2, 1.3f); Lines(r, c, new[] { V(3.5f, 10.5f), V(3.5f, 3.5f), V(10.5f, 3.5f) }); }
+        public static void IconPencil(Rect r, Color c) => Lines(r, c, new[] { V(3, 13), V(3.5f, 10), V(11, 2.5f), V(13.5f, 5), V(6, 12.5f), V(3, 13) }, new[] { V(9.5f, 4), V(12, 6.5f) });
+        public static void IconRewind(Rect r, Color c) => Lines(r, c, Arc(8, 8.5f, 5.2f, 200, 520), new[] { V(2.6f, 3.6f), V(2.9f, 6.9f), V(6.2f, 6.6f) });
+        // one line in, two out with arrows (like Claude Code's "Fork from here")
+        public static void IconFork(Rect r, Color c) => Lines(r, c, new[] { V(2, 8), V(6, 8), V(12.5f, 3) }, new[] { V(6, 8), V(12.5f, 13) },
+            new[] { V(9.3f, 3), V(12.5f, 3), V(12.5f, 6.2f) }, new[] { V(9.3f, 13), V(12.5f, 13), V(12.5f, 9.8f) });
+
         public static void IconFile(Rect r, Color c) { var b = Center(r, 10, 13); Frame(b, c, 2, 1.3f); Box(new Rect(b.x + 2.5f, b.y + 4, 5, 1.2f), c, 0); Box(new Rect(b.x + 2.5f, b.y + 7, 5, 1.2f), c, 0); }
         public static void IconFolder(Rect r, Color c) { var b = Center(r, 14, 10); b.y += 1; Frame(b, c, 2, 1.3f); Box(new Rect(b.x, b.y - 2.5f, 6, 3), c, 1.2f); }
 

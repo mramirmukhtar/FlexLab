@@ -1,5 +1,12 @@
 # What's new in FlexLab
 
+## 0.6.19 — 2026-12-01
+- Fixed (Windows): the FlexLab AI chat broke with "Illegal characters in path" after attaching a scene object.
+- Under each message, like Claude Code: when it was sent, **Fork from here** (a new chat from that point; this one stays as it is), **Rewind** (the conversation, the files, or both, back to before the message), **Edit** (change the message and send it again), **Copy**.
+- FlexLab checks for updates every time Unity starts and when its windows open; a new version shows as a bar at the top of FlexLab AI with **Update**.
+- Voice dictation works through Groq for everyone right away (no key needed); if Groq is out, it switches to Chrome by itself.
+- Report a problem: when it can't be sent yet (GitHub CLI isn't set up), it says so plainly, with a button to get it.
+
 ## 0.6.18 — 2026-12-01
 - FlexLab AI: **Fork** a chat (its menu): a copy with the same history to try another way; from its next request it is its own conversation and the original stays as it was. Subagents work as in Claude Code — ask the agent to start one.
 
