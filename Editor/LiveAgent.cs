@@ -149,22 +149,74 @@ namespace FlexLab.Live
             var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             bool windows = Application.platform == RuntimePlatform.WindowsEditor;
             var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            var extra = windows
-                ? new[] { Path.Combine(appData, "npm"), Path.Combine(home, ".local", "bin"), Path.Combine(home, ".claude", "local") }
-                : new[] { "/opt/homebrew/bin", "/usr/local/bin", Path.Combine(home, ".local/bin"), Path.Combine(home, ".claude/local") };
+            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             var names = windows ? new[] { "claude.exe", "claude.cmd" } : new[] { "claude" };
+            // 1. the command line install: PATH and its usual folders (Unity started from the Hub doesn't get the shell's PATH)
+            var extra = windows
+                ? new[] { Path.Combine(home, ".local", "bin"), Path.Combine(appData, "npm"), Path.Combine(home, ".claude", "local"), Path.Combine(local, "Programs", "claude"), Path.Combine(local, "Microsoft", "WinGet", "Links") }
+                : new[] { Path.Combine(home, ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", Path.Combine(home, ".claude/local"), Path.Combine(home, ".npm-global/bin"), Path.Combine(home, ".bun/bin") };
             foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator).Concat(extra))
             {
                 if (string.IsNullOrEmpty(dir)) continue;
                 foreach (var n in names) { string p; try { p = Path.Combine(dir.Trim('"'), n); } catch { continue; } if (File.Exists(p)) return p; }   // Windows PATH entries may be quoted or odd
             }
-            if (windows) return null;
-            var root = Path.Combine(home, "Library/Application Support/Claude/claude-code");
-            if (!Directory.Exists(root)) return null;
-            return Directory.GetDirectories(root)
-                .OrderByDescending(d => Version.TryParse(Path.GetFileName(d), out var v) ? v : new Version(0, 0))
-                .SelectMany(d => Directory.GetDirectories(d).Select(h => Path.Combine(h, "claude.app/Contents/MacOS/claude")))
-                .FirstOrDefault(File.Exists);
+            // 2. the Claude desktop app's own Claude Code (it keeps versions in its folder): the newest one found
+            // (only its claude-code folders: the desktop app's own exe on Windows is also named claude.exe)
+            var appDirs = windows
+                ? new[] { Path.Combine(appData, "Claude", "claude-code"), Path.Combine(local, "Claude", "claude-code"), Path.Combine(local, "AnthropicClaude", "claude-code") }
+                : new[] { Path.Combine(home, "Library/Application Support/Claude/claude-code") };
+            foreach (var root in appDirs)
+            {
+                if (!Directory.Exists(root)) continue;
+                try
+                {
+                    var found = Directory.EnumerateFiles(root, windows ? "claude.exe" : "claude", SearchOption.AllDirectories)
+                        .Where(f => windows || f.Contains("/MacOS/") || f.Contains("/bin/"))
+                        .OrderByDescending(f => File.GetLastWriteTimeUtc(f)).FirstOrDefault();
+                    if (found != null) return found;
+                }
+                catch { }
+            }
+            // 3. the Claude Code extension of VS Code (or Cursor, Windsurf) carries its own Claude Code: the newest one
+            foreach (var editor in new[] { ".vscode", ".vscode-insiders", ".cursor", ".windsurf" })
+            {
+                var ext = Path.Combine(home, editor, "extensions");
+                if (!Directory.Exists(ext)) continue;
+                try
+                {
+                    var found = Directory.GetDirectories(ext, "anthropic.claude-code-*").OrderByDescending(Directory.GetLastWriteTimeUtc)
+                        .SelectMany(d => Directory.EnumerateFiles(d, windows ? "claude.exe" : "claude", SearchOption.AllDirectories))
+                        .FirstOrDefault(f => !f.Contains("node_modules"));
+                    if (found != null) return found;
+                }
+                catch { }
+            }
+            // 3. Node version managers (nvm): their folders aren't on Unity's PATH
+            if (!windows)
+                try
+                {
+                    var nvm = Path.Combine(home, ".nvm/versions/node");
+                    if (Directory.Exists(nvm))
+                    {
+                        var f = Directory.GetDirectories(nvm).Select(d => Path.Combine(d, "bin/claude")).Where(File.Exists).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
+                        if (f != null) return f;
+                    }
+                }
+                catch { }
+            // 4. macOS: ask the person's own shell (where `claude` works in their terminal)
+            if (!windows)
+                try
+                {
+                    var psi = new ProcessStartInfo("/bin/zsh", "-lic \"command -v claude\"") { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+                    using var p = Process.Start(psi);
+                    p.StandardInput.Close();
+                    var read = p.StandardOutput.ReadToEndAsync();
+                    if (!read.Wait(5000)) { try { p.Kill(); } catch { } }
+                    else foreach (var line in read.Result.Split('\n').Select(l => l.Trim()).Reverse())   // rc files may print things too: the path is a line of its own
+                        if (line.StartsWith("/") && File.Exists(line)) return line;
+                }
+                catch { }
+            return null;
         }
 
         // ── model names and subscription limits ──

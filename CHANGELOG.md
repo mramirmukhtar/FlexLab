@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.23 — 2026-12-01
+- FlexLab AI finds Claude Code wherever it is installed: the VS Code extension (also Cursor, Windsurf), the Claude desktop app, the native installer, npm or nvm, or wherever `claude` works in your terminal. Before, a Claude Code that came with the VS Code extension wasn't found.
+
 ## 0.6.22 — 2026-12-01
 - FlexLab AI no longer tells the agent to hurry: no "be quick", "answer in 2–4 lines", "one check", "don't investigate" and no turn limit. How careful it is follows your model and effort setting; FlexLab only gives it the tools (checks in the running game, the scene map, the check helpers) and explains them.
 - The agent enters Play itself when a check needs the game running.
