@@ -20,7 +20,7 @@ namespace FlexLab.Live
         {
             try
             {
-                var sb = new StringBuilder("Project facts from the open editor (current — no need to look these up):\n");
+                var sb = new StringBuilder("Project facts from the open editor (current, from the editor):\n");
                 var rp = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
                 bool inputSystem = AppDomain.CurrentDomain.GetAssemblies().Any(a => a.GetName().Name == "Unity.InputSystem");
                 sb.Append($"- Unity {Application.unityVersion}, {(rp ? rp.GetType().Name : "Built-in render pipeline")}, " +
@@ -29,7 +29,7 @@ namespace FlexLab.Live
                 var layers = Enumerable.Range(0, 32).Select(i => (i, n: LayerMask.LayerToName(i))).Where(x => x.n.Length > 0 && !builtIn.Contains(x.n)).Select(x => $"{x.i} {x.n}").ToList();
                 if (layers.Count > 0) sb.Append("- project layers: " + string.Join(", ", layers) + "\n");
                 var rules = RuleFiles();
-                if (rules.Count > 0) sb.Append("- the project's rules and the docs they point to — read all you need of them in ONE message: " + string.Join(", ", rules) + "\n");
+                if (rules.Count > 0) sb.Append("- the project's rules and the docs they point to: " + string.Join(", ", rules) + "\n");
                 var cam = Camera.main;
                 if (cam) sb.Append($"- main camera: {(global::Hot.PathOf(cam.gameObject))} at {V(cam.transform.position)} looking {V(cam.transform.forward)}\n");
 

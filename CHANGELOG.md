@@ -1,5 +1,9 @@
 # What's new in FlexLab
 
+## 0.6.22 — 2026-12-01
+- FlexLab AI no longer tells the agent to hurry: no "be quick", "answer in 2–4 lines", "one check", "don't investigate" and no turn limit. How careful it is follows your model and effort setting; FlexLab only gives it the tools (checks in the running game, the scene map, the check helpers) and explains them.
+- The agent enters Play itself when a check needs the game running.
+
 ## 0.6.21 — 2026-12-01
 - Fixed: Edit under a message threw "Index was out of range" (the chat changed while it was being drawn).
 - The buttons under a message show what they do on hover (and why when they can't now), like Claude Code.

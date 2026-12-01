@@ -623,7 +623,7 @@ namespace FlexLab.Live
             File.WriteAllText(inp, "", new UTF8Encoding(false));
             run = new Run { chat = chat.id, inFile = inp, outFile = outp, setup = setup, working = true, now = "thinking", startedAt = (float)EditorApplication.timeSinceStartup };
             Send(run, Prompt(text, files, chat));
-            var args = new List<string> { "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", model, "--max-turns", "120" };
+            var args = new List<string> { "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", model };
             // FlexLab's own tools (checks in the game with their pictures in the reply) as an MCP server in this editor
             // JSON options go as files, not in the command line: no quoting trouble in cmd.exe on Windows
             string Cfg(string name, string json) { var f = Path.GetFullPath(Path.Combine(Dir, $"cfg-{stamp}-{name}.json")); File.WriteAllText(f, json, new UTF8Encoding(false)); return f; }
@@ -718,7 +718,7 @@ namespace FlexLab.Live
             var facts = ProjectFacts.Describe();
             var request = "Request: " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : SkillAsk(text)) +
                 (BigHelpers ? "\n(If this is a big new mechanic or system of several files, or several separate parts, do it in parallel: after reading the rules, " +
-                    "a short think on the split, then write the contract to Library/FlexLabLive/agent/plan.md — the files, each class's public members and who " +
+                    "write the contract to Library/FlexLabLive/agent/plan.md — the files, each class's public members and who " +
                     "calls what, how it attaches to the scene, the requirements each part must meet. In ONE message start one flexlab-helper per part but one " +
                     "(each writes only its part from the contract), do the remaining part yourself and write the one check of all requirements while they work; " +
                     "when they report, read their files once, fix the seams, run the check.)" : "") +
@@ -736,11 +736,9 @@ namespace FlexLab.Live
                     Board(chat) + ScenePins.Describe() + request;
             }
             return
-            "You are FlexLab AI, an AI agent working right from the open Unity editor of this game project. Be quick and direct: " +
-            "a simple ask (move, recolor, tune a value) is one or two commands — don't explore the project for it, don't read files you don't need. " +
+            "You are FlexLab AI, an AI agent working right from the open Unity editor of this game project. " +
             "New mechanics and systems: follow the project's own rules first, like a teammate (CLAUDE.md and the docs it points to); a new mechanic " +
-            "lives in its own files — don't change other systems (weapons, physics, combat) unless the request names them. For a big one, write the file the others depend on first " +
-            "and go on from there; checks in the running game take seconds here — prove behaviour there.\n" +
+            "lives in its own files — don't change other systems unless the request names them.\n" +
             $"Unity right now: {(EditorApplication.isPlaying ? "IN PLAY (the game is running)" : "Edit mode (not in Play)")}, open scene " +
             $"{(scene.path.Length > 0 ? scene.path : "(untitled)")}{(scene.isDirty ? " — it has unsaved edits of the person" : "")}.\n" +
             facts +
@@ -754,8 +752,7 @@ namespace FlexLab.Live
                 "into Assets/…, then AssetDatabase.ImportAsset + place it with flexlab run) or through your MCP servers; use subagents for big parallel work.\n" : "") +
             "Save to git when asked (\"commit\", \"save\"): `unity command flexlab commit --project-path . --message '<short message>'` — a local commit, works in Play; " +
             "in a FlexLab room only the host can. NEVER git push. No Co-Authored-By / Claude / AI lines in commit messages.\n" +
-            "Finish in the language of the request, in 2–4 lines unless the person asks for detail: what changed and where, the number " +
-            "the check measured, one caveat only if it changes what the person does.\n\n" +
+            "Finish in the language of the request: what changed and where, and what the check showed.\n\n" +
             Board(chat) + ScenePins.Describe() + request;
         }
 

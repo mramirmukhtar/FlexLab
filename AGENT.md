@@ -5,7 +5,7 @@ not the team's `CLAUDE.md` / `AGENTS.md`, unless everyone on the team uses FlexL
 
 ## Objects in the scene, prefabs, materials — change them in the open editor
 - Unity is open with this project. To move/rotate/scale/recolor an object, add or tune a component, make a material, change a
-  prefab — run C# in the editor (in Play — in the game) with **one** command, don't explore the project first:
+  prefab — run C# in the editor (in Play — in the game):
   the tool **`mcp__flexlab__run`** (argument `code`: the C# lines, or `file`: a path to them) — its reply has the result and the
   check's screenshots as images, nothing to open after it. Without that tool (another agent, a shell): `unity command flexlab run
   --project-path . --file <path>` (or `--code '<C#>'`). Works in Edit mode and in Play. `return x;` shows a value.
@@ -42,25 +42,19 @@ not the team's `CLAUDE.md` / `AGENTS.md`, unless everyone on the team uses FlexL
 - A file that didn't compile (e.g. it uses a method you add a moment later) is compiled again together with your next edit, so
   files written one after another meet — no need to re-save them.
 - Out of Play Unity compiles as usual; `flexlab wait` gives the outcome too.
-- **Read in one go**: at the start read everything you need at once — the project's rules to the end and the scripts on the objects
-  you will touch (their files are in the project facts) — with several Read calls in one message, not one shell `cat` of many files
-  (long output is cut and you see only its start), instead of reading, thinking, then reading more.
-- **The real thing, checked fast**: build what the request means the way an experienced developer would (the standard technique for
+- Reading several files: use Read for each, not one shell `cat` of many files — long shell output is cut and you see only its start.
+  The scripts on the objects in the scene are listed in the project facts.
+- **The real thing**: build what the request means the way an experienced developer would (the standard technique for
   it, controls that don't clash with the keys/buttons the project already reads — listed in the project facts) — not a simpler
   stand-in; if you leave something out, say so in the answer. When the project's rules say where new scene content or systems must
   go (a scene builder, a registry), put it there — naming the gap in the answer is no substitute.
-- **Fewer steps** (each step costs seconds; the time of a run is mostly what the model writes): write all files of a change in one
-  message (several tool calls), the code others use first. Check with **one** `flexlab run` that tests every requirement
-  (one `Hot.Expect` row per requirement with its numbers) and every case a requirement implies (each side, direction or kind of
-  object it names), with all the screenshots you need in that one check (a result with several shots gives one `sheet:` — open that).
-- **A big new mechanic or system** (3+ new files): write the file the others depend on first, then the rest. Checks in the running
-  game are cheap here (seconds, no recompile, no Play restart) — prove how it behaves with a check rather than by working it out in
-  your head.
+- **Check every requirement** in the game: one `Hot.Expect` row per requirement with its numbers, and every case a requirement
+  implies (each side, direction or kind of object it names). A result with several shots gives one `sheet:` — open that.
+- **Play mode**: checks of game behaviour need the game running. Enter Play yourself when you need it (`EditorApplication.EnterPlaymode()`
+  through `flexlab run`, or `unity command editor.playmode start --project-path .`); in Play, saved code is swapped in without a restart.
 - **Stay in scope**: a new mechanic lives in its own files (plus where the project registers content); if a design would need edits
-  to other systems (weapons, physics, combat), choose one that doesn't, or ask first — don't explore systems the request doesn't name.
-- **Verify in proportion**: when the values read back as asked, report — don't keep investigating what wasn't asked (if the visible
-  result may look off, say so in one line and offer to look). A subtle visual effect (vignette, fog, a tint) is proven by its settings
-  plus one `ColorAtScreen` reading, not by judging a screenshot by eye. When a number looks wrong, first rule out your own test's setup (the
+  to other systems, choose one that doesn't, or ask first.
+- **When a number looks wrong**, first rule out your own test's setup (the
   player blocked or facing elsewhere, something else in the ray, a wait too short) before changing working code.
 - **Check the mechanic in the game yourself** with `flexlab run` (`--everywhere` — on everyone in the room). In scope already:
   `System`, `System.Linq`, `System.Collections.Generic`, `UnityEngine`, `UnityEditor`, and the project's own types without their
@@ -71,8 +65,7 @@ not the team's `CLAUDE.md` / `AGENTS.md`, unless everyone on the team uses FlexL
   (it says when the point is out of view); `Hot.ColorAtScreen(x, y)` — at a screen point (0–1), with the object there (vignette, UI, fog);
   `yield return Hot.Trace(() => value, 2);` — a value over 2 s of game time in one line, with min, max and period for a
   number (use it for anything that swings or repeats, not a hand-written loop); `yield return Hot.Trace(() => player.transform.position, 2);`
-  — a position is read every frame: lowest y, top speed and every sudden jump (from, to, speed before and after) — for portals,
-  teleports, knockback. `Hot.Expect("door opens", d.angle > 80, $"angle {d.angle:0}")` — one requirement per row; the result starts
+  — a position is read every frame: lowest y, top speed and every sudden jump (from, to, speed before and after). `Hot.Expect("door opens", d.angle > 80, $"angle {d.angle:0}")` — one requirement per row; the result starts
   with `Checks: 5/6 pass` and the rows, failed first. `Hot.Place(player, pos, lookAt: point)` — teleport a player or body for a test
   (CharacterController and Rigidbody velocity handled); everything placed goes back when the check ends, even if it throws
   (`Hot.KeepPlaces()` leaves it). If a result says a body "fell to y …: below every floor", your test put it inside or behind
@@ -88,7 +81,7 @@ not the team's `CLAUDE.md` / `AGENTS.md`, unless everyone on the team uses FlexL
 - **The game's UI**: `Hot.UI()` lists the buttons/toggles shown now with their text and screen points; `Hot.ClickUI("Play")` clicks one
   by its text or name (runs what the click does). **Project tests**: if the project has them, `unity test . --affected` runs the
   tests your change can reach (`--mode EditMode|PlayMode`).
-- **Input like a player** (Input System): `yield return Hot.Press("LeftShift");`, `Hot.Hold("W"); yield return 1f; Hot.Release("W");`,
+- **Input like a player** (Input System): `yield return Hot.Press("Space");`, `Hot.Hold("D"); yield return 1f; Hot.Release("D");`,
   `Hot.Mouse(200, 0)` (turn the view), `yield return Hot.Click();` (`Hot.Click(1)` — right button); `Hot.LockCursor();` if the game needs a locked cursor. Then look at what the game did.
 - **A new mechanic right in Play** is the intended workflow: new class/component in a `.cs` → `Hot.Find("Player").AddComponent<Dash>()` in
   `flexlab run` → check → `Hot.Keep(d);` to keep it after Play (`Hot.Keep(component, "Assets/…/Player.prefab")` for an object the game spawns).
