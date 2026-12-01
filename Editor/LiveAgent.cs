@@ -1370,38 +1370,39 @@ namespace FlexLab.Live
 
     /// The agent window — a tab next to the Inspector (like the chat in Claude / Cursor). Chats on the left, "+" for a new one.
     /// Everything is drawn by hand.
-    /// Unity rebuilds the window layout when a maximized Play ends; if scripts reload at that moment (FlexLab applies the Play
-    /// edits then) it can't find this window's type and drops it ("Invalid editor window … Failed to load"). FlexLab AI notes
-    /// that its window was open and opens it again, docked as before, once Unity is back in Edit mode.
+    /// Unity takes the window away in some layouts: a maximized view (Play Maximized, a maximized Scene view) hides the docked
+    /// windows, and if scripts reload while the layout is rebuilt (a Play restart, FlexLab applying Play edits) Unity can't find this
+    /// window's type and drops it ("Invalid editor window … Failed to load"). FlexLab AI remembers that the window is wanted while it
+    /// is open and opens it again, docked as before, as soon as nothing is maximized and Unity isn't switching Play or compiling.
+    /// Only the person closing it (no maximize, no Play switch around) forgets it.
     [InitializeOnLoad]
     static class AgentWindowKeeper
     {
         const string Key = "FlexLab.Live.AgentWindowWasOpen";
+        static double next, changedAt = -100;
+        static bool seenOpen;   // open at the previous look, in a plain layout
         static AgentWindowKeeper()
         {
-            EditorApplication.playModeStateChanged += s =>
-            {
-                if (s == PlayModeStateChange.ExitingEditMode || s == PlayModeStateChange.ExitingPlayMode)
-                    SessionState.SetBool(Key, SessionState.GetBool(Key, false) || EditorWindow.HasOpenInstances<LiveAgentWindow>());
-                if (s == PlayModeStateChange.EnteredEditMode) Later(2);
-            };
-            if (!EditorApplication.isPlayingOrWillChangePlaymode) Later(3);   // after a script reload
+            EditorApplication.playModeStateChanged += _ => changedAt = EditorApplication.timeSinceStartup;
+            changedAt = EditorApplication.timeSinceStartup;   // after a script reload: as after a switch
+            EditorApplication.update += Look;
         }
-        static void Later(double seconds)
+        static void Look()
         {
-            var at = EditorApplication.timeSinceStartup + seconds;
-            void Tick()
-            {
-                if (EditorApplication.timeSinceStartup < at) return;
-                EditorApplication.update -= Tick;
-                if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling || !SessionState.GetBool(Key, false)) return;
-                SessionState.SetBool(Key, false);
-                if (EditorWindow.HasOpenInstances<LiveAgentWindow>()) return;
-                var inspector = typeof(Editor).Assembly.GetType("UnityEditor.InspectorWindow");
-                var w = inspector != null ? EditorWindow.GetWindow<LiveAgentWindow>("FlexLab AI", false, inspector) : EditorWindow.GetWindow<LiveAgentWindow>("FlexLab AI", false);
-                w.minSize = new Vector2(280, 300);
-            }
-            EditorApplication.update += Tick;
+            var now = EditorApplication.timeSinceStartup;
+            if (now < next) return;
+            next = now + 0.5;
+            bool open = EditorWindow.HasOpenInstances<LiveAgentWindow>();
+            bool maximized = Resources.FindObjectsOfTypeAll<EditorWindow>().Any(w => w && w.maximized);
+            bool switching = EditorApplication.isPlayingOrWillChangePlaymode != EditorApplication.isPlaying || EditorApplication.isCompiling || now - changedAt < 2;
+            if (open) { SessionState.SetBool(Key, true); seenOpen = !maximized && !switching; return; }
+            bool closedByPerson = seenOpen && !maximized && !switching;
+            seenOpen = false;
+            if (closedByPerson) { SessionState.SetBool(Key, false); return; }
+            if (!SessionState.GetBool(Key, false) || maximized || switching) return;
+            var inspector = typeof(Editor).Assembly.GetType("UnityEditor.InspectorWindow");
+            var w = inspector != null ? EditorWindow.GetWindow<LiveAgentWindow>("FlexLab AI", false, inspector) : EditorWindow.GetWindow<LiveAgentWindow>("FlexLab AI", false);
+            w.minSize = new Vector2(280, 300);
         }
     }
 

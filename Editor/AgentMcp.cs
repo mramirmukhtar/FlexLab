@@ -434,14 +434,16 @@ namespace FlexLab.Live
             // in Play, an edit that can't apply to the running game (a changed base class, an edited generic class, new struct fields…):
             // restart Play first and run the check on the fresh game — the agent doesn't have to notice it
             // (once per such edit: its status line carries its time, so the same one never restarts twice)
-            if (c0 != null && await Main(() => EditorApplication.isPlaying && HotReload.StatusText().Split('\n')[0] is var st && st.Contains(" RESTART ")
+            // the person postponed that restart: no restart now, the prompt comes back once and the result says the game runs old code
+            var postponed = c0 != null ? await Main(RestartPrompt.AgentRun) : null;
+            if (postponed == null && c0 != null && await Main(() => EditorApplication.isPlaying && HotReload.StatusText().Split('\n')[0] is var st && st.Contains(" RESTART ")
                     && st != SessionState.GetString("FlexLab.Live.RestartedFor", "")))
             {
                 var why = await Main(() => { var st = HotReload.StatusText().Split('\n')[0]; SessionState.SetString("FlexLab.Live.RestartedFor", st); return st.Trim(); });
                 return await await Main(() => AgentPlay.StartRun(a, c0, id0, "FlexLab restarted Play first — the last edit can't apply to the running game: " + why, state: "restart"));
             }
             await oneCheck.WaitAsync();
-            try { return AgentCompile.WithNote(await RunCheck(code, (bool?)a["fresh"] ?? false, (string)a["name"]), note); } finally { oneCheck.Release(); }
+            try { return AgentCompile.WithNote(AgentCompile.WithNote(await RunCheck(code, (bool?)a["fresh"] ?? false, (string)a["name"]), note), postponed); } finally { oneCheck.Release(); }
         }
 
         // run {recheck:true}: the kept checks again, resumed and paused like a run

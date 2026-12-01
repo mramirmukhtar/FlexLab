@@ -1,5 +1,10 @@
 # What's new in FlexLab
 
+## 0.6.26 — 2026-12-01
+- Install is simpler: the repository is public, so Unity's Package Manager → Add package from git URL works without a GitHub login. FlexLab AI uses the Claude Code you already have (VS Code, the Claude app or a terminal).
+- "Game restart needed" shows above everything, in any layout (Game, Scene or FlexLab AI maximized), and still restarts on time when Unity isn't in front. A changed Awake/Start/OnEnable or field default of an object already in the game now counts as a reason to restart. "Not now" keeps you playing; the agent keeps working and knows those checks wait for the restart.
+- The FlexLab AI window comes back after any maximized view or restart.
+
 ## 0.6.25 — 2026-12-01
 - FlexLab AI is faster on everyday tasks: it stays in Play while it checks (paused between checks, left at the end of the request), compiles before it checks, and gets the project's facts up front. On six small tasks: 527 s instead of 727 s, all six verified in the game.
 - Fewer, clearer tools: `run` also reruns kept checks, changes Play and runs the project's own Unity tests (`tests: editmode/playmode`).

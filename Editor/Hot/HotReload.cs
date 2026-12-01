@@ -496,14 +496,50 @@ namespace FlexLab.Live.Hot
             }
             return sb.ToString();
         }
+        // instance field initializers per class (`float speed = 5;` at class level, not static/const): objects already made keep the old values
+        static HashSet<string> Defaults(string text)
+        {
+            var found = new HashSet<string>(); var classes = new Stack<(string name, int depth)>(); string next = null; int depth = 0;
+            foreach (var raw in text.Split('\n'))
+            {
+                var line = System.Text.RegularExpressions.Regex.Replace(raw.Split(new[] { "//" }, StringSplitOptions.None)[0], @"\s+", " ").Trim();
+                if (classes.Count > 0 && depth == classes.Peek().depth + 1 && line.EndsWith(";") && !line.Contains("=>")
+                    && System.Text.RegularExpressions.Regex.IsMatch(line, @"^(\[[^\]]*\]\s*)*([\w<>\[\],.? ]+\s)\w+\s*=[^=]") && !System.Text.RegularExpressions.Regex.IsMatch(line, @"\b(static|const)\b"))
+                    found.Add(classes.Peek().name + "|" + line);
+                var c = System.Text.RegularExpressions.Regex.Match(line, @"\bclass\s+(\w+)");
+                if (c.Success) next = c.Groups[1].Value;
+                foreach (var ch in line)
+                    if (ch == '{') { if (next != null) { classes.Push((next, depth)); next = null; } depth++; }
+                    else if (ch == '}') { depth--; if (classes.Count > 0 && classes.Peek().depth == depth) classes.Pop(); }
+            }
+            return found;
+        }
         static void NoteStale(Type t, string what)
         {
             int live = 0;
-            try { if (typeof(UnityEngine.Object).IsAssignableFrom(t)) live = UnityEngine.Object.FindObjectsByType(t, FindObjectsInactive.Include, FindObjectsSortMode.None).Length; } catch { }
+            try
+            {
+                // only objects that really ran it: Start/OnEnable — enabled and active; Awake — active; field defaults — any
+                if (typeof(UnityEngine.Object).IsAssignableFrom(t))
+                    live = UnityEngine.Object.FindObjectsByType(t, FindObjectsInactive.Include, FindObjectsSortMode.None).Count(o =>
+                        what == "fields" || !(o is Component co) || (what == "Awake" ? co.gameObject.activeInHierarchy : !(co is Behaviour b) || b.isActiveAndEnabled));
+            }
+            catch { }
             if (live == 0) return;
             var key = t.Name + "." + what;
             stale[key] = (what, live);
         }
+        /// Stale start-up code is a restart reason (the same as RESTART): one line per class, then forgotten (once per edit).
+        static IEnumerable<string> StaleRestart()
+        {
+            var lines = stale.Select(kv => kv.Value.what == "fields"
+                ? $"field defaults of {kv.Key.Split('.')[0]} changed — objects already in the game keep the old values"
+                : $"{kv.Value.what}() of {kv.Key.Split('.')[0]} changed — objects already in the game ran the old one").ToList();
+            stale.Clear();
+            return lines;
+        }
+        /// The editor keeps ticking (and App Nap is off) while something must happen on time without focus — the restart countdown.
+        internal static void Wake() { BindPump(); NoNap(true); }
         static string StaleNote()
         {
             if (stale.Count == 0) return "";
@@ -836,10 +872,14 @@ namespace FlexLab.Live.Hot
             startupChanged.Clear();
             foreach (var p in pending)
                 if (prevText.TryGetValue(p, out var before) && before != null && sources.TryGetValue(p, out var after))
+                {
                     foreach (var life in new[] { "Awake", "Start", "OnEnable" })
                         if (Bodies(before, life) != Bodies(after, life))
                             foreach (System.Text.RegularExpressions.Match c in System.Text.RegularExpressions.Regex.Matches(after, @"\bclass\s+(\w+)"))
                                 startupChanged.Add(c.Groups[1].Value + "." + life);
+                    var d0 = Defaults(before); var d1 = Defaults(after);
+                    foreach (var d in d0.Except(d1).Concat(d1.Except(d0))) startupChanged.Add(d.Split('|')[0] + ".fields");
+                }
             undoingApplied = undoing; undoing = false; prevText.Clear();
             var files = pending.ToList(); pending.Clear();
             var label = string.Join(", ", files.Select(Path.GetFileName));
@@ -979,6 +1019,7 @@ namespace FlexLab.Live.Hot
                     if (net && !latest.Values.Contains(nt) && NetBridge() == null)
                         restart.Add($"{nt.Name}: new network class — the FlexLab bridge to FishNet did not compile, so networked RPC/SyncVar work after restarting Play");
                 }
+                restart.AddRange(StaleRestart());
                 Applied++;
                 foreach (var f in files) sinceRun[f] = restart.Count > 0 ? "applied, part only after restarting Play" : "applied";
                 Status = $"✓ {label}: {methods} methods in {types} classes" + (newTypes > 0 ? $", {newTypes} new classes" : "") + $" · {sw.ElapsedMilliseconds} ms";
@@ -1149,6 +1190,7 @@ namespace FlexLab.Live.Hot
                     if ((m.Name == "Awake" || m.Name == "Start" || m.Name == "OnEnable") && startupChanged.Contains(orig.Name + "." + m.Name)) NoteStale(orig, m.Name);
                 }
             }
+            if (startupChanged.Contains(orig.Name + ".fields")) NoteStale(orig, "fields");
             // Constructors of network objects (FishNet) are left alone: the generator adds to them.
             if (!Networked(orig))
                 foreach (var c in orig.GetConstructors(All))

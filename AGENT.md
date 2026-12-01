@@ -49,9 +49,10 @@ topic (read only the topic you need).
   half a second; the game stands paused between your checks and each `run` resumes it; FlexLab leaves this Play when your request
   ends. An edit that can't apply to the running game makes `run` restart Play by itself. A component's own motion or timing can also
   be checked without Play, on a copy in a preview scene (`EditorSceneManager.NewPreviewScene()`) stepped at a fixed dt.
-- **Restart Play** (`run {play:"restart"}`) when the game doesn't follow new start-up code (Awake, Start, OnEnable, field defaults
-  don't rerun for objects already in the game) or looks stuck, before changing more code; and once before saying a mechanic works
-  if you edited start-up code or made many edits — the final check runs on the fresh game.
+- **Restart Play**: a changed Awake/Start/OnEnable or field default of a component already in the game makes your next `run` restart
+  Play once by itself; restart it yourself (`run {play:"restart"}`) only when the game looks stuck. A result that starts "The game still
+  runs the old …: the person postponed the restart" means they're busy in the game: keep working, don't trust checks of that code and
+  don't restart; it applies at their restart or when your request ends.
 - **When a number looks wrong**, first rule out your test's setup (player blocked or facing elsewhere, something else in the ray,
   a wait too short) before changing working code.
 - In a check: `System`, `System.Linq`, `System.Collections.Generic`, `UnityEngine`, `UnityEditor` and the project's own types without

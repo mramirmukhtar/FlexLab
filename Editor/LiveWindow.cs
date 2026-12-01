@@ -115,7 +115,7 @@ namespace FlexLab.Live
             if (fl.text != null && Banner(ref y, x, cw, Orange, fl.update ? "Update FlexLab to match the room" : "Teammates run other FlexLab versions", fl.text, fl.update ? "Update" : null) == 0) FlexUpdate.Update();
             if (FlexSetup.Busy) Banner(ref y, x, cw, Orange, "Installing…", FlexSetup.Note);
             else if (FlexSetup.Now.Count > 0) { if (Banner(ref y, x, cw, Orange, "FlexLab AI needs " + string.Join(" and ", FlexSetup.Now), FlexSetup.Note.Length > 0 ? FlexSetup.Note : "Changes the open scene — about a minute", "Install") == 0) FlexSetup.Install(); }
-            else if (FlexSetup.ClaudeMissing && Banner(ref y, x, cw, Orange, "FlexLab AI needs Claude Code", "The Claude app or Claude Code, signed in to your subscription", "Get it") == 0) Application.OpenURL("https://claude.ai/download");
+            else if (FlexSetup.ClaudeMissing && Banner(ref y, x, cw, Orange, "FlexLab AI didn't find your Claude Code", "Open your Claude Code (VS Code, the Claude app or a terminal) once and sign in", "Look again") == 0) LiveAgent.Recheck();
 
             // ── FlexLab AI: the one main action ──
             var ai = new Rect(x, y, cw, 56);

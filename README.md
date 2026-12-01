@@ -5,18 +5,14 @@ at once, with no commits or pulls in the middle of work. Editor only: the game, 
 
 
 ## Install (once, ~2 minutes)
-You need access to the GitHub repository `mramirmukhtar/FlexLab` (ask the owner) and Unity 6000.3+.
+Unity 6000.3+ and git (Windows: `winget install --id Git.Git -e`; macOS has it). The repository is public — no GitHub login needed.
 1. **Easiest — ask your Claude Code**, in the game project: *"Install FlexLab from https://github.com/mramirmukhtar/FlexLab into this
    project"*. It follows [INSTALL.md](INSTALL.md): adds the package, the rules for agents, the Unity CLI, runs the self-check.
 2. **Or by hand**: Unity → Window → Package Manager → **+** → *Add package from git URL* →
    `https://github.com/mramirmukhtar/FlexLab.git` → Add. The **FlexLab** menu appears.
-   FlexLab then checks what FlexLab AI still needs — the Unity CLI and `com.unity.pipeline` (it changes the open scene through
-   them) — and asks to install them (**Install**, about a minute); the same button stays in FlexLab until they're there.
-   "Authentication failed"? Install GitHub CLI (`brew install gh` / `winget install GitHub.cli`), run `gh auth login`, then
-   `gh auth setup-git`, and Add again.
-3. FlexLab → **FlexLab** → *Check that everything works* (~15 s).
-4. FlexLab AI needs Claude Code signed in to your Claude subscription: run `claude` once in a terminal (on macOS the Claude
-   desktop app is enough; on Windows install Claude Code itself).
+   FlexLab may offer the optional Unity CLI and `com.unity.pipeline` (**Install**, about a minute).
+3. FlexLab → **FlexLab** → **FlexLab AI**. It uses the Claude Code you already have — the VS Code extension, the Claude app or a
+   terminal `claude` — signed in to your Claude subscription. FlexLab checks itself once after install.
 
 **Updates**: when a new version is out, the FlexLab window shows **Update FlexLab** with what changed — click it; Unity downloads
 it and reloads scripts, then shows "Updated to … — what's new" once (all versions: [CHANGELOG.md](CHANGELOG.md)). No GitHub access? The owner can send the package folder:
