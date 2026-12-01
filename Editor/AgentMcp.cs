@@ -183,12 +183,12 @@ namespace FlexLab.Live
             else if ((string)ev["tool_input"]?["notebook_path"] is string np) files.Add(np);
             else if ((string)ev["tool_input"]?["command"] is string cmd && System.Text.RegularExpressions.Regex.IsMatch(cmd, @"sed\s+-i|perl\s+-[a-z]*i|python|(?<![0-9&])>>?\s*(?!/dev/null|&)\S|\btee\b|<<|\bmv\b|\bcp\b|\brm\b"))
                 foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(cmd, @"(?:[\w./~-]*/)?(?:Assets|Packages|ProjectSettings)/[^\s'"";|&<>()]+\.\w+"))
-                    files.Add(Path.IsPathRooted(m.Value) ? m.Value : Path.Combine(cwd, m.Value));
+                    try { files.Add(Path.IsPathRooted(m.Value) ? m.Value : Path.Combine(cwd, m.Value)); } catch { }   // command text: Windows throws on odd characters
             string reply = "";   // nothing: the call goes ahead
             foreach (var file in files.Distinct())
             {
                 if (reply.Length > 0) break;
-                var full = Path.GetFullPath(file);
+                string full; try { full = Path.GetFullPath(file); } catch { continue; }   // not a path Windows can take: nothing to hold
                 var (me, other, task) = await Main(() => LiveAgent.Owners(session, full));
                 lock (claims)
                 {

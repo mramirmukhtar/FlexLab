@@ -156,7 +156,7 @@ namespace FlexLab.Live
             foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator).Concat(extra))
             {
                 if (string.IsNullOrEmpty(dir)) continue;
-                foreach (var n in names) { var p = Path.Combine(dir, n); if (File.Exists(p)) return p; }
+                foreach (var n in names) { string p; try { p = Path.Combine(dir.Trim('"'), n); } catch { continue; } if (File.Exists(p)) return p; }   // Windows PATH entries may be quoted or odd
             }
             if (windows) return null;
             var root = Path.Combine(home, "Library/Application Support/Claude/claude-code");
@@ -739,7 +739,8 @@ namespace FlexLab.Live
             "You are FlexLab AI, an AI agent working right from the open Unity editor of this game project. Be quick and direct: " +
             "a simple ask (move, recolor, tune a value) is one or two commands — don't explore the project for it, don't read files you don't need. " +
             "New mechanics and systems: follow the project's own rules first, like a teammate (CLAUDE.md and the docs it points to); a new mechanic " +
-            "lives in its own files — don't change other systems (weapons, physics, combat) unless the request names them.\n" +
+            "lives in its own files — don't change other systems (weapons, physics, combat) unless the request names them. For a big one, write the file the others depend on first " +
+            "and go on from there; checks in the running game take seconds here — prove behaviour there.\n" +
             $"Unity right now: {(EditorApplication.isPlaying ? "IN PLAY (the game is running)" : "Edit mode (not in Play)")}, open scene " +
             $"{(scene.path.Length > 0 ? scene.path : "(untitled)")}{(scene.isDirty ? " — it has unsaved edits of the person" : "")}.\n" +
             facts +
@@ -780,7 +781,7 @@ namespace FlexLab.Live
                 if (File.Exists(more)) File.Copy(more, moreCopy, true);
                 var rules = Path.GetFullPath(Path.Combine(Dir, "agent-rules.md"));
                 // from the rules themselves on (the top tells a person how to copy them — not for the agent)
-                var all = File.ReadAllText(f); var at = all.IndexOf("## Objects in the scene", StringComparison.Ordinal);
+                var all = File.ReadAllText(f); var at = all.IndexOf("\n## Objects in the scene", StringComparison.Ordinal) + 1;
                 File.WriteAllText(rules, (at > 0 ? all.Substring(at) : all) + (File.Exists(more) ? $"\n`AGENT-MORE.md` is at `{moreCopy}`.\n" : ""));
                 return rules;
             }
@@ -899,7 +900,7 @@ namespace FlexLab.Live
             if (others.Count == 0 && team.Count == 0) return "";
             return "Other FlexLab AI agents are working in this project right now — don't change their files; if your task needs one, do the rest first or say so:\n" +
                 string.Join("\n", others.Select(r => $"- chat “{All[r.chat].Title}”: " + (AgentMcp.FilesOf(r.chat) is var f && f.Length > 0 ? "changing " + string.Join(", ", f.Select(x => Path.GetFileName(x))) : "no files changed yet"))
-                    .Concat(team.GroupBy(t => t.who).Select(g => $"- {g.Key}'s FlexLab AI (teammate in the room): changing " + string.Join(", ", g.Select(t => Path.GetFileName(t.file)))))) + "\n\n";
+                    .Concat(team.GroupBy(t => t.who).Select(g => $"- {g.Key}'s FlexLab AI (teammate in the room): changing " + string.Join(", ", g.Select(t => FlexSystem.FileName(t.file)))))) + "\n\n";
         }
 
         // a chat refused a file another chat holds: it is continued as soon as that chat finishes
@@ -1153,7 +1154,7 @@ namespace FlexLab.Live
         /// An agent step in plain words.
         public static string Describe(string tool, JObject input)
         {
-            string F(string key) => Path.GetFileName((string)input?[key] ?? "");
+            string F(string key) => FlexSystem.FileName((string)input?[key] ?? "");   // agent text: no Path call (Windows throws on odd characters)
             string S(string key, int max = 40) => Short(((string)input?[key] ?? "").Replace('\n', ' ').Trim(), max);
             switch (tool)
             {
@@ -1196,7 +1197,7 @@ namespace FlexLab.Live
                 : cmd.Contains("hot-status") || cmd.Contains("run-result") ? "reads the check result" : null;
             // files written with a heredoc (the check's own agent-run.txt is part of the check)
             var written = Regex.Matches(cmd, @"(?:^|[\s;&])(?:cat|tee)\b[^\n]*?>\s*['""]?([^\s'""<>|&;]+)").Cast<Match>()
-                .Select(m => Path.GetFileName(m.Groups[1].Value)).Where(f => f != "agent-run.txt").Distinct().ToList();
+                .Select(m => FlexSystem.FileName(m.Groups[1].Value)).Where(f => f != "agent-run.txt").Distinct().ToList();
             var part = Regex.Split(cmd.Trim(), @"\s*(?:&&|\|\||;|\n)\s*").Select(p => p.Trim()).FirstOrDefault(p => p.Length > 0 && !Regex.IsMatch(p, @"^cd(\s|$)")) ?? "";
             var first = written.Count > 0 && cmd.Contains("<<") ? "writes " + string.Join(", ", written.Take(3)) + (written.Count > 3 ? "…" : "")
                 : flex != null && cmd.Contains("agent-run.txt") ? null : DescribePart(part, cmd);
@@ -1207,7 +1208,7 @@ namespace FlexLab.Live
 
         static string DescribePart(string part, string cmd)
         {
-            string File1(string s) { var m = Regex.Match(s, @"(?:^|\s)([^\s'""<>|&;]+\.[A-Za-z0-9]{1,8})(?=['""]?(\s|$))"); return m.Success ? Path.GetFileName(m.Groups[1].Value) : "files"; }
+            string File1(string s) { var m = Regex.Match(s, @"(?:^|\s)([^\s'""<>|&;]+\.[A-Za-z0-9]{1,8})(?=['""]?(\s|$))"); return m.Success ? FlexSystem.FileName(m.Groups[1].Value) : "files"; }
             var w = part.Split(' ')[0];
             switch (w)
             {
@@ -1227,7 +1228,7 @@ namespace FlexLab.Live
                 case "python": case "python3":
                     // a script that rewrites a file: name it
                     var py = Regex.Match(cmd, @"['""]([^'""\s]+\.(?:cs|shader|hlsl|json|md|txt|uss|uxml|asmdef))['""]");
-                    return py.Success && cmd.Contains("open(") ? "edits " + Path.GetFileName(py.Groups[1].Value) : "runs a Python script";
+                    return py.Success && cmd.Contains("open(") ? "edits " + FlexSystem.FileName(py.Groups[1].Value) : "runs a Python script";
                 case "node": case "npx": case "npm": return "runs " + w;
                 case "sips": case "magick": case "convert": case "ffmpeg": return "processes an image or video";
                 case "open": return "opens " + File1(part);
@@ -1331,7 +1332,7 @@ namespace FlexLab.Live
             foreach (var p in paths)
             {
                 if (LiveAgent.IsObjectRef(p)) { if (!attach.Contains(p)) attach.Add(p); continue; }
-                var full = Path.GetFullPath(p);
+                string full; try { full = Path.GetFullPath(p); } catch { continue; }   // not a path (Windows throws on odd characters): skip it
                 if ((File.Exists(full) || Directory.Exists(full)) && !attach.Contains(full)) attach.Add(full);
             }
             Repaint();
@@ -1654,7 +1655,7 @@ namespace FlexLab.Live
                             var tex = Thumb(f); if (tex == null) continue;
                             var tile = new Rect(px, y + 9 + th, 160, 90);
                             if (Paint) GUI.DrawTexture(tile, tex, ScaleMode.ScaleAndCrop, true, 0, Color.white, 0, 7);
-                            if (GUI.Button(tile, new GUIContent("", "Open the picture"), GUIStyle.none)) Application.OpenURL("file://" + f);
+                            if (GUI.Button(tile, new GUIContent("", "Open the picture"), GUIStyle.none)) EditorUtility.OpenWithDefaultApp(f);   // not "file://" + a Windows path
                             px += 166;
                         }
                         break;
@@ -1669,7 +1670,8 @@ namespace FlexLab.Live
                         {
                             var t = rows[k].Split('\t'); if (t.Length < 2) continue;
                             var st = t[0]; var path = t[1]; float ry = y + 24 + k * 18;
-                            var rel = root.Length > 0 ? Path.GetRelativePath(project, Path.Combine(root, path)).Replace('\\', '/') : path;
+                            var rel = path;   // drawn every repaint: a path Windows can't take (an old card with git's "quoted" name) must not break the chat
+                            if (root.Length > 0) try { rel = Path.GetRelativePath(project, Path.Combine(root, path)).Replace('\\', '/'); } catch { }
                             var mark = st == "A" ? "+" : st == "D" ? "−" : st == "↶" ? "↶" : "•";
                             GUI.Label(new Rect(full.x + 12, ry, 14, 18), mark, sStep);
                             var nr = new Rect(full.x + 28, ry, cw - 120, 18);

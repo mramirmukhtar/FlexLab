@@ -483,7 +483,7 @@ namespace FlexLab.Live
                     if (sw > 0)
                     {
                         var ss = new GUIStyle(sSideSub) { fontSize = 11, alignment = TextAnchor.MiddleRight, normal = { textColor = other ? Orange : muted } };
-                        var sn = Path.GetFileNameWithoutExtension(where);
+                        var sn = FlexSystem.FileName(where); if (sn.LastIndexOf('.') > 0) sn = sn.Substring(0, sn.LastIndexOf('.'));   // a teammate's scene path: no Path call (Windows throws on odd characters)
                         GUI.Label(new Rect(x + cw - bw - sw - 6, y, sw, 20), new GUIContent(Fit(sn, ss, sw), where), ss);
                     }
                     if (other && Pill(new Rect(x + cw - bw, y + 1, bw, 19), "Open", false)) LiveSession.OpenScene(where);
@@ -564,7 +564,7 @@ namespace FlexLab.Live
             S("Dictation through Groq (off — Chrome, words appear live)", FlexDictation.GroqOn, v => FlexDictation.GroqOn = v);
             if (FlexDictation.GroqOn)
             {
-                var gk = Field(new Rect(x + 6, y + 4, cw - 6, 46), "Groq key for dictation (stays on this computer, never in git)", FlexDictation.GroqKey, true);
+                var gk = Field(new Rect(x + 6, y + 4, cw - 6, 46), "Your own Groq key (optional — a built-in one is used without it; stays on this computer)", FlexDictation.GroqKey, true);
                 if (gk != FlexDictation.GroqKey) FlexDictation.GroqKey = gk;
                 y += 54;
             }

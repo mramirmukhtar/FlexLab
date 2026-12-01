@@ -1,5 +1,11 @@
 # What's new in FlexLab
 
+## 0.6.20 — 2026-12-01
+- Fixed (Windows): more places where the chat could break on unusual characters — file names with Cyrillic in the changed-files card, quoted folders in PATH, scene paths of teammates, paths in the agent's commands.
+- Report a problem and error reports now go straight to the FlexLab team from anyone — no GitHub login or tools needed.
+- Settings: your own Groq key is optional (a built-in one is used without it).
+- The agent's rules no longer tell it how much to think — that is what the effort setting is for (low/medium for quick work, high/xhigh for careful work).
+
 ## 0.6.19 — 2026-12-01
 - Fixed (Windows): the FlexLab AI chat broke with "Illegal characters in path" after attaching a scene object.
 - Under each message, like Claude Code: when it was sent, **Fork from here** (a new chat from that point; this one stays as it is), **Rewind** (the conversation, the files, or both, back to before the message), **Edit** (change the message and send it again), **Copy**.

@@ -133,6 +133,14 @@ function run(argv){
             }
         }
 
+        /// The last part of a path, like Path.GetFileName but plain string work: on Windows Path.* throws on '|', '<', '"', a new line…
+        /// (scene object refs, a teammate's paths, an agent's command text have them).
+        public static string FileName(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return path ?? "";
+            return path.Substring(path.LastIndexOfAny(new[] { '/', '\\' }) + 1);
+        }
+
         // by the name only (no Path call: on Windows it throws on '|', '<'… and an attached scene object "obj:…|…" has them)
         public static bool IsImage(string path)
         {

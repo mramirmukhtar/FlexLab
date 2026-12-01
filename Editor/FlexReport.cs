@@ -105,22 +105,18 @@ namespace FlexLab.Live
             Status = "sending errors…"; Changed?.Invoke();
             sending = Task.Run(() =>
             {
-                if (gh == null) return "not sent yet: GitHub CLI isn't installed (gh) — kept, will try again";
-                string r;
+                if (gh == null && Token.Length == 0) return "not sent yet — kept, will try again";
                 if (issue > 0 && issueDay == day)
                 {
-                    var (code, outp) = Run(gh, cwd, $"issue comment {issue} --repo {repo} --body-file -", body.ToString());
-                    if (code != 0) return "not sent yet: " + Short(outp.Trim(), 160) + " — kept, will try again";
-                    r = outp;
+                    var err = Comment(gh, cwd, repo, issue, body.ToString());
+                    if (err != null) return "not sent yet: " + err + " — kept, will try again";
                 }
                 else
                 {
-                    var (code, outp) = Run(gh, cwd, $"issue create --repo {repo} --title \"[FlexLab errors] {Clean(project)} · {Clean(who)} · {day}\" --body-file -", body.ToString());
-                    if (code != 0) return "not sent yet: " + Short(outp.Trim(), 160) + " — kept, will try again";
-                    var num = System.Text.RegularExpressions.Regex.Match(outp, @"/issues/(\d+)").Groups[1].Value;
-                    int.TryParse(num, out issue);
+                    var (num, err) = NewIssue(gh, cwd, repo, $"[FlexLab errors] {Clean(project)} · {Clean(who)} · {day}", body.ToString());
+                    if (err != null) return "not sent yet: " + err + " — kept, will try again";
+                    issue = num;
                     lock (gate) { store.issue = issue; store.issueDay = day; }
-                    r = outp;
                 }
                 lock (gate)
                 {
@@ -147,13 +143,10 @@ namespace FlexLab.Live
             var title = "[FlexLab feedback] " + Clean(Short(text.Trim().Split('\n')[0], 70)) + " · " + Clean(who);
             return Task.Run(() =>
             {
-                if (gh == null)
-                {
-                    Directory.CreateDirectory(Dir); File.WriteAllText(Path.Combine(Dir, $"feedback-{DateTime.Now:yyyyMMdd-HHmmss}.md"), title + "\n\n" + body);
-                    return "saved, not sent: install GitHub CLI (gh) and sign in — then it goes";
-                }
-                var (code, outp) = Run(gh, cwd, $"issue create --repo {repo} --title \"{title}\" --body-file -", body.ToString());
-                return code == 0 ? "sent — thank you! " + outp.Trim() : "not sent: " + Short(outp.Trim(), 200);
+                var (num, err) = NewIssue(gh, cwd, repo, title, body.ToString());
+                if (err == null) return $"sent — thank you! (#{num})";
+                Directory.CreateDirectory(Dir); File.WriteAllText(Path.Combine(Dir, $"feedback-{DateTime.Now:yyyyMMdd-HHmmss}.md"), title + "\n\n" + body);
+                return "saved, not sent yet (" + err + ") — check the internet and press Send again";
             });
         }
 
@@ -164,12 +157,58 @@ namespace FlexLab.Live
                    $"FlexLab {pkg?.version ?? "?"} · {(EditorApplication.isPlaying ? "in Play" : "Edit mode")}{(LiveSession.Active ? " · in a room" : "")}";
         }
 
+        // FlexLab's own token that can only open issues in the FlexLab repository: reports go out from anyone, no GitHub login
+        // needed (stored turned around, not as plain text). Empty — the person's GitHub CLI login is used.
+        const string Shared = "V1JWQTgwblZVWUtPTlFZRzhaS3IxcmphbXhnc2JBM1dtaGVlRHo5WkI2akRRY0o3WGtDSEZtTWN3Q0pfbzNZUkdZb3o3djM3MElTUDJXN0ExMV90YXBfYnVodGln";
+        static string Token { get { try { var k = Encoding.UTF8.GetString(Convert.FromBase64String(Shared)).ToCharArray(); Array.Reverse(k); return new string(k); } catch { return ""; } } }
+        static System.Net.Http.HttpClient http;
+
+        /// GitHub's REST API with FlexLab's token: (HTTP code, answer).
+        static (int, string) Api(string path, string json)
+        {
+            http ??= new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+            using var req = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, "https://api.github.com" + path) { Content = new System.Net.Http.StringContent(json, Encoding.UTF8, "application/json") };
+            req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", Token);
+            req.Headers.UserAgent.ParseAdd("FlexLab"); req.Headers.Accept.ParseAdd("application/vnd.github+json");
+            try { using var res = http.SendAsync(req).GetAwaiter().GetResult(); return ((int)res.StatusCode, res.Content.ReadAsStringAsync().GetAwaiter().GetResult()); }
+            catch (Exception e) { return (-1, e.Message); }
+        }
+        static string J(string s) => Newtonsoft.Json.JsonConvert.ToString(s ?? "");
+
+        /// A new issue (title, body) → its number, or an error text. FlexLab's token first, else the person's GitHub CLI.
+        static (int num, string err) NewIssue(string gh, string cwd, string repo, string title, string body)
+        {
+            if (Token.Length > 0)
+            {
+                var (code, outp) = Api($"/repos/{repo}/issues", "{\"title\":" + J(title) + ",\"body\":" + J(body) + "}");
+                if (code == 201) { int.TryParse(System.Text.RegularExpressions.Regex.Match(outp, @"""number""\s*:\s*(\d+)").Groups[1].Value, out var n); return (n, null); }
+                if (gh == null) return (0, $"GitHub said {code}");
+            }
+            if (gh == null) return (0, "no way to send");
+            var (c2, o2) = Run(gh, cwd, $"issue create --repo {repo} --title \"{title}\" --body-file -", body);
+            if (c2 != 0) return (0, Short(o2.Trim(), 160));
+            int.TryParse(System.Text.RegularExpressions.Regex.Match(o2, @"/issues/(\d+)").Groups[1].Value, out var n2); return (n2, null);
+        }
+
+        static string Comment(string gh, string cwd, string repo, int issue, string body)
+        {
+            if (Token.Length > 0)
+            {
+                var (code, outp) = Api($"/repos/{repo}/issues/{issue}/comments", "{\"body\":" + J(body) + "}");
+                if (code == 201) return null;
+                if (gh == null) return $"GitHub said {code}";
+            }
+            if (gh == null) return "no way to send";
+            var (c2, o2) = Run(gh, cwd, $"issue comment {issue} --repo {repo} --body-file -", body);
+            return c2 == 0 ? null : Short(o2.Trim(), 160);
+        }
+
         internal static string Gh()
         {
             bool win = Application.platform == RuntimePlatform.WindowsEditor;
             var dirs = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
                 .Concat(win ? new[] { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "GitHub CLI") } : new[] { "/opt/homebrew/bin", "/usr/local/bin" });
-            foreach (var d in dirs) { if (string.IsNullOrEmpty(d)) continue; var p = Path.Combine(d, win ? "gh.exe" : "gh"); if (File.Exists(p)) return p; }
+            foreach (var d in dirs) { if (string.IsNullOrEmpty(d)) continue; string p; try { p = Path.Combine(d.Trim('"'), win ? "gh.exe" : "gh"); } catch { continue; } if (File.Exists(p)) return p; }   // Windows PATH entries may be quoted or odd
             return null;
         }
 

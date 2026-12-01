@@ -53,6 +53,9 @@ not the team's `CLAUDE.md` / `AGENTS.md`, unless everyone on the team uses FlexL
   message (several tool calls), the code others use first. Check with **one** `flexlab run` that tests every requirement
   (one `Hot.Expect` row per requirement with its numbers) and every case a requirement implies (each side, direction or kind of
   object it names), with all the screenshots you need in that one check (a result with several shots gives one `sheet:` — open that).
+- **A big new mechanic or system** (3+ new files): write the file the others depend on first, then the rest. Checks in the running
+  game are cheap here (seconds, no recompile, no Play restart) — prove how it behaves with a check rather than by working it out in
+  your head.
 - **Stay in scope**: a new mechanic lives in its own files (plus where the project registers content); if a design would need edits
   to other systems (weapons, physics, combat), choose one that doesn't, or ask first — don't explore systems the request doesn't name.
 - **Verify in proportion**: when the values read back as asked, report — don't keep investigating what wasn't asked (if the visible

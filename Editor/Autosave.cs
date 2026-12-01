@@ -135,7 +135,7 @@ namespace FlexLab.Live
             var now = Checkpoint("refs/flexlab/agent-now", "before revert");   // the current state, to see what differs
             if (now == null) return "the project isn't in git — nothing to revert to";
             var changed = new List<string>(); var added = new List<string>();
-            foreach (var l in Git(root, null, $"diff --name-status --no-renames {commit} {now}").outp.Split('\n'))
+            foreach (var l in Git(root, null, $"-c core.quotePath=false diff --name-status --no-renames {commit} {now}").outp.Split('\n'))
             {
                 var t = l.Split('\t'); if (t.Length < 2) continue;
                 (t[0].StartsWith("A") ? added : changed).Add(t[1]);
@@ -241,7 +241,8 @@ namespace FlexLab.Live
             if (!File.Exists(Index)) Git(root, env, "read-tree HEAD");
             Git(root, env, "add -A -- .");
             var now = Git(root, env, "write-tree").outp.Trim();
-            var o = Git(root, null, "diff --name-status --no-renames " + commit + " " + now + " --").outp;
+            // core.quotePath=false: a non-ASCII name comes as it is, not as "Assets/\320\242.cs" (the quotes break Path.* on Windows)
+            var o = Git(root, null, "-c core.quotePath=false diff --name-status --no-renames " + commit + " " + now + " --").outp;
             return o.Split('\n').Where(l => l.Contains('\t')).Select(l => l.Split('\t')).Select(a => (a[0], a[1])).ToList();
         }
 
@@ -304,7 +305,7 @@ namespace FlexLab.Live
                 using (new EditorGUILayout.HorizontalScope())
                 {
                     GUILayout.Label(st == "M" ? "changed" : st == "D" ? "deleted" : st == "A" ? "new" : st, EditorStyles.miniLabel, GUILayout.Width(60));
-                    GUILayout.Label(System.IO.Path.GetFileName(path), GUILayout.ExpandWidth(true));
+                    GUILayout.Label(FlexSystem.FileName(path), GUILayout.ExpandWidth(true));
                     if (GUILayout.Button("Restore", GUILayout.Width(70)))
                     {
                         Autosave.Snapshot("before restoring a file", wait: true);
