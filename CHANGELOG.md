@@ -1,5 +1,12 @@
 # What's new in FlexLab
 
+## 0.6.25 — 2026-12-01
+- FlexLab AI is faster on everyday tasks: it stays in Play while it checks (paused between checks, left at the end of the request), compiles before it checks, and gets the project's facts up front. On six small tasks: 527 s instead of 727 s, all six verified in the game.
+- Fewer, clearer tools: `run` also reruns kept checks, changes Play and runs the project's own Unity tests (`tests: editmode/playmode`).
+- With full access off, the agent asks on a card in the chat: Allow, Allow for this chat, or Deny.
+- The FlexLab window is simpler: the most used buttons first, Restore opens inside the window and shows what each save changed, the self-check runs by itself once per version, settings are folded into Advanced.
+- Chat: the list slides in over the chat and closes by its button, a click outside or Esc; message buttons show a clear hover card; "Fix this" appears only for errors in your project's files.
+
 ## 0.6.24 — 2026-12-01
 - FlexLab AI gets its own tools in Unity: **api** (a project class: members, docs, file:line, where it's used), **inspect** (an object or asset with its values, references, prefab overrides, and which lights reach it), **probe** (what a ray hits, floors, walls of a given size), **play** (enter/leave/restart Play and answer once the game runs), **recheck** (rerun the checks it wrote). Shader errors come back as soon as a shader is saved.
 - `run` compiles scripts saved outside Play by itself (no separate wait) and can run a check in Play from Edit mode (`play: true`).

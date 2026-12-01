@@ -1,18 +1,105 @@
-# FlexLab — details for an AI agent (read only the part you need)
+# FlexLab — details for an AI agent, by topic (read only the topic you need)
 
-## What can change in Play right away, and what needs RESTART
-- Right away: method and property bodies; new and removed fields, a field's type changed (the value starts over from the initializer);
+FlexLab AI gives one topic with the tool `mcp__flexlab__help {topic:"<name>"}`; without it, read that `## <name>` section here.
+
+## check-helpers — Hot.* helpers for checks, waits, check results
+- **Check the mechanic in the game yourself** with `flexlab run` (`--everywhere` — on everyone in the room). In scope already:
+  `System`, `System.Linq`, `System.Collections.Generic`, `UnityEngine`, `UnityEditor`, and the project's own types without their
+  namespace — write `Object.FindObjectsByType<Health>(…).Where(…)`, not fully qualified names. Helpers: `Hot.Find<T>()`, `Hot.All<T>()`,
+  `Hot.PathOf(go)`, `Hot.Say(x)`; **to see what you built: `Hot.Shot("name", target)`** — the object or point framed from the front,
+  side and above next to the game view, one image, without moving the player; `Hot.Shot("name")` — the game view as the player sees
+  it; `Hot.ColorAt(worldPoint)` — the colour the game camera shows there (materials, shaders) instead of hand-made pixel reads
+  (it says when the point is out of view); `Hot.ColorAtScreen(x, y)` — at a screen point (0–1), with the object there (vignette, UI, fog);
+  `yield return Hot.Trace(() => value, 2);` — a value over 2 s of game time in one line, with min, max and period for a
+  number (use it for anything that swings or repeats, not a hand-written loop); `yield return Hot.Trace(() => player.transform.position, 2);`
+  — a position is read every frame: lowest y, top speed and every sudden jump (from, to, speed before and after). `Hot.Expect("door opens", d.angle > 80, $"angle {d.angle:0}")` — one requirement per row; the result starts
+  with `Checks: 5/6 pass` and the rows, failed first. `Hot.Place(player, pos, lookAt: point)` — teleport a player or body for a test
+  (CharacterController and Rigidbody velocity handled); everything placed goes back when the check ends, even if it throws
+  (`Hot.KeepPlaces()` leaves it). If a result says a body "fell to y …: below every floor", your test put it inside or behind
+  geometry — fix the test, not the code. `Hot.Keep(x)` says what will be written after Play; the first result after Play starts
+  with `after Play: kept …` (or what failed); `yield return Hot.Film("name", 2);` — frames of
+  play as one image (only when the motion can't be read as numbers). Waits: `yield return 0.3f;` (game time), `yield return Hot.Until(() => cond, 3);`
+  (`Hot.Ok` — whether it came true), `yield return Hot.Step(5);` (exactly 5 frames; the game keeps running). Settle 0.2–0.3 s, measure
+  over ~0.5 s; wait for an outcome with `Hot.Until`, not a guessed number of frames. Private fields and new members are accessible.
+  `a ?? b` on Unity objects doesn't see destroyed/missing ones — use `a ? a : b`. A test walk goes where the facts' "free room"
+  allows; a check that moved the player or objects for a test puts them back (the result lists what it left moved). In a check that waits, `Hot.Shot` holds it until the picture is written, so it shows that moment. A result lists the
+  console's errors/warnings since the previous check (fix those your code causes) and releases keys a check left held. If the result
+  says the game is frozen (no frames ran), repeat the check.
+- **Check results.** Every `run` result in Play ends with what the world did while the check ran, apart from its own lines: objects
+  made and destroyed, objects that jumped more than 0.5 m in a frame, bodies that left every floor, input the game got (and, per key
+  FlexLab sent, which input actions it fired or that nothing visibly followed), with times. Its last line lists the `.cs` files saved
+  since the previous check: applied, failed (first error) or pending.
+- `run` takes `name` (keep the check for this Play) and `fresh: true` (put the scene back to the savepoint first). `run {recheck:true,
+  names?}` reruns kept checks against the current code and returns one table of their `Hot.Expect` rows, marking rows that changed.
+- `Hot.Save()` / `Hot.Restore()` save and put back transforms, parents, active flags, Rigidbody velocities and which objects exist.
+  `yield return Hot.Walk(player, toward: point | dir: direction, seconds, until: () => …)` walks the player with real keys and reports
+  path, distance, speeds, jumps, stalls, what is in the way, facing and grounded; `yield return Hot.Launch(body, from, velocity, seconds)`
+  does the same for a thrown Rigidbody. `Hot.Set("name", v)` / `Hot.Var<T>("name", fallback)` keep values between checks until Play ends.
+  `Hot.ColorAt` gives the on-screen colour, the material's colour without post-processing, and how much one pixel covers there.
+- **Project tests**: if the project has them, `unity test . --affected` runs the tests your change can reach (`--mode EditMode|PlayMode`).
+
+## input — simulating a player's keys, mouse and clicks
+- **Input like a player** (Input System): `yield return Hot.Press("Space");`, `Hot.Hold("D"); yield return 1f; Hot.Release("D");`,
+  `Hot.Mouse(200, 0)` (turn the view), `yield return Hot.Click();` (`Hot.Click(1)` — right button); `Hot.LockCursor();` if the game needs a locked cursor. Then look at what the game did.
+- `Hot.Press`/`Hold`/`Release` take `LeftMouse`, `RightMouse`, `MiddleMouse`.
+- A `run` result in Play lists the input the game got and, per key FlexLab sent, which input actions it fired or that nothing visibly followed.
+
+## ui — the game's UI in checks
+- **The game's UI**: `Hot.UI()` lists the buttons/toggles shown now with their text and screen points; `Hot.ClickUI("Play")` clicks one
+  by its text or name (runs what the click does).
+
+## materials-assets — materials, shared assets, data, shaders
+- Material: `r.sharedMaterial` (never `r.material`). A material, ScriptableObject or prefab other scenes/prefabs use too (the scene
+  map marks it "shared: also in …"; `Hot.Users(asset)` lists every user) — change a copy for the objects asked about, unless the person
+  asked to change it everywhere, and say which: `var m = new Material(r.sharedMaterial) { color = Color.black };`
+  `AssetDatabase.CreateAsset(m, AssetDatabase.GenerateUniqueAssetPath("<folder of the old material>/Name.mat")); r.sharedMaterial = m;`.
+- Balance usually lives in data (`.asset`, `.json`) — FlexLab reloads changed data in the game right away; change it through
+  `flexlab run`, not as text.
+- After you save a `.shader`, `.hlsl` or `.cginc`, its compile errors come back with the write.
+- `inspect {target:"Assets/…/X.mat"}` lists a material's shader properties; `inspect {target, lights:true}` or `{point:[x,y,z]}` lists the
+  lights that reach it (intensity, colour, attenuation there, shadow, culling), those that don't and why, the ambient light and the
+  post-processing that changes final colours.
+
+## prefabs-keep — keeping Play changes, prefabs, new mechanics in Play
+- Play: after the change `Hot.Keep(go)` — its values go back onto the scene object after Play (objects/components created in Play too).
+  `Hot.Keep(x)` says what will be written after Play; the first result after Play starts with `after Play: kept …` (or what failed).
+- **A new mechanic right in Play** is the intended workflow: new class/component in a `.cs` → `Hot.Find("Player").AddComponent<Dash>()` in
+  `flexlab run` → check → `Hot.Keep(d);` to keep it after Play (`Hot.Keep(component, "Assets/…/Player.prefab")` for an object the game spawns).
+- A class made in Play works in the scene right away, but can't go into a prefab or asset file until Unity compiles it after Play: build
+  the object in the scene and `Hot.Keep(go, "Assets/…/X.prefab")` — after Play FlexLab saves it as that prefab (new, or into the existing one).
+- New fields in Play aren't serialized: set defaults in code (`float spread = 0.5f;`).
+
+## hot-reload — what changes in Play right away, what needs RESTART, start-up code
+- If Unity is in Play — just save the `.cs`: FlexLab swaps the code in the running game (and for teammates) within ~0.5 s.
+  `flexlab run` applies saved code first and puts its outcome on top when it isn't OK — no separate wait needed before a check.
+  Outcome only: `unity command flexlab wait --project-path .` → `kind`: OK / ERROR (fix and save again) / RESTART (part needs a Play restart:
+  `flexlab restart`, then `flexlab wait`; if it says the person postponed it, don't restart again) / ROLLBACK (the edit flooded the game
+  with errors and was undone — fix and save). Other commands: `flexlab status`, `flexlab undo`, `flexlab shot --name n` (Game view → .png).
+- In Play right away: method bodies, new and removed fields (static too), new methods, properties, classes, components, Unity messages,
+  overrides, interfaces. Only these need RESTART: a changed base class, editing an existing generic class, new fields in a struct,
+  `[Replicate]`/`[Reconcile]`, a Unity/FishNet/.NET interface added to an existing class.
+- In detail, right away: method and property bodies; new and removed fields, a field's type changed (the value starts over from the initializer);
   new methods, properties, classes and components (`AddComponent<New>()`); new Unity messages (`Update`, `Awake`, `Start`, `OnEnable`,
   `OnDestroy`, `OnTrigger…`, `OnCollision…`, `OnMouse…`) — also on already created objects (new `Awake`/`Start` run on them once);
   a new `override` / `virtual`; **a new interface** on an existing class (`is`, `as`, `GetComponent<I>()` work); nested, partial,
   internal classes; new generic classes (`Pool<T>`); FishNet RPC logic, `[Server]`/`[Client]`, **new RPCs**.
 - Via `RESTART` (`flexlab restart`, Play restarts in ~5–15 s and the game state comes back): changing the base class; editing an existing
   generic class; new fields in a `struct`; `[Replicate]`/`[Reconcile]`; Unity/FishNet/.NET interfaces (`IPointerClickHandler`…) on an existing class.
+  An edit that can't apply to the running game makes `run` restart Play by itself and check on the fresh game; the result says so.
+- A file that didn't compile (e.g. it uses a method you add a moment later) is compiled again together with your next edit, so
+  files written one after another meet — no need to re-save them.
+- **In Play, code that runs once when an object starts** (Awake, Start, OnEnable, field defaults, data built at start-up — rules,
+  lookups, connections) doesn't run again for objects already in the game; a result says so after such an edit. If the game doesn't
+  follow your new code, or its state looks stuck after many edits, restart Play (`mcp__flexlab__run {play:"restart"}`) and check
+  again before changing more code. If it works after the restart, the code was fine — don't change it further.
 - Coroutines already running finish with the old code. New fields show in the Inspector in the "New in Play" block.
+- New fields in Play aren't serialized: set defaults in code (`float spread = 0.5f;`).
+- **Play mode**: enter Play yourself when you need it (`mcp__flexlab__run {play:"on"}`, `run {play:true}` with code, `EditorApplication.EnterPlaymode()`
+  through `flexlab run`, or `unity command editor.playmode start --project-path .`); in Play, saved code is swapped in without a restart.
 - Safety nets: a loop that spins > 5 s in one frame or recursion deeper than 3000 is stopped with an exception (`GAME_ERROR`); Unity doesn't hang.
 - `Hot.Shot` / `Hot.Film` don't capture in Unity without graphics (`-nographics`) — they return the reason; check with numbers instead.
 
-## Network code (FishNet) in Play
+## network — FishNet code in Play
 - A new `SyncVar<T>` and new RPCs in an **existing** network component work right away. A **brand-new** `NetworkBehaviour` works right away
   as a component and over the network.
 - A new network object in Play — not `ServerManager.Spawn` of your own object (FishNet: "invalid prefabId"), but:
@@ -22,7 +109,31 @@
 - `flexlab run --everywhere` — the same check on everyone in the room, answers by name ("did the door open for the guest too?").
 - `VERSION: <name> has a different <file>` in the status — a teammate doesn't have your edit yet: wait before testing networking.
 
-## Without the Unity CLI (`com.unity.pipeline` missing): files
+## team — working in a FlexLab room with teammates
+- An object a teammate holds can't be changed — your value edits are put back. Check first: `Hot.HeldBy(go)` → their name or null;
+  if held, tell the person who holds it instead of changing it.
+- In Play, saved code goes to teammates too; `SHARE: …` in the status says what wasn't sent (code goes to the room only when it
+  compiles and doesn't throw). `flexlab run --everywhere` runs a check on everyone in the room.
+- Saving: in a room only the host can commit.
+
+## tools — FlexLab AI's own MCP tools in detail
+- `mcp__flexlab__api` — a project class before using or extending it: `{types:["GunTool"]}` gives its base, members with signatures,
+  docs and file:line, derived types and the scene objects that carry it (also classes changed or added in Play); `{find:"GunTool.Fire"}`
+  gives one declaration and its body.
+- `mcp__flexlab__inspect` — how an object or asset is really set up: `{target:"Player/CameraPivot"}` or `{target:"Assets/…/X.mat"}`
+  gives components with their values, where references point, children, the prefab and its overrides (a camera: URP data and
+  Volume overrides).
+- `mcp__flexlab__probe` — measure the level: `{rays:[{from:[x,y,z], dir:[x,y,z]}]}` says what each ray hits and how much flat surface,
+  floor and free space is around it; `{surfaces:{minW:1.2, minH:2, facing:"wall", standable:true}}` lists walls or floors with that
+  much clear flat area, nearest first.
+- `mcp__flexlab__run` without code — `{play:"on"|"off"|"restart"}` enters, leaves or restarts Play and answers once the game is running,
+  with the console errors from startup; `{recheck:true, names?}` reruns kept checks; `{}` gives the last code edit's outcome and whether
+  the game is in Play. `run {play:true}` with code from Edit mode enters Play and runs the check (`play:"restart"` with code: on a fresh
+  game); the game stays on (paused between checks) until your request ends.
+- `inspect {target, lights:true}` or `{point:[x,y,z]}` lists the lights that reach it (intensity, colour, attenuation there, shadow,
+  culling), those that don't and why, the ambient light and the post-processing that changes final colours.
+
+## no-cli — without the Unity CLI (`com.unity.pipeline` missing): files
 - Run C#: write `Library/FlexLabLive/run.cs` → result in `Library/FlexLabLive/run-result.txt` (`OK`/`ERROR`, lines `say:`, `log:`, `return:`;
   the first line has `game frames: N`). On everyone in the room: `run-all.cs` → `run-all-result.txt`.
 - After saving a `.cs`, wait 2 s and read the first line of `Library/FlexLabLive/hot-status.txt`:
@@ -33,7 +144,7 @@
   `GAME_ERROR (Nx): … — Assets/File.cs:line` — the game fails there after the edit (`also before the edit` — not yours).
 - Undo the last code edit: an empty file `Library/FlexLabLive/undo`.
 
-## Other programs (Blender, Maya, audio…)
+## other-programs — Blender, Maya, audio (ffmpeg, sox)
 - Use them through their command line, no window: Blender `/Applications/Blender.app/Contents/MacOS/Blender -b --python make.py`
   (Windows: `"C:\Program Files\Blender Foundation\Blender <ver>\blender.exe" -b --python make.py`) exporting `.fbx`/`.glb` into `Assets/…`;
   Maya `mayapy`; sound `ffmpeg`/`sox`; or the person's MCP servers. Then in `flexlab run`: `AssetDatabase.ImportAsset(path)`,

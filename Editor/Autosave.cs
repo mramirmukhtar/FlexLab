@@ -14,7 +14,7 @@ namespace FlexLab.Live
     /// Autosave to git without touching your work: a snapshot of all project files (like `git add -A`, respecting .gitignore and Git LFS)
     /// is written to a hidden ref refs/flexlab/autosave/<name> through its own temporary index; branch, index and commits stay as they are.
     /// Every N minutes if something changed, and also on leaving Play, restart, connection loss, closing Unity.
-    /// The "Restore from autosave" window (a button in FlexLab): snapshots, what differs from now, restore a file or everything.
+    /// "Restore" in the FlexLab window (RestorePanel): the saved moments, what changed in each, restore a file or everything.
     [InitializeOnLoad]
     public static class Autosave
     {
@@ -224,13 +224,25 @@ namespace FlexLab.Live
         }
 
         // ── restore ──
-        public struct Save { public string commit, when, msg; }
+        /// A moment the project was saved: when, why, and the files that changed since the save before it (status A/M/D, path).
+        public class Moment { public string commit, when, why; public List<(string st, string path)> files = new(); }
 
-        public static List<Save> List(int max = 100)
+        /// The saves under reff (Ref; read it on the main thread), newest first, each with what changed since the one before; a save that changed nothing is left out.
+        public static List<Moment> History(string reff, int max = 200)
         {
-            if (!FindRepo()) return new List<Save>();
-            var o = Git(root, null, $"log -n {max} --format=%H%x09%ci%x09%s {Ref} --").outp;
-            return o.Split('\n').Where(l => l.Contains('\t')).Select(l => l.Split('\t')).Select(a => new Save { commit = a[0], when = a[1], msg = a.Length > 2 ? a[2] : "" }).ToList();
+            var list = new List<Moment>();
+            if (!FindRepo()) return list;
+            var o = Git(root, null, $"-c core.quotePath=false log -n {max} --no-renames --name-status --format=%x01%H%x09%ci%x09%s {reff} --").outp;
+            foreach (var block in o.Split('\x01'))
+            {
+                var lines = block.Split('\n');
+                if (!lines[0].Contains('\t')) continue;
+                var a = lines[0].Split('\t');
+                var m = new Moment { commit = a[0], when = a[1], why = a.Length > 2 ? a[2] : "" };
+                foreach (var l in lines.Skip(1)) { var t = l.Split('\t'); if (t.Length >= 2 && t[0].Length > 0) m.files.Add((t[0].Substring(0, 1), t[1].Trim())); }
+                if (m.files.Count > 0) list.Add(m);
+            }
+            return list;
         }
 
         /// How a snapshot differs from what is on disk now (project files only).
@@ -258,14 +270,27 @@ namespace FlexLab.Live
         }
     }
 
-    /// "Restore from autosave": a plain list of snapshots, what changed since then, restore a file or everything.
-    public class RestoreWindow : EditorWindow
+    /// "Restore", inline in the FlexLab window under its buttons: the moments the project was saved automatically, each with what
+    /// changed then; open one to restore a file as it was at that moment, or everything (asks first). The project as it is now is
+    /// saved before any restore, so a restore can be undone from the same list.
+    public class RestorePanel
     {
-        List<Autosave.Save> saves; int sel = -1; List<(string status, string path)> diff; Vector2 s1, s2;
+        EditorWindow host; Task<List<Autosave.Moment>> loading; List<Autosave.Moment> moments;
+        int shown = 10; string open, done = ""; float height = 160; bool allFiles;
 
-        static void Open() => GetWindow<RestoreWindow>("Restore").Load();
-
-        public void Load() { saves = Autosave.List(); sel = -1; diff = null; minSize = new Vector2(380, 360); }
+        public void Start(EditorWindow w) { host = w; done = ""; Load(); EditorApplication.update += Poll; }
+        public void Stop() => EditorApplication.update -= Poll;
+        void Load()
+        {
+            if (Autosave.Root.Length == 0) { moments = new List<Autosave.Moment>(); return; }   // the git root is found here, on the main thread
+            var reff = Autosave.Ref; loading = Task.Run(() => Autosave.History(reff));
+        }
+        void Poll()
+        {
+            if (loading == null || !loading.IsCompleted) return;
+            moments = loading.IsFaulted ? new List<Autosave.Moment>() : loading.Result; loading = null;
+            if (host) host.Repaint();
+        }
 
         static string When(string iso)
         {
@@ -273,53 +298,133 @@ namespace FlexLab.Live
             var day = t.Date == DateTime.Today ? "today" : t.Date == DateTime.Today.AddDays(-1) ? "yesterday" : t.ToString("d MMM", System.Globalization.CultureInfo.InvariantCulture);
             return day + " " + t.ToString("HH:mm");
         }
+        /// Why the save was made, as one small word.
         static string Why(string msg)
         {
-            var p = msg.Split('·'); return p.Length > 2 ? p[2].Trim() : msg;
+            var p = msg.Split('·'); var r = p.Length > 2 ? p[2].Trim() : msg;
+            return r.StartsWith("every ") ? "" : r == "left Play" ? "after Play" : r == "closing Unity" ? "Unity closed" : r == "by hand" ? "by hand"
+                : r.StartsWith("before restoring") ? "before a restore" : r == "room edits" ? "team" : r;
+        }
+        static List<(string st, string path)> Shown(Autosave.Moment m) { var l = m.files.Where(f => !f.path.EndsWith(".meta")).ToList(); return l.Count > 0 ? l : m.files; }
+        /// "3 files: Player.cs, Level.unity +1"
+        static string Summary(Autosave.Moment m)
+        {
+            var f = Shown(m); var names = f.Take(2).Select(x => FlexSystem.FileName(x.path));
+            return (f.Count == 1 ? "1 file: " : f.Count + " files: ") + string.Join(", ", names) + (f.Count > 2 ? " +" + (f.Count - 2) : "");
         }
 
-        void OnGUI()
+        /// Draws the panel at (x, y), w wide; returns its bottom.
+        public float Inline(float x, float y, float w)
         {
-            if (saves == null) Load();
-            GUILayout.Space(8);
-            GUILayout.Label("Restore from autosave", new GUIStyle(EditorStyles.boldLabel) { fontSize = 15 });
-            GUILayout.Label("Project snapshots are made automatically (every 2 min, on leaving Play, on closing Unity). Your git and branch stay as they are.", EditorStyles.wordWrappedMiniLabel);
-            using (new EditorGUILayout.HorizontalScope())
+            FlexUI.Box(new Rect(x, y, w, height), FlexUI.field, 12); FlexUI.Frame(new Rect(x, y, w, height), FlexUI.line, 12);
+            float y0 = y; x += 14; w -= 28; y += 12;
+            GUI.Label(new Rect(x, y, w, 22), "Restore", new GUIStyle(FlexUI.sTitle) { fontSize = 14 });
+            float nw = FlexUI.PillWidth("Save now", 20);
+            if (FlexUI.Pill(new Rect(x + w - nw, y - 2, nw, 26), "Save now", false, "Save the project as it is now, to come back to later")) { Autosave.Snapshot("by hand", wait: true); Load(); }
+            y += 26;
+            var about = new GUIStyle(FlexUI.sSideSub) { fontSize = 11, wordWrap = true };
+            const string aboutText = "Go back to how the project was at an earlier moment — if something broke and you hadn't committed.";
+            float ah = about.CalcHeight(new GUIContent(aboutText), w);
+            GUI.Label(new Rect(x, y, w, ah), aboutText, about);
+            y += ah + 10;
+
+            var say = new GUIStyle(FlexUI.sMuted) { fontSize = 12, wordWrap = true };
+            if (Autosave.Root.Length == 0) { GUI.Label(new Rect(x, y, w, 34), "This project isn't in git, so nothing is saved automatically.", say); y += 36; }
+            else if (moments == null) { GUI.Label(new Rect(x, y, w, 20), "Reading the saves…", say); y += 24; }
+            else if (moments.Count == 0) { GUI.Label(new Rect(x, y, w, 34), $"No saves yet — the first one appears within {Autosave.Minutes} min.", say); y += 36; }
+            else
             {
-                if (GUILayout.Button("Take a snapshot now", GUILayout.Height(24))) { Autosave.Snapshot("by hand", wait: true); Load(); }
-                if (GUILayout.Button("Refresh", GUILayout.Height(24), GUILayout.Width(90))) Load();
-            }
-            if (saves.Count == 0) { EditorGUILayout.HelpBox(Autosave.Last.Length > 0 ? Autosave.Last : "No snapshots yet. The first one appears in a couple of minutes.", MessageType.Info); return; }
-            GUILayout.Space(6);
-            GUILayout.Label("1. Pick the moment to go back to:", EditorStyles.boldLabel);
-            s1 = EditorGUILayout.BeginScrollView(s1, GUILayout.Height(Mathf.Min(220, position.height * 0.4f)));
-            for (int i = 0; i < saves.Count; i++)
-                if (GUILayout.Toggle(sel == i, "  " + When(saves[i].when) + "   ·   " + Why(saves[i].msg), "Button", GUILayout.Height(22)) && sel != i) { sel = i; diff = Autosave.Diff(saves[i].commit); }
-            EditorGUILayout.EndScrollView();
-            if (sel < 0 || diff == null) return;
-            GUILayout.Space(6);
-            if (diff.Count == 0) { EditorGUILayout.HelpBox("Nothing has changed since then.", MessageType.Info); return; }
-            GUILayout.Label($"2. Files changed since {When(saves[sel].when)}: {diff.Count}", EditorStyles.boldLabel);
-            s2 = EditorGUILayout.BeginScrollView(s2);
-            foreach (var (st, path) in diff.ToList())
-                using (new EditorGUILayout.HorizontalScope())
+                for (int i = 0; i < Mathf.Min(shown, moments.Count); i++) y = Row(x, y, w, moments[i]);
+                if (moments.Count > shown)
                 {
-                    GUILayout.Label(st == "M" ? "changed" : st == "D" ? "deleted" : st == "A" ? "new" : st, EditorStyles.miniLabel, GUILayout.Width(60));
-                    GUILayout.Label(FlexSystem.FileName(path), GUILayout.ExpandWidth(true));
-                    if (GUILayout.Button("Restore", GUILayout.Width(70)))
-                    {
-                        Autosave.Snapshot("before restoring a file", wait: true);
-                        Autosave.RestoreFile(saves[sel].commit, path); AssetDatabase.Refresh(); diff = Autosave.Diff(saves[sel].commit);
-                    }
+                    y += 4;
+                    var more = "Show more"; float mw = FlexUI.PillWidth(more, 24);
+                    if (FlexUI.Pill(new Rect(x, y, mw, 26), more, false, "Show 10 older moments")) shown += 10;
+                    y += 30;
                 }
-            EditorGUILayout.EndScrollView();
-            if (GUILayout.Button($"Restore everything as it was {When(saves[sel].when)}", GUILayout.Height(30))
-                && EditorUtility.DisplayDialog("Restore everything", $"Restore {diff.Count} file(s) to {When(saves[sel].when)}?\nThe current state is saved first, so you can get it back.", "Restore", "Cancel"))
-            {
-                Autosave.Snapshot("before restoring everything", wait: true);
-                foreach (var (_, path) in diff) Autosave.RestoreFile(saves[sel].commit, path);
-                AssetDatabase.Refresh(); Load();
             }
+            if (done.Length > 0)
+            {
+                var ds = new GUIStyle(FlexUI.sSideSub) { fontSize = 11, wordWrap = true, normal = { textColor = FlexUI.green } };
+                float dh = ds.CalcHeight(new GUIContent(done), w);
+                GUI.Label(new Rect(x, y + 4, w, dh), done, ds); y += dh + 6;
+            }
+            y += 12;
+            if (FlexUI.Paint && Mathf.Abs(y - y0 - height) > 0.5f) { height = y - y0; if (host) host.Repaint(); }
+            return y0 + height;
+        }
+
+        /// One moment: its time and what changed then; open, its files (each restorable) and "Restore everything to this moment".
+        float Row(float x, float y, float w, Autosave.Moment m)
+        {
+            bool isOpen = open == m.commit;
+            var head = new Rect(x - 6, y, w + 12, 34);
+            bool hov = FlexUI.Over(head);
+            if (isOpen) FlexUI.Box(head, FlexUI.sel, 8); else if (hov) FlexUI.Box(head, FlexUI.hover, 8);
+            FlexUI.IconChevron(new Rect(x - 4, y + 9, 16, 16), hov || isOpen ? FlexUI.text : FlexUI.muted, isOpen);
+            var ts = new GUIStyle(FlexUI.sSideTitle) { fontSize = 12, alignment = TextAnchor.MiddleLeft };
+            var when = When(m.when); float tw = ts.CalcSize(new GUIContent(when)).x + 2;
+            GUI.Label(new Rect(x + 16, y, tw, 34), when, ts);
+            var why = Why(m.why); var ws = new GUIStyle(FlexUI.sSideSub) { fontSize = 10, alignment = TextAnchor.MiddleRight, normal = { textColor = FlexUI.faint } };
+            float ww = why.Length > 0 ? ws.CalcSize(new GUIContent(why)).x + 2 : 0;
+            if (ww > 0) GUI.Label(new Rect(x + w - ww, y, ww, 34), why, ws);
+            var ss = new GUIStyle(FlexUI.sSideSub) { fontSize = 11, alignment = TextAnchor.MiddleLeft };
+            float sx = x + 16 + tw + 10, sw = x + w - (ww > 0 ? ww + 10 : 0) - sx;
+            if (sw > 30) GUI.Label(new Rect(sx, y, sw, 34), FlexUI.Fit(Summary(m), ss, sw), ss);
+            EditorGUIUtility.AddCursorRect(head, MouseCursor.Link);
+            if (GUI.Button(head, new GUIContent("", isOpen ? "Hide the files" : "What changed then, and restore it"), GUIStyle.none)) { open = isOpen ? null : m.commit; allFiles = false; }
+            y += 36;
+            if (!isOpen) return y;
+
+            // its files: what happened to each at that moment, and a button to get that version back
+            var files = Shown(m);
+            foreach (var (st, path) in allFiles ? files : files.Take(8))
+            {
+                var r = new Rect(x + 16, y, w - 16, 28);
+                var (tag, c, tip) = st == "A" ? ("added", FlexUI.green, "Made at this moment") : st == "D" ? ("deleted", FlexUI.bad, "Deleted at this moment — restoring it deletes it now")
+                    : ("edited", FlexUI.warn, "Changed at this moment — restoring it puts this version back");
+                var tgs = new GUIStyle(FlexUI.sBtn) { fontSize = 10, alignment = TextAnchor.MiddleCenter, normal = { textColor = c } };
+                var tr = new Rect(r.x, r.y + 6, 52, 16);
+                FlexUI.Box(tr, new Color(c.r, c.g, c.b, 0.15f), 8);
+                GUI.Label(tr, new GUIContent(tag, tip), tgs);
+                var one = w < 360 ? "Restore" : "Restore this file"; float ow = FlexUI.PillWidth(one, 18);   // narrow: the file name keeps its room
+                var name = FlexSystem.FileName(path); var ns = new GUIStyle(FlexUI.sSideTitle) { fontSize = 11, alignment = TextAnchor.MiddleLeft };
+                float nx = tr.xMax + 8, nmw = r.xMax - ow - 8 - nx;
+                GUI.Label(new Rect(nx, r.y, nmw, r.height), new GUIContent(FlexUI.Fit(name, ns, nmw), path), ns);
+                if (FlexUI.Pill(new Rect(r.xMax - ow, r.y + 3, ow, 22), one, false, $"Put {name} back as it was {When(m.when)} (your version now is saved first)"))
+                {
+                    Autosave.Snapshot("before restoring a file", wait: true);
+                    Autosave.RestoreFile(m.commit, path);
+                    if (m.files.Any(f => f.path == path + ".meta")) Autosave.RestoreFile(m.commit, path + ".meta");
+                    AssetDatabase.Refresh();
+                    done = $"{name} is back as it was {When(m.when)}. Your version from before is saved too (the newest moment).";
+                    Load(); open = null;
+                    GUIUtility.ExitGUI();
+                }
+                y += 30;
+            }
+            if (files.Count > 8 && !allFiles)
+            {
+                var more = $"Show all {files.Count} files"; float mw = FlexUI.PillWidth(more, 24);
+                if (FlexUI.Pill(new Rect(x + 16, y + 2, mw, 24), more, false, "List every file that changed at this moment")) allFiles = true;
+                y += 30;
+            }
+            var all = "Restore everything to this moment"; float aw = Mathf.Min(w - 16, FlexUI.PillWidth(all, 28));
+            if (FlexUI.Pill(new Rect(x + 16, y + 4, aw, 28), FlexUI.Fit(all, FlexUI.sBtn, aw - 20), false, $"Every file goes back to how it was {When(m.when)} (asks first)"))
+            {
+                var diff = Autosave.Diff(m.commit);
+                if (diff.Count == 0) done = $"The project is already the same as {When(m.when)}.";
+                else if (EditorUtility.DisplayDialog("Restore everything?", $"Every file goes back to how it was {When(m.when)}: {diff.Count(d => !d.path.EndsWith(".meta"))} file(s) change.\n\nYour project as it is now is saved first, so you can undo this from the same list.", "Restore everything", "Cancel"))
+                {
+                    Autosave.Snapshot("before restoring everything", wait: true);
+                    foreach (var (_, path) in diff) Autosave.RestoreFile(m.commit, path);
+                    AssetDatabase.Refresh();
+                    done = $"Everything is back as it was {When(m.when)}. Your project from before is saved too (the newest moment).";
+                    Load(); open = null;
+                }
+                GUIUtility.ExitGUI();
+            }
+            return y + 40;
         }
     }
 }

@@ -20,9 +20,9 @@ namespace FlexLab.Live
     static class AgentApi
     {
         const BindingFlags Declared = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
-        static readonly Regex HotSuffix = new(@"__hot\d+");
+        internal static readonly Regex HotSuffix = new(@"__hot\d+");
 
-        sealed class Project
+        internal sealed class Project
         {
             public readonly Dictionary<string, string[]> files = new();   // assembly name → its .cs files (project-relative)
             public readonly List<Type> types = new();                     // project types, plus classes that only exist in Play (new in a hot edit)
@@ -32,7 +32,7 @@ namespace FlexLab.Live
             public string[] allFiles;
         }
 
-        static Project Load()
+        internal static Project Load()
         {
             var p = new Project();
             foreach (var a in CompilationPipeline.GetAssemblies(AssembliesType.Editor))
@@ -74,7 +74,7 @@ namespace FlexLab.Live
                                  && !t.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), false));
         }
 
-        static string Short(Type t) => t.Name.Split('`')[0];
+        internal static string Short(Type t) => t.Name.Split('`')[0];
 
         static List<Type> Resolve(Project p, string name)
         {
@@ -148,7 +148,7 @@ namespace FlexLab.Live
                     if (string.IsNullOrEmpty(t.Namespace) && Regex.IsMatch(clean.Substring(0, m.Index), @"namespace\s+[\w.]+\s*;")) continue;
                     res.Add((file, m.Index, CsSource.DeclEnd(clean, m.Index), CsSource.LineOf(lines, m.Index)));
                 }
-                if (res.Count > 0 && !LinePrefix(clean, res[0].Item2).Contains("partial")) break;   // a partial class goes on in other files
+                if (res.Count > 0 && !LinePrefix(CsSource.Read(res[0].Item1).clean, res[0].Item2).Contains("partial")) break;   // a partial class goes on in other files
             }
             return res;
         }
@@ -348,6 +348,55 @@ namespace FlexLab.Live
             }
             sb.AppendLine();
         }
+
+        /// A short card for the project facts: kind, base type, file:line, up to `max` public or serialized members as signatures with
+        /// their lines (methods first; no docs, no bodies), and the derived types with their files. Call ClearDecls() before a batch.
+        internal static string Brief(Project p, Type t, int max, int maxDerived = 8)
+        {
+            var live = p.hot.TryGetValue(t.FullName, out var h) ? h : t;
+            var decls = DeclsCached(p, t);
+            var kind = t.IsInterface ? "interface" : t.IsEnum ? "enum" : t.IsValueType ? "struct" : t.IsAbstract && t.IsSealed ? "static class" : t.IsAbstract ? "abstract class" : "class";
+            var b = t.BaseType;
+            var sb = new StringBuilder(TypeName(t) + " — " + kind + (b != null && b != typeof(object) && b != typeof(ValueType) && b != typeof(Enum) ? " : " + TypeName(b) : ""));
+            sb.Append(" · " + (decls.Count > 0 ? $"{decls[0].file}:{decls[0].line}" : "file not found"));
+            if (t.IsEnum) return sb.Append("\n    values: " + string.Join(", ", Enum.GetNames(t))).ToString();
+            if (max > 0)
+            {
+                var members = Members(live).ToList();
+                // list and array fields first (where things are registered: ToolBelt.tools), then methods, properties, fields
+                int Rank(MemberInfo m) => m is FieldInfo l && (l.FieldType.IsArray || l.FieldType.IsGenericType && l.FieldType.GetGenericTypeDefinition() == typeof(List<>)) ? 0
+                    : m is MethodInfo ? 1 : m is PropertyInfo || m is EventInfo ? 2 : m is FieldInfo f && f.IsDefined(typeof(HideInInspector), true) ? 4 : 3;
+                var shown = members.Where(m => Shown(m, false) && !(m is ConstructorInfo c && c.GetParameters().Length == 0)).OrderBy(Rank).ToList();
+                var cache = new Dictionary<(string, bool), List<(string file, int offset, int line)>>();
+                string At(MemberInfo m)
+                {
+                    bool method = m is MethodBase; var name = m is ConstructorInfo ? Short(t) : m.Name;
+                    if (!cache.TryGetValue((name, method), out var hits)) cache[(name, method)] = hits = MemberDecls(decls, name, method);
+                    if (hits.Count == 0) return "";
+                    int overload = method ? Math.Max(0, members.Where(x => x is MethodBase && x.Name == m.Name).ToList().IndexOf(m)) : 0;
+                    var hit = hits[Math.Min(overload, hits.Count - 1)];
+                    return hit.file == decls[0].file ? $" :{hit.line}" : $" {Path.GetFileName(hit.file)}:{hit.line}";
+                }
+                string Compact(string sig) => Regex.Replace(sig, @"^((?:\[\w+\] )*)(public |private )", "$1");
+                var parts = shown.Take(max).Select(m => Compact(Sig(m)) + At(m)).ToList();
+                if (parts.Count > 0) sb.Append("\n    " + string.Join("; ", parts) + (shown.Count > max ? $"; … +{shown.Count - max} more" : ""));
+            }
+            if (maxDerived > 0)
+            {
+                var derived = p.types.Where(x => x != t && !HotSuffix.IsMatch(x.Name) && !x.IsGenericTypeDefinition && (t.IsGenericTypeDefinition ? IsGenericSub(x, t) : t.IsAssignableFrom(x))).ToList();
+                if (derived.Count > 0)
+                    sb.Append((t.IsInterface ? "\n    implemented by: " : "\n    derived: ") + string.Join(", ", derived.Take(maxDerived).Select(x =>
+                    {
+                        var d = DeclsCached(p, x);
+                        return TypeName(x) + (d.Count > 0 ? $" ({d[0].file}:{d[0].line})" : "");
+                    })) + (derived.Count > maxDerived ? $" … +{derived.Count - maxDerived}" : ""));
+            }
+            return sb.ToString();
+        }
+
+        internal static void ClearDecls() => declCache.Clear();
+
+        internal static string Where(Project p, Type t) { var d = DeclsCached(p, t); return d.Count > 0 ? $"{d[0].file}:{d[0].line}" : "file not found"; }
 
         static bool IsGenericSub(Type x, Type gen)
         {

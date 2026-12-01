@@ -19,6 +19,20 @@ namespace FlexLab.Live
     [InitializeOnLoad]
     static class AgentCompile
     {
+        // "X does not contain a definition for Y": the card of X with what it does have, so the fix needs no lookup
+        static string MemberCards(System.Collections.Generic.IEnumerable<string> errors)
+        {
+            var types = errors.Select(e => System.Text.RegularExpressions.Regex.Match(e, @"CS1061: '([\w.]+)' does not contain")).Where(m => m.Success)
+                .Select(m => m.Groups[1].Value.Split('.').Last()).Distinct().Take(2).ToList();
+            if (types.Count == 0) return "";
+            try
+            {
+                var card = AgentApi.Run(new Newtonsoft.Json.Linq.JObject { ["types"] = new Newtonsoft.Json.Linq.JArray(types), ["members"] = "public" });
+                return "\n\nwhat " + string.Join(", ", types) + " has:\n" + (card.Length > 1800 ? card.Substring(0, 1800) + "\n…" : card);
+            }
+            catch { return ""; }
+        }
+
         const string StampKey = "FlexLab.AgentCompile.Stamp", OpKey = "FlexLab.AgentCompile.Op", NoteKey = "FlexLab.AgentCompile.Note", CountKey = "FlexLab.AgentCompile.Count";
         const double TimeoutSeconds = 90;
 
@@ -95,7 +109,10 @@ namespace FlexLab.Live
                 if (EditorApplication.isPlayingOrWillChangePlaymode || ctx == null) return (null, null);
                 if (op != null) return (live?.Task, null);
                 var changed = Changed();
-                if (changed.Count == 0 && !EditorApplication.isCompiling) return (null, null);
+                if (changed.Count == 0 && !EditorApplication.isCompiling)
+                    return EditorUtility.scriptCompilationFailed
+                        ? (Task.FromResult(("scripts don't compile — the check didn't run:\n" + CompileErrorsFromStatus(), true, false)), null)
+                        : (null, null);
                 op = new JObject { ["args"] = args, ["id"] = id?.ToString(Newtonsoft.Json.Formatting.None), ["fd"] = -1L, ["started"] = Now, ["phase"] = "compiling", ["phaseAt"] = Now, ["files"] = changed.Count };
                 live = new TaskCompletionSource<(string, bool, bool)>(); liveCtx = ctx;
                 refreshAt = DateTime.UtcNow;
@@ -130,7 +147,7 @@ namespace FlexLab.Live
                 // no reload came after the compile (it failed, or nothing needed one): answer here
                 if (since < 1.0) return;
                 if (EditorUtility.scriptCompilationFailed || errors.Count > 0)
-                    Done($"scripts don't compile ({total:0.0} s) — the check didn't run:\n" + (errors.Count > 0 ? string.Join("\n", errors.Distinct().Take(10)) : CompileErrorsFromStatus()), true, false);
+                    Done($"scripts don't compile ({total:0.0} s) — the check didn't run:\n" + (errors.Count > 0 ? string.Join("\n", errors.Distinct().Take(10)) : CompileErrorsFromStatus()) + MemberCards(errors), true, false);
                 else
                 {
                     // nothing to reload (or a file Unity doesn't compile): don't refresh for these files again

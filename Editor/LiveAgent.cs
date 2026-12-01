@@ -92,6 +92,9 @@ namespace FlexLab.Live
             {   // the latest Console error: the agent window offers "Fix this" (one click → a request with the error and its stack)
                 if (type != LogType.Error && type != LogType.Exception) return;
                 if (text == null || text.StartsWith("[live]") || text.StartsWith("[flexlab") || text.StartsWith("[hot]")) return;
+                // only errors the project's own code can fix: Unity's internal editor errors ("Invalid editor window …", layout,
+                // importer noise) name no project file, and "Fix this" on them only wastes a request
+                if (!(text.Contains("Assets/") || text.Contains("Assets\\") || (stack ?? "").Contains("Assets/"))) return;
                 LastErrorStack = stack ?? ""; LastError = text;
             };
         }
@@ -708,7 +711,7 @@ namespace FlexLab.Live
             // FlexLab's own tools (checks in the game with their pictures in the reply) as an MCP server in this editor
             // JSON options go as files, not in the command line: no quoting trouble in cmd.exe on Windows
             string Cfg(string name, string json) { var f = Path.GetFullPath(Path.Combine(Dir, $"cfg-{stamp}-{name}.json")); File.WriteAllText(f, json, new UTF8Encoding(false)); return f; }
-            var flexMcp = Cfg("mcp", "{\"mcpServers\":{" + (AgentMcp.ConfigEntry() ?? "") + "}}");
+            var flexMcp = Cfg("mcp", "{\"mcpServers\":{" + (AgentPermission.Entry(AgentMcp.ConfigEntry(), chat.id) ?? "") + "}}");
             if (FullAccess)
             {   // like the person's own Claude Code: their MCP servers, skills and plugins load as usual; every command and program is allowed
                 args.AddRange(new[] { "--permission-mode", "bypassPermissions", "--mcp-config", flexMcp });
@@ -718,9 +721,11 @@ namespace FlexLab.Live
             else
                 args.AddRange(new[] { "--permission-mode", "acceptEdits",
                     "--strict-mcp-config", "--mcp-config", flexMcp,
-                    "--allowedTools", "Read,Edit,Write,MultiEdit,Glob,Grep,TodoWrite,Task,WebSearch,WebFetch,Skill,mcp__flexlab__run,mcp__flexlab__status,Bash(unity:*),Bash(sleep:*),Bash(ls:*),Bash(touch:*),Bash(grep:*),Bash(mkdir:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*)" });
+                    "--permission-prompt-tool", AgentPermission.ToolName,   // anything else: a card in the chat (Allow / Allow for this chat / Deny)
+                    "--allowedTools", "Read,Edit,Write,MultiEdit,Glob,Grep,TodoWrite,Task,WebSearch,WebFetch,Skill,mcp__flexlab,Bash(unity:*),Bash(sleep:*),Bash(ls:*),Bash(touch:*),Bash(grep:*),Bash(mkdir:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*)" });
             // scene/asset files are never edited as text (Unity has them open) — blocked, not only asked; scene files aren't read either
-            args.Add("--disallowedTools"); args.Add(string.Join(",", new[] { "unity", "prefab", "mat", "asset", "controller", "anim" }.SelectMany(x => new[] { $"Edit(**/*.{x})", $"Write(**/*.{x})", $"MultiEdit(**/*.{x})" }).Concat(new[] { "Read(**/*.unity)", "Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh repo sync:*)" })));
+            args.Add("--disallowedTools"); args.Add(string.Join(",", new[] { "unity", "prefab", "mat", "asset", "controller", "anim" }.SelectMany(x => new[] { $"Edit(**/*.{x})", $"Write(**/*.{x})", $"MultiEdit(**/*.{x})" }).Concat(new[] { "Read(**/*.unity)", "Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh repo sync:*)" })
+                .Concat(new[] { "CronCreate", "CronDelete", "CronList", "RemoteTrigger", "ScheduleWakeup", "Artifact", "ArtifactComments", "ArtifactData", "DesignSync", "PushNotification", "Workflow", "EnterWorktree", "ExitWorktree", "NotebookEdit" })));
             // the FlexLab rules go with every run — they work even if nobody copied them into CLAUDE.md
             if (RulesFile() is string rules)
             {
@@ -733,7 +738,7 @@ namespace FlexLab.Live
                         ["description"] = "A FlexLab AI helper for one independent part of a bigger task (its own files, a scene part, an asset) in this Unity project, worked on at the same time as other parts.",
                         ["prompt"] = $"You help FlexLab AI with one part of a task in this Unity project, at the same time as other helpers. First read the FlexLab rules: {rules} (and the project's CLAUDE.md/AGENTS.md if the part needs them). " +
                             "If the task names a contract (Library/FlexLabLive/agent/plan.md), follow its public API exactly — the other parts are written against it. " +
-                            "Don't run checks in the game: save your part and make it compile (mcp__flexlab__status shows its errors) — the main agent checks everything together. " +
+                            "Don't run checks in the game: save your part and make it compile (mcp__flexlab__run with no code shows its errors) — the main agent checks everything together. " +
                             "Other helpers work on the other parts at the same time: change only the files of your part; if your part needs a change in someone else's file, " +
                             "don't make it — say so in your report. A file another FlexLab AI chat is changing is refused by FlexLab: leave it and report. " +
                             "Changes in the scene/assets and quick checks go through mcp__flexlab__run (checks wait their turn). Finish with what you changed and how you checked it, in a few lines.",
@@ -797,7 +802,8 @@ namespace FlexLab.Live
         {
             var scene = UnityEditor.SceneManagement.EditorSceneManager.GetActiveScene();
             var facts = ProjectFacts.Describe();
-            var request = "Request: " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : SkillAsk(text)) +
+            var around = ProjectFacts.Around(text);   // per request: never part of the facts diffed between requests
+            var request ="Request: " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : SkillAsk(text)) +
                 (BigHelpers ? "\n(If this is a big new mechanic or system of several files, or several separate parts, do it in parallel: after reading the rules, " +
                     "write the contract to Library/FlexLabLive/agent/plan.md — the files, each class's public members and who " +
                     "calls what, how it attaches to the scene, the requirements each part must meet. In ONE message start one flexlab-helper per part but one " +
@@ -814,7 +820,7 @@ namespace FlexLab.Live
                     $"Unity right now: {(EditorApplication.isPlaying ? "IN PLAY (the game is running)" : "Edit mode (not in Play)")}, open scene " +
                     $"{(scene.path.Length > 0 ? scene.path : "(untitled)")}{(scene.isDirty ? " — it has unsaved edits of the person" : "")}.\n" +
                     (changed.Count > 0 ? "Project facts that changed since the last request:\n" + string.Join("\n", changed) + "\n\n" : "") +
-                    Board(chat) + ScenePins.Describe() + request;
+                    around + Board(chat) + ScenePins.Describe() + request;
             }
             return
             "You are FlexLab AI, an AI agent working right from the open Unity editor of this game project. " +
@@ -822,17 +828,14 @@ namespace FlexLab.Live
             "lives in its own files — don't change other systems unless the request names them.\n" +
             $"Unity right now: {(EditorApplication.isPlaying ? "IN PLAY (the game is running)" : "Edit mode (not in Play)")}, open scene " +
             $"{(scene.path.Length > 0 ? scene.path : "(untitled)")}{(scene.isDirty ? " — it has unsaved edits of the person" : "")}.\n" +
-            facts +
+            facts + ProjectFacts.RulesInline() + around +
             "Scene objects, assets and every check in the game go through the tool mcp__flexlab__run (the rules for it are in your instructions).\n" +
-            "Work like a normal Claude Code: small details — pick the obvious option yourself and say it (rotate = around world Y, \"a bit\" = 0.5 m). " +
-            "If something that changes the result is unclear (which object, how a mechanic should behave, a risky or irreversible step), " +
+            "Work like a normal Claude Code. If something that changes the result is unclear (which object, how a mechanic should behave, a risky or irreversible step), " +
             "ask BEFORE doing it: end your answer with exactly\nQUESTION: <one short question>\n1. <option> (recommended)\n2. <option>\n(2–4 options) — " +
             "the person picks a button or writes their own answer, and you continue. \n" +
             (FullAccess ? "You have this whole computer like a normal Claude Code: other programs (Blender, Maya, audio tools, ffmpeg…) through their " +
                 "command line (e.g. Blender in the background: `/Applications/Blender.app/Contents/MacOS/Blender -b --python file.py`, export .fbx/.glb " +
                 "into Assets/…, then AssetDatabase.ImportAsset + place it with flexlab run) or through your MCP servers; use subagents for big parallel work.\n" : "") +
-            "Save to git when asked (\"commit\", \"save\"): `unity command flexlab commit --project-path . --message '<short message>'` — a local commit, works in Play; " +
-            "in a FlexLab room only the host can. NEVER git push. No Co-Authored-By / Claude / AI lines in commit messages.\n" +
             "Finish in the language of the request: what changed and where, and what the check showed.\n\n" +
             Board(chat) + ScenePins.Describe() + request;
         }
@@ -878,6 +881,7 @@ namespace FlexLab.Live
         public static void Stop() => Stop(BusyIn(Current) ? Current : RunChat);
         public static void Stop(Chat chat)
         {
+            if (chat != null) AgentPermission.DenyAll(chat.id, "The person stopped this request.");
             var run = RunOf(chat);
             if (run == null || !run.working) return;
             if (run.stopping > 0 || !Alive(run)) { Kill(run); FinishTurn(run, "stopped"); return; }   // a second Stop, or no process: at once
@@ -1002,7 +1006,10 @@ namespace FlexLab.Live
             if (read) ReadNew(run);
             AgentMcp.Release(run.chat);   // its files are free for the other chats
             All.TryGetValue(run.chat, out var chat);
-            run.working = false; run.now = null; run.idleSince = (float)EditorApplication.timeSinceStartup;
+            run.working = false;
+            // the Play FlexLab AI entered for its checks ends with its request (the person's own Play stays): no idle game loading the machine
+            if (EditorApplication.isPlaying && SessionState.GetBool(AgentPlay.AgentPlayKey, false) && !Runs.Values.Any(r => r.working && r != run))
+                EditorApplication.delayCall += () => { if (EditorApplication.isPlaying && !Busy) EditorApplication.ExitPlaymode(); }; run.now = null; run.idleSince = (float)EditorApplication.timeSinceStartup;
             if (error != null) Add(chat, Kind.Error, error == "stopped" ? "Stopped. What was done before stays (Ctrl+Z or Restore from autosave in FlexLab)." : "Failed: " + error);
             else if (!run.gotResult) Add(chat, Kind.Error, "Claude Code returned nothing. " + Explain(run.lastRaw));
             run.gotResult = false; run.answeredEarly = false; run.lastRaw = null; run.stopping = 0; run.thinkTok = 0;
@@ -1443,7 +1450,7 @@ namespace FlexLab.Live
                     Box(new Rect(sw - 1.5f, 0, 3, H), new Color(accent.r, accent.g, accent.b, hot ? 0.9f : 0.5f), 0); break;
             }
         }
-        void ShowChats(bool on) { if (position.width < SideMin + ChatMin) drawer = on; else SidebarOn = on; Repaint(); }
+        void ShowChats(bool on) { drawer = on; Repaint(); }
 
         public static void Open()
         {
@@ -1555,7 +1562,7 @@ namespace FlexLab.Live
             var e = Event.current;
             // Wide: the list stands left of the chat; the chat keeps its text width and only moves aside while the list slides.
             // Narrow (no room for both): the chat takes the window and the list slides in over it.
-            bool narrow = W < SideMin + ChatMin;
+            bool narrow = true;   // the list always slides in over the chat and closes by its button, a click outside or Esc (owner: never push the chat aside)
             if (!narrow) drawer = false;
             bool open = narrow ? drawer : SidebarOn;
             float sw = narrow ? Mathf.Min(SideWidth(W), W - 48) : SideWidth(W);
@@ -1565,7 +1572,7 @@ namespace FlexLab.Live
             // the divider takes its clicks before the list and the chat under it
             int divId = GUIUtility.GetControlID(FocusType.Passive);
             var handle = new Rect(sw - 4, 0, 8, H);
-            bool divOn = !narrow && p >= 1;
+            bool divOn = p >= 1;
             if (divOn && e.type != EventType.Repaint) Divider(divId, handle, sw, W, H);
 
             // the chat doesn't take clicks under the list
@@ -1756,7 +1763,7 @@ namespace FlexLab.Live
         }
 
         // ── conversation ──
-        enum B { Me, Ai, Steps, Error, Done, Busy, Empty, Plan, Files }
+        enum B { Me, Ai, Steps, Error, Done, Busy, Empty, Plan, Files, Permit }
         struct Block { public B type; public int a, b; public float h, gap; public bool open; public string key; }
 
         void Main(Rect r, bool sideOn)
@@ -1832,13 +1839,15 @@ namespace FlexLab.Live
                 }
             }
             if (busyHere) blocks.Add(new Block { type = B.Busy, h = 22, gap = 10 });
+            var asks = AgentPermission.For(chat.id);   // permission cards waiting for the person
+            for (int k = 0; k < asks.Count; k++) blocks.Add(new Block { type = B.Permit, a = k, key = asks[k].id, h = PermitH(asks[k], cw - 24), gap = 10 });
 
             float total = 14; foreach (var b in blocks) total += b.gap + b.h; total += 10;
             bool bar = total > area.height; float vw = area.width - (bar ? 16 : 0);
             float x0 = (vw - cw) / 2;
 
             // stick to the bottom until the person scrolls up
-            var newSig = chat.id + lines.Count + LiveAgent.Now + busyHere;
+            var newSig = chat.id + lines.Count + LiveAgent.Now + busyHere + asks.Count;
             if (newSig != sig) { if (stick || !newSig.StartsWith(chat.id) || !sig.StartsWith(chat.id)) scroll.y = total; sig = newSig; }
             scroll = GUI.BeginScrollView(area, scroll, new Rect(0, 0, vw, total), false, false, GUIStyle.none, GUI.skin.verticalScrollbar);
             if (Event.current.type == EventType.ScrollWheel || Paint) stick = scroll.y >= total - area.height - 24;
@@ -1851,7 +1860,7 @@ namespace FlexLab.Live
                 // off-screen messages aren't drawn (long chats stay fast)
                 if (y + b.h < scroll.y - 40 || y > scroll.y + area.height + 40) { y += b.h; continue; }
                 var full = new Rect(x0, y, cw, b.h);
-                var l = b.type is B.Busy or B.Empty ? null : lines[b.a];
+                var l = b.type is B.Busy or B.Empty or B.Permit ? null : lines[b.a];
                 switch (b.type)
                 {
                     case B.Empty:
@@ -1956,6 +1965,9 @@ namespace FlexLab.Live
                     }
                     case B.Steps:
                         Steps(full, b, lines, busyHere && lines.Skip(b.b + 1).All(x => x.queued)); break;
+                    case B.Permit:
+                        IconTube(new Rect(full.x, y, 18, 18), accent);
+                        PermitCard(new Rect(full.x + 24, y, cw - 24, b.h), asks[b.a]); break;
                     case B.Busy:
                     {
                         float t = (float)EditorApplication.timeSinceStartup;
@@ -2014,6 +2026,37 @@ namespace FlexLab.Live
                 GUI.Label(new Rect(b.x + 30, b.y, b.width - 38, b.height), Fit(o, os, b.width - 38), os);
                 if (live && GUI.Button(b, GUIContent.none, GUIStyle.none)) { LiveAgent.Ask(o.Replace("(recommended)", "").Trim()); stick = true; GUIUtility.ExitGUI(); }
                 y += 32;
+            }
+        }
+
+        // ── a permission card (full access off): what the agent wants to do, and Allow / Allow for this chat / Deny ──
+        float PermitH(AgentPermission.Ask a, float w) => 10 + 20 + 6 + Mono.CalcHeight(new GUIContent(a.summary), w - 40) + 16 + 6 + 18 + 8 + 28 + 10;
+        void PermitCard(Rect r, AgentPermission.Ask a)
+        {
+            Box(r, field, 12); Frame(r, new Color(accent.r, accent.g, accent.b, 0.6f), 12);
+            float y = r.y + 10;
+            GUI.Label(new Rect(r.x + 12, y, r.width - 24, 20), "FlexLab AI asks: " + a.title, new GUIStyle(sText) { fontStyle = FontStyle.Bold });
+            y += 26;
+            float sh = Mono.CalcHeight(new GUIContent(a.summary), r.width - 40);
+            Box(new Rect(r.x + 12, y, r.width - 24, sh + 16), hover, 8);
+            EditorGUI.SelectableLabel(new Rect(r.x + 20, y + 8, r.width - 40, sh), a.summary, Mono);
+            y += sh + 16 + 6;
+            var left = Mathf.Max(0, (int)(AgentPermission.TimeoutSeconds - ((DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds - a.created)));
+            GUI.Label(new Rect(r.x + 12, y, r.width - 24, 18), Fit($"{a.tool} · “for this chat”: {a.patternText} · denied by itself in {left / 60}:{left % 60:00}", sStep, r.width - 24), sStep);
+            y += 18 + 8;
+            var labels = new[] { "Allow", "Allow for this chat", "Deny" };
+            var choices = new[] { AgentPermission.Choice.Allow, AgentPermission.Choice.AllowChat, AgentPermission.Choice.Deny };
+            float bx = r.x + 8;
+            for (int i = 0; i < 3; i++)
+            {
+                var os = new GUIStyle(sChip) { fontSize = 12, alignment = TextAnchor.MiddleCenter };
+                var b = new Rect(bx, y, os.CalcSize(new GUIContent(labels[i])).x + 28, 28);
+                bool hov = Over(b);
+                Box(b, hov ? sel : i == 0 ? new Color(accent.r, accent.g, accent.b, 0.14f) : hover, 8);
+                os.normal.textColor = i == 0 && !hov ? accent : text;
+                GUI.Label(b, labels[i], os);
+                if (GUI.Button(b, new GUIContent("", i == 1 ? "Allow now and, in this chat, " + a.patternText : ""), GUIStyle.none)) { AgentPermission.Answer(a.id, choices[i]); GUIUtility.ExitGUI(); }
+                bx = b.xMax + 8;
             }
         }
 
@@ -2563,13 +2606,14 @@ namespace FlexLab.Live
             var chat = LiveAgent.Current;
             float x = row.xMax - 6;
             bool point = !l.midRun;   // a message written while it worked is part of that request: Copy only
-            Rect Btn() { x -= 24; return new Rect(x, row.y - 2, 22, 22); }
+            Rect Btn() { x -= 27; return new Rect(x, row.y - 3, 25, 24); }
             // like Claude Code: a highlight under the icon on hover and a card above it — what it does, or why it can't now
             bool Action(Rect r, System.Action<Rect, Color> icon, string tip, string busyTip, bool on = true)
             {
                 bool can = on && !busy; bool over = Over(r);
-                if (over) { Box(r, hover, 6); var t = (busy && busyTip != null ? busyTip : tip).Split('\n'); tipAt = r; tipTitle = t[0]; tipSub = t.Length > 1 ? t[1] : null; }
-                if (Paint) icon(r, over && can ? text : can ? muted : faint);
+                // a clear highlight under the icon (the page colour's hover tone barely shows on the chat background)
+                if (over) { Box(r, can ? sel : hover, 7); var t = (busy && busyTip != null ? busyTip : tip).Split('\n'); tipAt = r; tipTitle = t[0]; tipSub = t.Length > 1 ? t[1] : null; }
+                if (Paint) icon(new Rect(r.x + 1.5f, r.y + 1, 22, 22), over && can ? text : can ? muted : faint);
                 EditorGUIUtility.AddCursorRect(r, can ? MouseCursor.Link : MouseCursor.Arrow);
                 return GUI.Button(r, GUIContent.none, GUIStyle.none) && can;
             }
@@ -2613,13 +2657,19 @@ namespace FlexLab.Live
         void DrawTip(float maxX)
         {
             if (tipTitle == null || !Paint) return;
-            var ts = new GUIStyle(sText) { fontSize = 12, wordWrap = true }; var ss = new GUIStyle(sSideSub) { fontSize = 11, wordWrap = true };
-            float w = Mathf.Min(260, Mathf.Max(ts.CalcSize(new GUIContent(tipTitle)).x + 22, tipSub != null ? 220 : 0));
-            float th = ts.CalcHeight(new GUIContent(tipTitle), w - 20), sh = tipSub != null ? ss.CalcHeight(new GUIContent(tipSub), w - 20) : 0;
-            var r = new Rect(Mathf.Min(tipAt.center.x - w / 2, maxX - w - 4), tipAt.y - th - sh - 20, w, th + sh + 16);
-            Box(r, bubble, 8); Frame(r, line, 8, 1);
-            GUI.Label(new Rect(r.x + 10, r.y + 7, w - 20, th), tipTitle, ts);
-            if (tipSub != null) GUI.Label(new Rect(r.x + 10, r.y + 9 + th, w - 20, sh), tipSub, ss);
+            // like Claude Code's: a raised card above the button — the title in the chat's size, a muted line under it; its own
+            // fill and a visible edge, so it stands out over a message bubble (the bubble colour made it vanish there)
+            bool d = EditorGUIUtility.isProSkin;
+            var fill = d ? new Color(0.19f, 0.19f, 0.18f) : Color.white; var edge = d ? new Color(1, 1, 1, 0.12f) : new Color(0, 0, 0, 0.12f);
+            var ts = new GUIStyle(sText) { fontSize = 13, wordWrap = true }; var ss = new GUIStyle(sSideSub) { fontSize = 12, wordWrap = true };
+            float pad = 12, w = Mathf.Min(300, Mathf.Max(ts.CalcSize(new GUIContent(tipTitle)).x + pad * 2, tipSub != null ? 260 : 0));
+            float th = ts.CalcHeight(new GUIContent(tipTitle), w - pad * 2), sh = tipSub != null ? ss.CalcHeight(new GUIContent(tipSub), w - pad * 2) : 0;
+            float h = th + (sh > 0 ? sh + 4 : 0) + 18;
+            var r = new Rect(Mathf.Max(4, Mathf.Min(tipAt.center.x - w / 2, maxX - w - 4)), tipAt.y - h - 6, w, h);
+            Box(new Rect(r.x, r.y + 2, r.width, r.height + 2), new Color(0, 0, 0, d ? 0.35f : 0.12f), 10);   // a soft shadow
+            Box(r, fill, 9); Frame(r, edge, 9, 1);
+            GUI.Label(new Rect(r.x + pad, r.y + 9, w - pad * 2, th), tipTitle, ts);
+            if (tipSub != null) GUI.Label(new Rect(r.x + pad, r.y + 13 + th, w - pad * 2, sh), tipSub, ss);
         }
 
         static string Ago(LiveAgent.Line l)

@@ -31,6 +31,7 @@ namespace FlexLab.Live
 
         static AgentPlay()
         {
+            EditorApplication.playModeStateChanged += st => { if (st == PlayModeStateChange.EnteredEditMode) SessionState.SetBool(AgentPlayKey, false); };
             Application.logMessageReceived += OnLog;
             EditorApplication.update += Tick;
             var saved = SessionState.GetString(OpKey, "");
@@ -48,21 +49,28 @@ namespace FlexLab.Live
             ["content"] = new JArray { new JObject { ["type"] = "text", ["text"] = text } }, ["isError"] = error,
         };
 
+        /// Set when FlexLab AI entered Play itself (not the person): its Play is left when its request ends.
+        public const string AgentPlayKey = "FlexLab.Live.AgentEnteredPlay";
+        // "Play stays on" is said once per Unity session
+        static bool StaysNoted { get => SessionState.GetBool("FlexLab.Live.PlayStaysNoted", false); set => SessionState.SetBool("FlexLab.Live.PlayStaysNoted", value); }
+
         /// Called on the main thread for a `play` call; ctx and id are that request's, so its reply can outlive a script reload.
         public static Task<JObject> Start(string state, HttpListenerContext ctx, JToken id) => Begin(state, ctx, id, null, null, -1);
 
         /// `run {play:true}` outside Play: enter Play, run the check, leave Play, and answer with what stayed. fd: a request already
         /// carried over a compile's script reload (AgentCompile), answered here.
-        public static Task<JObject> StartRun(JObject args, HttpListenerContext ctx, JToken id, string note, long fd = -1)
+        public static Task<JObject> StartRun(JObject args, HttpListenerContext ctx, JToken id, string note, long fd = -1, string state = "on")
         {
             var a = (JObject)args.DeepClone(); a.Remove("play");
-            return Begin("on", ctx, id, a, note, fd);
+            return Begin(state, ctx, id, a, note, fd);
         }
 
         static Task<JObject> Begin(string state, HttpListenerContext ctx, JToken id, JObject run, string note, long fd)
         {
             state = (state ?? "").Trim().ToLowerInvariant();
             if (state != "on" && state != "off" && state != "restart") return Task.FromResult(Reply("state must be on, off or restart", true));
+            // FlexLab's own pause between checks doesn't carry into a restart or a new Play
+            if (SessionState.GetBool("FlexLab.Live.PausedBetweenChecks", false)) { SessionState.SetBool("FlexLab.Live.PausedBetweenChecks", false); EditorApplication.isPaused = false; }
             if (op != null)
             {
                 // a task left without anyone to answer (its reply couldn't be carried over a reload): this call takes it over
@@ -86,7 +94,7 @@ namespace FlexLab.Live
             Task<JObject> task;
             if (fd >= 0) { live = null; liveCtx = null; task = Task.FromResult<JObject>(null); }
             else { live = new TaskCompletionSource<JObject>(); liveCtx = ctx; task = live.Task; }
-            if (playing) EditorApplication.ExitPlaymode(); else EditorApplication.EnterPlaymode();
+            if (playing) EditorApplication.ExitPlaymode(); else { SessionState.SetBool(AgentPlayKey, true); EditorApplication.EnterPlaymode(); }
             return task;
         }
 
@@ -121,7 +129,7 @@ namespace FlexLab.Live
             {
                 case "exiting":
                     if (EditorApplication.isPlayingOrWillChangePlaymode || busy || since < 0.3) return;
-                    if ((string)op["want"] == "restart") { Phase("entering"); EditorApplication.EnterPlaymode(); return; }
+                    if ((string)op["want"] == "restart") { Phase("entering"); SessionState.SetBool(AgentPlayKey, true); EditorApplication.EnterPlaymode(); return; }
                     var compileFail = EditorUtility.scriptCompilationFailed;
                     Finish($"Play: off — left in {Now - (double)op["started"]:0.0} s" + ((int)op["reloads"] > 0 ? ", scripts recompiled after Play" : "")
                            + (compileFail ? ", but the scripts don't compile now (see status)" : ""), compileFail);
@@ -138,7 +146,7 @@ namespace FlexLab.Live
                     var entered = $"Play: on — entered in {Now - (double)op["started"]:0.0} s" + ((int)op["reloads"] > 0 ? " (scripts reloaded)" : "") + $", the first frames ran (frame {Time.frameCount})";
                     if (op["run"] is JObject args)
                     {
-                        // the check, then out of Play again
+                        // the check; the game stays on, so the next edits apply in it in a moment (no compile, no Play restart)
                         op["entry"] = entered + Console(true);
                         Phase("checking"); op["deadline"] = Now + 900;
                         var mine = op;
@@ -150,8 +158,7 @@ namespace FlexLab.Live
                             await AgentMcp.OnMain(() =>
                             {
                                 if (op != mine) return false;
-                                op["result"] = res; Phase("leaving"); op["deadline"] = Now + TimeoutSeconds;
-                                if (EditorApplication.isPlaying) EditorApplication.ExitPlaymode();
+                                op["result"] = res; FinishRunStaying();
                                 return true;
                             });
                         });
@@ -192,6 +199,20 @@ namespace FlexLab.Live
         }
 
         static void Finish(string text, bool error) => Send(Reply(text + Console(false), error));
+
+        /// `run {play:true}`: the Play entry and the check's own reply (text and pictures); the game keeps running.
+        static void FinishRunStaying()
+        {
+            var res = op["result"] as JObject ?? Reply("the check didn't run", true);
+            var content = res["content"] as JArray ?? new JArray();
+            var head = ((string)op["note"] is string note && note.Length > 0 ? note + "\n" : "") + (string)op["entry"];
+            content.Insert(0, new JObject { ["type"] = "text", ["text"] = head });
+            content.Add(new JObject { ["type"] = "text", ["text"] = StaysNoted ? "Play stays on." : "Play stays on: .cs edits you save now apply in the running game in about half a second (no compile, no restart) — check again with run. " +
+                "FlexLab leaves this Play when your request ends (or run {play:\"off\"}); what a check changed in Play is kept only with Hot.Keep." });
+            StaysNoted = true;
+            res["content"] = content;
+            Send(res);
+        }
 
         /// `run {play:true}`: the Play entry, the check's own reply (text and pictures), then what stayed after Play.
         static void FinishRun()

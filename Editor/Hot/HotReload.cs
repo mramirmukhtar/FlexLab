@@ -269,6 +269,9 @@ namespace FlexLab.Live.Hot
             editorFiles.Clear();
             refAsms.Clear(); refTried.Clear(); snapshot = null; snapshotTask = null; asmInfo = null; baseHooks.Clear();
             HotFields.Clear();
+            memoryBase.Clear(); memoryPrev.Clear(); memoryApply = false;
+            foreach (var cb in memoryDone.ToList()) try { cb("Play ended"); } catch { }
+            memoryDone.Clear();
             bool had = Applied > 0;
             if (SessionState.GetBool(LockKey, false)) { SessionState.SetBool(LockKey, false); EditorApplication.UnlockReloadAssemblies(); }
             if (had)
@@ -312,7 +315,10 @@ namespace FlexLab.Live.Hot
                 string text;
                 try { text = File.ReadAllText(full); } catch { due = EditorApplication.timeSinceStartup + 0.3; queue.Enqueue(full); break; }
                 var h = Hash(text);
+                // a pause point's version runs from memory: the same disk text keeps it; a saved edit replaces it
+                if (memoryBase.TryGetValue(rel, out var mb)) { if (mb == h) continue; memoryBase.Remove(rel); }
                 if (hashes.TryGetValue(rel, out var old) && old == h && !failed.Contains(rel)) continue;   // a failed file saved again is retried
+                memoryApply = false;
                 if (!prevText.ContainsKey(rel)) prevText[rel] = sources.TryGetValue(rel, out var was) ? was : snapshot != null && snapshot.TryGetValue(rel, out var orig0) ? orig0 : null;
                 hashes[rel] = h; sources[rel] = text; pending.Add(rel);
                 foreach (var sib in PartialSiblings(rel, text)) { if (!sources.ContainsKey(sib)) sources[sib] = File.ReadAllText(sib); pending.Add(sib); }
@@ -503,7 +509,7 @@ namespace FlexLab.Live.Hot
             if (stale.Count == 0) return "";
             var lines = stale.Select(kv => $"{kv.Key.Split('.')[0]}: {kv.Value.what} changed — the {kv.Value.live} {kv.Key.Split('.')[0]} already in the game ran the old version and won't run the new one").ToList();
             stale.Clear();
-            return "start-up code changed in Play: " + string.Join("; ", lines) + ". If the game doesn't follow the new code, restart Play (mcp__flexlab__play {state:\"restart\"}) before changing more code.\n";
+            return "start-up code changed in Play: " + string.Join("; ", lines) + ". If the game doesn't follow the new code, restart Play (mcp__flexlab__run {play:\"restart\"}) before changing more code.\n";
         }
 
         // ── code saved since the previous check, per file: applied / failed / pending (the last line of every result) ──
@@ -821,8 +827,11 @@ namespace FlexLab.Live.Hot
 
         static void Apply()
         {
-            ResetGameErrors();
-            if (!undoing) { var step = new Dictionary<string, string>(); foreach (var p in pending) if (prevText.TryGetValue(p, out var t)) step[p] = t; if (step.Count > 0) undoStack.Push(step); }
+            bool quiet = memoryApply; memoryApply = false;   // only pause-point text: not an edit (no undo step, status, teammates, rollback)
+            var memoryCallbacks = memoryDone.ToList(); memoryDone.Clear();
+            string memoryResult = "not applied";
+            if (!quiet) ResetGameErrors();
+            if (!undoing && !quiet) { var step = new Dictionary<string, string>(); foreach (var p in pending) if (prevText.TryGetValue(p, out var t)) step[p] = t; if (step.Count > 0) undoStack.Push(step); }
             // which start-up methods this edit really changed (by their text), per class in the file
             startupChanged.Clear();
             foreach (var p in pending)
@@ -855,7 +864,7 @@ namespace FlexLab.Live.Hot
                 // Files that didn't compile before often belong to this edit (a class saved first, the member or class it needs a
                 // moment later): when this edit fails alone, compile them all together — and report what still fails among all of them.
                 var earlier = failed.Where(f => !paths.Contains(f) && File.Exists(f)).ToList();
-                if (err != null && !err.StartsWith("NEEDBASE|") && earlier.Count > 0)
+                if (err != null && !err.StartsWith("NEEDBASE|") && earlier.Count > 0 && !quiet)
                 {
                     foreach (var f in earlier) { var t = File.ReadAllText(f); sources[f] = t; hashes[f] = Hash(t); }
                     paths = paths.Concat(earlier).ToArray();
@@ -890,6 +899,9 @@ namespace FlexLab.Live.Hot
                 }
                 if (err != null)
                 {
+                    memoryResult = err.Trim();
+                    RevertMemory();
+                    if (quiet) return;
                     Failed++;
                     var lines = err.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
                     foreach (var line in lines) Debug.LogError("[hot] " + line);
@@ -953,6 +965,9 @@ namespace FlexLab.Live.Hot
                     if (ifaceNames.Add(q[2])) Dependents(q[2], files);
                 }
                 var restart = bad.Where(b => b.StartsWith("RESTART")).Concat(notes.Where(n => n.StartsWith("RESTART"))).Select(r => r.Replace("RESTART: ", "")).ToList();
+                memoryResult = restart.Count > 0 ? string.Join("; ", restart) : null;
+                memoryPrev.Clear();
+                if (quiet) { Debug.Log($"[hot] pause point: {label} applied in memory ({methods} methods) · {sw.ElapsedMilliseconds} ms"); return; }
                 foreach (var b in bad) Debug.LogWarning("[hot] " + b);
                 foreach (var n in notes) Debug.Log("[hot] " + n);
                 var newTypes = asm.GetTypes().Count(t => t.Namespace != "System.Runtime.CompilerServices" && !t.Name.Contains("__hot") && t.DeclaringType == null && !t.Name.StartsWith("<"));
@@ -986,12 +1001,47 @@ namespace FlexLab.Live.Hot
             }
             catch (Exception e)
             {
+                memoryResult = e.GetBaseException().Message;
+                RevertMemory();
+                if (quiet) return;
                 Failed++;
                 Status = $"✗ {label}: {e.GetBaseException().Message}";
                 Debug.LogError("[hot] " + e);
                 Report("ERROR", Status, new[] { e.ToString() });
                 Done?.Invoke(label, false);
             }
+            finally { foreach (var cb in memoryCallbacks) try { cb(memoryResult); } catch (Exception e) { Debug.LogException(e); } }
+        }
+
+        // ── pause points (AgentProbePoint): a file's text applied from memory, never written to disk ──
+        static readonly Dictionary<string, string> memoryBase = new();                     // file → hash of the disk text its in-memory version was made from
+        static readonly Dictionary<string, (string prev, string text)> memoryPrev = new();  // to put back when that version doesn't compile
+        static readonly List<Action<string>> memoryDone = new();
+        static bool memoryApply;
+        /// The text the game runs for this file now, if it changed in this Play (null otherwise).
+        public static string SourceText(string rel) => sources.TryGetValue(rel, out var t) ? t : null;
+        public static string[] ReferencePaths() => References().ToArray();
+        /// Hot-apply `text` for this file from memory, the same way as a saved edit. probe: it's a pause point's version (the file on disk
+        /// stays as it is; a later saved edit replaces it); false: it's the file's own text again. done(null) once applied, else why not.
+        public static void ApplyInMemory(string rel, string text, bool probe, Action<string> done)
+        {
+            if (!Active) { done?.Invoke("not in Play"); return; }
+            if (probe) memoryBase[rel] = Hash(File.ReadAllText(rel)); else memoryBase.Remove(rel);
+            memoryPrev[rel] = (memoryPrev.TryGetValue(rel, out var mp) ? mp.prev : sources.TryGetValue(rel, out var was) ? was : null, text);
+            sources[rel] = text; hashes[rel] = Hash(text); pending.Add(rel); memoryApply = true;
+            if (done != null) memoryDone.Add(done);
+            foreach (var sib in PartialSiblings(rel, text)) { if (!sources.ContainsKey(sib)) sources[sib] = File.ReadAllText(sib); pending.Add(sib); }
+            due = EditorApplication.timeSinceStartup;
+        }
+        static void RevertMemory()
+        {
+            foreach (var kv in memoryPrev)
+                if (sources.TryGetValue(kv.Key, out var now) && now == kv.Value.text)
+                {
+                    if (kv.Value.prev == null) { sources.Remove(kv.Key); hashes.Remove(kv.Key); memoryBase.Remove(kv.Key); }
+                    else { sources[kv.Key] = kv.Value.prev; hashes[kv.Key] = Hash(kv.Value.prev); }
+                }
+            memoryPrev.Clear();
         }
 
         // ── warm-up: the first edit in a Play session is as fast as the next ones (Roslyn and references are prepared in the background) ──

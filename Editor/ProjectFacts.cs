@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -10,8 +12,9 @@ using Object = UnityEngine.Object;
 namespace FlexLab.Live
 {
     /// What the open editor already knows about the project, handed to FlexLab AI with each request so it doesn't spend
-    /// steps looking it up: Unity and render pipeline, input, the project's layers, the main camera, the project's own
-    /// scripts in the open scene — each with its file and an object that has it — and a map of the scene. Capped in size.
+    /// steps looking it up: Unity and render pipeline, input, the project's layers, conventions, the main camera, the project's
+    /// own scripts in the open scene — each with its file and an object that has it — the shared services they use, which editor
+    /// method builds what, and a map of the scene; per request, the facts around what the request names. Capped in size.
     static class ProjectFacts
     {
         const int MaxScripts = 40;
@@ -28,8 +31,13 @@ namespace FlexLab.Live
                 var builtIn = new[] { "Default", "TransparentFX", "Ignore Raycast", "Water", "UI" };
                 var layers = Enumerable.Range(0, 32).Select(i => (i, n: LayerMask.LayerToName(i))).Where(x => x.n.Length > 0 && !builtIn.Contains(x.n)).Select(x => $"{x.i} {x.n}").ToList();
                 if (layers.Count > 0) sb.Append("- project layers: " + string.Join(", ", layers) + "\n");
+                var project = new Lazy<AgentApi.Project>(() => { AgentApi.ClearDecls(); return AgentApi.Load(); });
+                sb.Append(Conventions());
                 var rules = RuleFiles();
-                if (rules.Count > 0) sb.Append("- the project's rules and the docs they point to: " + string.Join(", ", rules) + "\n");
+                var docs = rules.Where(f => !AutoLoaded.Contains(f)).ToList();
+                if (docs.Count > 0 && RulesSize(docs) > RulesInlineMax)
+                    sb.Append("- the project's rules: " + (docs.Count < rules.Count ? InContext(rules) + "; the docs it points to: " : "") + string.Join(", ", docs) + "\n");
+                else if (docs.Count == 0 && rules.Count > 0) sb.Append("- the project's rules: " + InContext(rules) + "\n");
                 var cam = Camera.main;
                 if (cam) sb.Append($"- main camera: {(global::Hot.PathOf(cam.gameObject))} at {V(cam.transform.position)} looking {V(cam.transform.forward)}\n");
 
@@ -56,7 +64,8 @@ namespace FlexLab.Live
                     }
                     if (own.Count > MaxScripts) sb.Append($"  … {own.Count - MaxScripts} more scripts\n");
                 }
-                Scene(sb);
+                sb.Append(Services(project, own.Select(g => files[g.Key]).Distinct().ToList()));
+                Scene(sb, project);
                 return sb.Append('\n').ToString();
             }
             catch (Exception e) { return "(project facts unavailable: " + e.Message + ")\n\n"; }
@@ -67,7 +76,7 @@ namespace FlexLab.Live
         /// Where things are in the open scenes, so a new mechanic can be placed and checked without exploring first: the top-level
         /// objects with the space they take, the largest static surfaces (floors, walls, terrain — where things stand or get shot at),
         /// what is selected and where the person looks in the Scene view. Capped, so a big scene costs the same few hundred tokens.
-        static void Scene(StringBuilder sb)
+        static void Scene(StringBuilder sb, Lazy<AgentApi.Project> project)
         {
             var scenes = Enumerable.Range(0, SceneManager.sceneCount).Select(SceneManager.GetSceneAt).Where(x => x.isLoaded).ToList();
             if (scenes.Count == 0) return;
@@ -81,6 +90,7 @@ namespace FlexLab.Live
                 sb.Append("- editor scripts that build or set up this scene (new scene content may belong there — see the project's rules; read such a file whole, once):\n");
                 foreach (var f in builders.Take(4)) sb.Append("  " + Outline(f) + "\n");
             }
+            sb.Append(WhoBuilds(project));
 
             // space each top-level object takes: renderers and colliders under it together
             var area = new Dictionary<Transform, Bounds>();
@@ -126,7 +136,7 @@ namespace FlexLab.Live
                 var c = g.First(); var comps = c.GetComponents<Component>().Where(x => x && !(x is Transform)).ToList();
                 var kinds = comps.Select(x => x is MonoBehaviour m && Own(AssetDatabase.GetAssetPath(MonoScript.FromMonoBehaviour(m))) ? x.GetType().Name
                                         : x is Light l ? "Light " + l.type : x is Camera ? "Camera" : x is Collider ? x.GetType().Name
-                                        : x is Rigidbody rb ? (rb.isKinematic ? "Rigidbody kinematic" : "Rigidbody") : null).Where(k => k != null).Distinct();
+                                        : x is Rigidbody rb ? Body(rb) : null).Where(k => k != null).Distinct();
                 var mats = c.GetComponentsInChildren<Renderer>(true).SelectMany(r => r.sharedMaterials).Where(m => m).Distinct().Take(3).Select(m => m.name + Shared(m));
                 var info = string.Join("; ", new[] { string.Join(", ", kinds), string.Join(", ", mats) }.Where(x => x.Length > 0));
                 sb.Append($"{pad}{c.name}{(g.Count() > 1 ? " ×" + g.Count() : "")}{(info.Length > 0 ? " [" + info + "]" : "")}\n"); lines++;
@@ -141,12 +151,43 @@ namespace FlexLab.Live
             foreach (var f in new[] { "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md" })
             {
                 if (!System.IO.File.Exists(f)) continue;
-                found.Add(f);
+                if (!found.Contains(f)) found.Add(f);
                 string text; try { text = System.IO.File.ReadAllText(f); } catch { continue; }
                 foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(text, @"[\w./-]+\.md\b"))
                     if (System.IO.File.Exists(m.Value) && !found.Contains(m.Value)) found.Add(m.Value);
             }
             return found.Take(8).ToList();
+        }
+
+        const int RulesInlineMax = 14 * 1024;
+
+        // Claude Code puts these in the agent's context by itself (from the project folder it runs in): never repeated here
+        static readonly string[] AutoLoaded = { "CLAUDE.md", "CLAUDE.local.md" };
+
+        static string InContext(List<string> rules)
+        {
+            var a = rules.Where(AutoLoaded.Contains).ToList();
+            return string.Join(" and ", a) + (a.Count > 1 ? " are" : " is") + " already in your context — Claude Code loads " + (a.Count > 1 ? "them" : "it");
+        }
+
+        static long RulesSize(List<string> files) => files.Sum(f => { try { return new System.IO.FileInfo(f).Length; } catch { return 0L; } });
+
+        /// The project's rule docs that Claude Code doesn't load by itself (AGENTS.md and the .md files CLAUDE.md / AGENTS.md name) whole,
+        /// when together they are at most 14 KB — for the first message of a chat; "" when there are none or they are bigger (then the
+        /// facts list their paths).
+        public static string RulesInline()
+        {
+            try
+            {
+                var rules = RuleFiles();
+                var files = rules.Where(f => !AutoLoaded.Contains(f)).ToList();
+                if (files.Count == 0 || RulesSize(files) > RulesInlineMax) return "";
+                var sb = new StringBuilder($"The project's rule docs, whole, as they are on disk now: {string.Join(", ", files)}" +
+                                           (files.Count < rules.Count ? " (" + InContext(rules) + ")" : "") + ":\n");
+                foreach (var f in files) sb.Append($"===== {f} =====\n{System.IO.File.ReadAllText(f).TrimEnd()}\n");
+                return sb.Append("===== end of the project's rules =====\n\n").ToString();
+            }
+            catch { return ""; }
         }
 
         // the project's own editor scripts that name the open scene's file: scene builders and setup tools
@@ -219,6 +260,379 @@ namespace FlexLab.Live
             }
             if (used.Count > 0) sb.Append("- keys and buttons the scene's scripts already read: " + string.Join(", ", used.Take(40).Select(kv => $"{kv.Key} ({string.Join(" ", kv.Value.Take(2))})")) + "\n");
         }
+
+        // ── who builds what: cached per project ──
+
+        static string whoKey, whoText;
+        static readonly Regex MethodDecl = new(@"^\s*(?:(?:public|private|internal|protected|static|override|virtual|async)\s+)+[\w<>\[\],.?\s]+?\s(\w+)\s*\(([^)]*)\)?");
+        static readonly Regex ClassDecl = new(@"\b(?:class|struct)\s+(\w+)");
+
+        /// For the scene's top-level objects (a folder object's children too) and canvases: the editor method that makes each, found by a
+        /// string literal in the project's editor scripts equal to the object's name; per method also the project components it adds
+        /// and what it adds to the components' list fields (tools.Add…). About 1 KB.
+        static string WhoBuilds(Lazy<AgentApi.Project> project)
+        {
+            var scenes = Loaded();
+            var objs = new List<GameObject>();
+            foreach (var r in scenes.SelectMany(x => x.GetRootGameObjects()))
+            {
+                objs.Add(r);
+                if (r.GetComponents<Component>().Length == 1) objs.AddRange(Enumerable.Range(0, r.transform.childCount).Select(i => r.transform.GetChild(i).gameObject));
+            }
+            objs.AddRange(Object.FindObjectsByType<Canvas>(FindObjectsInactive.Include, FindObjectsSortMode.None).Where(c => c.isRootCanvas && c.gameObject.scene.IsValid()).Select(c => c.gameObject));
+            var names = objs.Select(o => o.name).Where(n => n.Length >= 3).Distinct().ToList();
+            var files = EditorFiles();
+            var key = string.Join("|", scenes.Select(x => x.path)) + "#" + string.Join("|", names) + "#" + files.Count + "@" + files.Select(f => System.IO.File.GetLastWriteTimeUtc(f).Ticks).DefaultIfEmpty().Max();
+            if (key == whoKey) return whoText;
+            whoKey = key;
+            var p = project.Value;
+            var projectTypes = new HashSet<string>(p.types.Where(t => typeof(Component).IsAssignableFrom(t)).Select(AgentApi.Short));
+            var listFields = new HashSet<string>(p.types.Where(t => typeof(Component).IsAssignableFrom(t))
+                .SelectMany(t => t.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+                .Where(f => f.FieldType.IsArray || f.FieldType.IsGenericType && f.FieldType.GetGenericTypeDefinition() == typeof(List<>)).Select(f => f.Name));
+            // name → (file, method line, score): `new GameObject("X"` beats `.name = "X"` beats any other use of the literal
+            var best = new Dictionary<string, (string file, int line, int score)>();
+            var sceneFiles = scenes.Select(x => System.IO.Path.GetFileName(x.path)).Where(n => n.Length > 0).ToList();
+            var texts = new Dictionary<string, string[]>();
+            foreach (var f in files)
+            {
+                string[] lines; try { lines = System.IO.File.ReadAllLines(f); } catch { continue; }
+                texts[f] = lines;
+                bool forScene = sceneFiles.Any(n => lines.Any(l => l.Contains(n)));   // a builder of the open scene wins a tie of names
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    var l = lines[i];
+                    if (l.IndexOf('"') < 0) continue;
+                    foreach (var n in names)
+                    {
+                        int at = l.IndexOf("\"" + n + "\"", StringComparison.Ordinal);
+                        if (at < 0) continue;
+                        var before = l.Substring(0, at);
+                        if (Regex.IsMatch(before, @"(Find\w*|Tag|NameToLayer|LayerMask\.GetMask|Log\w*)\s*\(\s*$|tag\s*==?\s*$")) continue;
+                        int score = (forScene ? 0 : 3) + (Regex.IsMatch(before, @"new\s+GameObject\s*\(\s*$") ? 0 : Regex.IsMatch(before, @"\.name\s*=\s*$") ? 1 : 2);
+                        int m = i; while (m >= 0 && !MethodDecl.IsMatch(lines[m])) m--;
+                        if (m < 0) continue;
+                        if (!best.TryGetValue(n, out var b) || score < b.score) best[n] = (f, m, score);
+                    }
+                }
+            }
+            var sb = new StringBuilder();
+            foreach (var g in best.GroupBy(kv => (kv.Value.file, kv.Value.line)).OrderBy(g => g.Key.file).ThenBy(g => g.Key.line))
+            {
+                var lines = texts[g.Key.file]; int m = g.Key.line;
+                var decl = MethodDecl.Match(lines[m]);
+                var cls = ClassAt(g.Key.file, m) ?? System.IO.Path.GetFileNameWithoutExtension(g.Key.file);
+                int end = m + 1; while (end < lines.Length && !MethodDecl.IsMatch(lines[end])) end++;
+                var adds = new List<string>(); var lists = new List<string>();
+                for (int i = m; i < end; i++)
+                {
+                    foreach (Match a in Regex.Matches(lines[i], @"AddComponent\s*(?:<\s*(\w+)\s*>|\(\s*typeof\s*\(\s*(\w+)\s*\))"))
+                    {
+                        var t = a.Groups[1].Success ? a.Groups[1].Value : a.Groups[2].Value;
+                        if (projectTypes.Contains(t) && !adds.Contains(t)) adds.Add(t);
+                    }
+                    foreach (Match a in Regex.Matches(lines[i], @"(\w+)\.(\w+)\.(Add|AddRange|Insert)\s*\("))
+                        if (listFields.Contains(a.Groups[2].Value)) lists.Add($"{a.Groups[1].Value}.{a.Groups[2].Value}.{a.Groups[3].Value} :{i + 1}");
+                }
+                var made = g.Select(kv => kv.Key).ToList();
+                sb.Append($"  {cls}.{decl.Groups[1].Value}({decl.Groups[2].Value.Trim()}) {g.Key.file}:{m + 1} → " + string.Join(", ", made.Take(6)) + (made.Count > 6 ? $" +{made.Count - 6}" : "") +
+                          (adds.Count > 0 ? "; adds " + string.Join(", ", adds.Take(12)) + (adds.Count > 12 ? $" +{adds.Count - 12}" : "") : "") +
+                          (lists.Count > 0 ? "; " + string.Join(", ", lists.Take(3)) : "") + "\n");
+            }
+            whoText = sb.Length == 0 ? "" : "- who builds what (by name match: the editor method whose string literal equals the scene object's name; with the project components it adds):\n" + sb;
+            return whoText;
+        }
+
+        // the innermost class whose body holds that line
+        static string ClassAt(string file, int line)
+        {
+            var (_, clean, starts) = CsSource.Read(file);
+            if (clean == null || line >= starts.Length) return null;
+            int at = starts[line]; string name = null; int best = -1;
+            foreach (Match c in ClassDecl.Matches(clean))
+                if (c.Index < at && c.Index > best && CsSource.DeclEnd(clean, c.Index) > at) { best = c.Index; name = c.Groups[1].Value; }
+            return name;
+        }
+
+        // the project's own editor scripts
+        static List<string> EditorFiles()
+        {
+            try
+            {
+                return System.IO.Directory.EnumerateFiles("Assets", "*.cs", System.IO.SearchOption.AllDirectories).Select(f => f.Replace('\\', '/'))
+                    .Where(f => f.Contains("/Editor/") && Own(f)).ToList();
+            }
+            catch { return new List<string>(); }
+        }
+
+        // ── conventions: cached ──
+
+        static string convKey, convText;
+
+        /// asmdefs or none; the project's own shader folder and name prefix; the UI system in use and its font. About 300 bytes.
+        static string Conventions()
+        {
+            var scenes = Loaded();
+            var key = string.Join("|", scenes.Select(x => x.path));
+            if (key == convKey) return convText;
+            convKey = key;
+            var parts = new List<string>();
+            List<string> Files(string pattern)
+            {
+                try { return System.IO.Directory.EnumerateFiles("Assets", pattern, System.IO.SearchOption.AllDirectories).Select(f => f.Replace('\\', '/')).Where(Own).ToList(); }
+                catch { return new List<string>(); }
+            }
+            var asmdefs = Files("*.asmdef");
+            parts.Add(asmdefs.Count == 0 ? "no asmdefs (scripts in Assembly-CSharp, Editor folders in Assembly-CSharp-Editor)"
+                                         : "asmdefs: " + string.Join(", ", asmdefs.Take(6).Select(System.IO.Path.GetFileNameWithoutExtension)) + (asmdefs.Count > 6 ? $" +{asmdefs.Count - 6}" : ""));
+            var shaders = Files("*.shader");
+            var graphs = Files("*.shadergraph").Count;
+            if (shaders.Count > 0)
+            {
+                string NameOf(string f) { try { var m = Regex.Match(System.IO.File.ReadAllText(f), @"Shader\s+""([^""]+)"""); return m.Success ? m.Groups[1].Value : "?"; } catch { return "?"; } }
+                string Prefix(string n) => n.Contains('/') ? n.Substring(0, n.LastIndexOf('/') + 1) + "…" : n;
+                // per folder: how many and their name prefixes ("RustianSparks/…")
+                var dirs = shaders.GroupBy(f => System.IO.Path.GetDirectoryName(f).Replace('\\', '/')).OrderByDescending(g => g.Count()).Take(3)
+                    .Select(g => $"{g.Key} ({string.Join(", ", g.Select(NameOf).GroupBy(Prefix).OrderByDescending(x => x.Count()).Select(x => $"\"{x.Key}\" ×{x.Count()}"))})");
+                parts.Add("shaders: " + string.Join("; ", dirs) + (graphs > 0 ? $"; {graphs} Shader Graph(s)" : "; no Shader Graphs"));
+            }
+            else parts.Add($"shaders: none of its own" + (graphs > 0 ? $"; {graphs} Shader Graph(s)" : ""));
+            // UI: what the open scene uses, else what the scripts use
+            var comps = Object.FindObjectsByType<Component>(FindObjectsInactive.Include, FindObjectsSortMode.None).Where(c => c && c.gameObject.scene.IsValid()).ToList();
+            int canvases = comps.Count(c => c is Canvas), docs = comps.Count(c => c.GetType().Name == "UIDocument");
+            var texts = comps.Where(c => c.GetType().FullName == "UnityEngine.UI.Text" || c.GetType().Namespace == "TMPro" && c.GetType().Name.StartsWith("TextMeshPro")).ToList();
+            var fonts = texts.Select(t => t.GetType().GetProperty("font")?.GetValue(t) as Object).Where(f => f).GroupBy(f => f.name).OrderByDescending(g => g.Count()).Select(g => g.Key).Take(2).ToList();
+            var ui = new List<string>();
+            if (canvases > 0) ui.Add($"UGUI ({canvases} canvas(es) in the scene" + (texts.Count > 0 ? $", {string.Join("/", texts.Select(t => t.GetType().Name).Distinct())}" : "") + (fonts.Count > 0 ? ", font " + string.Join(", ", fonts) : "") + ")");
+            if (docs > 0) ui.Add($"UI Toolkit ({docs} UIDocument(s))");
+            var scripts = Files("*.cs").Where(f => !f.Contains("/Editor/")).ToList();
+            int tmp = scripts.Count(f => { try { return System.IO.File.ReadAllText(f).Contains("using TMPro"); } catch { return false; } });
+            ui.Add(tmp > 0 ? $"TextMeshPro used in {tmp} script(s)" : "no TextMeshPro in the scripts");
+            parts.Add("UI: " + string.Join("; ", ui));
+            convText = "- conventions: " + string.Join(" · ", parts) + "\n";
+            return convText;
+        }
+
+        // ── shared services: cached ──
+
+        static string svcKey, svcText;
+        const int SvcCap = 860;
+
+        /// Static classes and singletons (a public static property or field of its own type) that the scene's scripts use, by how often
+        /// they name them: their public members as short signatures and their enums with values. Under 0.9 KB, at most 6.
+        static string Services(Lazy<AgentApi.Project> project, List<string> sceneFiles)
+        {
+            var key = string.Join("|", sceneFiles) + "#" + sceneFiles.Select(f => { try { return System.IO.File.GetLastWriteTimeUtc(f).Ticks; } catch { return 0L; } }).DefaultIfEmpty().Max();
+            if (key == svcKey) return svcText;
+            svcKey = key;
+            var p = project.Value;
+            var texts = sceneFiles.Select(f => { try { return (f, System.IO.File.ReadAllText(f)); } catch { return (f, ""); } }).ToList();
+            const BindingFlags Pub = BindingFlags.Public | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+            var cands = new List<(Type t, string head, int uses, int files)>();
+            foreach (var t in p.types.Where(t => !t.IsNested && !t.IsGenericTypeDefinition && !t.Assembly.GetName().Name.Contains("Editor")))
+            {
+                // a singleton: a class with one public static property or field of its own type (several are named values, like enum members)
+                var own = t.GetProperties(BindingFlags.Public | BindingFlags.Static).Where(x => x.PropertyType == t).Select(x => x.Name)
+                    .Concat(t.GetFields(BindingFlags.Public | BindingFlags.Static).Where(x => x.FieldType == t).Select(x => x.Name)).ToList();
+                var inst = own.Count == 1 && t.IsClass ? own[0] : null;
+                bool isStatic = t.IsAbstract && t.IsSealed;
+                if (inst == null && !isStatic) continue;
+                var re = new Regex(@"\b" + Regex.Escape(t.Name) + @"\.");
+                if (!texts.Any(x => re.IsMatch(x.Item2))) continue;
+                var file = AgentApi.Where(p, t);
+                if (!Own(file)) continue;
+                int uses = texts.Where(x => !file.StartsWith(x.f + ":")).Sum(x => re.Matches(x.Item2).Count);
+                int inFiles = texts.Count(x => !file.StartsWith(x.f + ":") && re.IsMatch(x.Item2));
+                if (uses > 0) cands.Add((t, inst != null ? t.Name + "." + inst : t.Name, uses, inFiles));
+            }
+            string P(MethodInfo m) => m.Name + "(" + string.Join(", ", m.GetParameters().Select(x => AgentApi.TypeName(x.ParameterType))) + ")";
+            var sb = new StringBuilder();
+            foreach (var (t, head, _, _) in cands.OrderByDescending(c => c.files).ThenByDescending(c => c.uses).Take(6))
+            {
+                bool single = head.Contains('.');
+                var members = t.GetMembers(Pub).Where(m => !m.Name.Contains("<") && !(m is MethodInfo mi && (mi.IsSpecialName || mi.DeclaringType != t)) && !(m is ConstructorInfo) && !(m is Type)
+                                                          && !(m is PropertyInfo pi && pi.PropertyType == t))
+                    .Where(m => single || (m is MethodInfo mm ? mm.IsStatic : m is FieldInfo ff ? ff.IsStatic : m is PropertyInfo pp && (pp.GetGetMethod()?.IsStatic ?? false)))
+                    .Where(m => !(m is MethodInfo x && (x.IsVirtual && x.GetBaseDefinition().DeclaringType != t)))
+                    .Select(m => m is MethodInfo mi ? (mi.IsStatic && single ? "static " : "") + P(mi) : m is FieldInfo fi && (!single || fi.IsStatic) ? (single ? "static " : "") + fi.Name : m is PropertyInfo pi2 ? pi2.Name : null)
+                    .Where(x => x != null).Distinct().ToList();
+                var enums = t.GetNestedTypes(BindingFlags.Public).Where(n => n.IsEnum).Select(n => $"enum {n.Name}: {string.Join(", ", Enum.GetNames(n).Take(14))}" + (Enum.GetNames(n).Length > 14 ? " …" : ""));
+                string inScene = "";
+                if (single && typeof(Component).IsAssignableFrom(t))
+                {
+                    var o = Object.FindFirstObjectByType(t, FindObjectsInactive.Include) as Component;
+                    inScene = o ? "" : " (none in the open scene)";
+                }
+                var line = $"  {head} ({System.IO.Path.GetFileName(AgentApi.Where(p, t))}){inScene}: " + string.Join(", ", members.Take(4)) + (members.Count > 4 ? $" +{members.Count - 4}" : "") +
+                           (enums.Any() ? "; " + string.Join("; ", enums) : "") + "\n";
+                if (sb.Length + line.Length > SvcCap && sb.Length > 0) break;
+                sb.Append(line);
+            }
+            svcText = sb.Length == 0 ? "" : "- shared services the scene's scripts use (static classes and singletons, used by the most scripts first; public members):\n" + sb;
+            return svcText;
+        }
+
+        // ── around what the request names: per request ──
+
+        const int AroundCap = 4096;
+        static readonly Regex Ident = new(@"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*");
+
+        /// Facts around what the request names literally — the project's types written in it and scene objects whose exact names
+        /// it contains (requests are often in another language than the identifiers, so only literal matches count; nothing
+        /// matched, nothing is said) — and one or two hops out: the objects that carry those types, the components on them,
+        /// the element types of their list fields, derived types, the camera's URP renderer features. Signatures with file:line,
+        /// no bodies, about 4 KB at most.
+        public static string Around(string request)
+        {
+            if (string.IsNullOrWhiteSpace(request)) return "";
+            try
+            {
+                AgentApi.ClearDecls();
+                var p = AgentApi.Load();
+                var mine = new Dictionary<Type, bool>();   // the project's own code, not third-party code kept in Assets (Plugins)
+                bool Mine(Type t) { if (!mine.TryGetValue(t, out var m)) mine[t] = m = p.types.Contains(t) && Own(AgentApi.Where(p, t)); return m; }
+                var byName = p.types.Where(t => !AgentApi.HotSuffix.IsMatch(t.Name)).GroupBy(AgentApi.Short).ToDictionary(g => g.Key, g => g.ToList());
+                var seedTypes = new List<Type>();
+                foreach (Match m in Ident.Matches(request))
+                {
+                    var full = p.types.Where(t => t.FullName == m.Value || t.FullName?.Replace('+', '.') == m.Value).ToList();
+                    var hit = full.Count > 0 ? full : m.Value.Split('.').Where(x => x.Length >= 3 && byName.ContainsKey(x)).SelectMany(x => byName[x]).ToList();
+                    foreach (var t in hit) if (!seedTypes.Contains(t) && Mine(t)) seedTypes.Add(t);
+                }
+                var all = Loaded().SelectMany(x => x.GetRootGameObjects()).SelectMany(r => r.GetComponentsInChildren<Transform>(true)).Select(t => t.gameObject).ToList();
+                var seedNames = all.GroupBy(o => o.name).Where(g => g.Key.Length >= 3 && Literal(request, g.Key)).ToList();
+                if (seedTypes.Count == 0 && seedNames.Count == 0) return "";
+
+                // the objects: named ones, and those that carry a named component type
+                var objs = new List<(GameObject go, string why)>();
+                foreach (var g in seedNames) foreach (var o in g.Take(2)) objs.Add((o, "named"));
+                foreach (var t in seedTypes.Where(t => typeof(Component).IsAssignableFrom(t) && !t.IsGenericTypeDefinition))
+                {
+                    Object[] found; try { found = Object.FindObjectsByType(t, FindObjectsInactive.Include, FindObjectsSortMode.None); } catch { found = new Object[0]; }
+                    foreach (var c in found.OfType<Component>().Take(3)) if (!objs.Any(x => x.go == c.gameObject)) objs.Add((c.gameObject, "has " + t.Name));
+                }
+                objs = objs.Take(4).ToList();
+
+                var cards = new List<(Type t, int level, string why)>();
+                void Add(Type t, int level, string why) { if (t != null && !cards.Any(c => c.t == t) && Mine(t)) cards.Add((t, level, why)); }
+                foreach (var t in seedTypes.Take(6)) Add(t, 0, "named");
+                foreach (var (go, _) in objs)
+                    foreach (var c in go.GetComponents<Component>()) if (c) Add(c.GetType(), 1, "on " + go.name);
+                // element types of the list/array fields of the types so far (ToolBelt.tools → HeldTool)
+                foreach (var (t, level, _) in cards.ToList())
+                    foreach (var f in t.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance).Where(f => f.IsPublic || f.IsDefined(typeof(SerializeField), true)))
+                    {
+                        var e = f.FieldType.IsArray ? f.FieldType.GetElementType() : f.FieldType.IsGenericType && f.FieldType.GetGenericTypeDefinition() == typeof(List<>) ? f.FieldType.GetGenericArguments()[0] : null;
+                        if (e != null) Add(e, 2, $"element of {t.Name}.{f.Name} ({AgentApi.TypeName(f.FieldType)})");
+                    }
+
+                var entries = new List<(string full, string brief, string name)>();
+                foreach (var (t, _, why) in cards.Where(c => c.level == 0)) entries.Add(Card(p, t, why, 12));
+                foreach (var (go, why) in objs) { var line = ObjectLine(go, why); entries.Add((line, line, go.name)); }
+                var cams = objs.SelectMany(o => o.go.GetComponentsInChildren<Camera>(true)).Distinct().Take(2).ToList();
+                foreach (var cam in cams)
+                {
+                    var (line, features) = Features(cam);
+                    if (line == null) continue;
+                    entries.Add((line, line, cam.name));
+                    foreach (var ft in features) Add(ft, 2, "renderer feature of " + cam.name);
+                }
+                var bases = cards.Where(c => c.level == 2).Select(c => c.t).ToList();
+                foreach (var t in bases)
+                    entries.Add(Card(p, t, cards.First(c => c.t == t).why, t.IsAbstract || p.types.Any(x => x != t && t.IsAssignableFrom(x)) ? 16 : 5));
+                // the components on the objects last: first those not covered by a base type's card above (a tool's card adds less than ToolBelt's)
+                int fixedCount = entries.Count;
+                var near = cards.Where(c => c.level == 1).OrderBy(c => bases.Any(b => b != c.t && b.IsAssignableFrom(c.t)) ? 1 : 0).ToList();
+                var cardsFull = near.Select(c => Card(p, c.t, c.why, 5)).ToList();
+                entries.AddRange(cardsFull.Select(e => (e.brief, e.brief, e.name)));
+
+                // within the cap: the components get their members in that order while they fit; over it, the last entries become a list of names
+                int Size() => entries.Sum(e => Encoding.UTF8.GetByteCount(e.full) + 3);
+                const int Room = AroundCap - 450;   // the heading line
+                for (int i = 0; i < cardsFull.Count; i++)
+                {
+                    var was = entries[fixedCount + i];
+                    entries[fixedCount + i] = cardsFull[i];
+                    if (Size() > Room) entries[fixedCount + i] = was;
+                }
+                var dropped = new List<string>();
+                while (entries.Count > 1 && Size() > Room) { dropped.Insert(0, entries[^1].name); entries.RemoveAt(entries.Count - 1); }
+                var named = seedTypes.Select(t => t.Name).Concat(seedNames.Select(g => "\"" + g.Key + "\"")).Distinct();
+                var sb = new StringBuilder("Around what the request names (facts from the open editor and the project's code; exact names found in the request: " +
+                    string.Join(", ", named) + "; then the objects carrying them, their components, element types of list fields, derived types, the camera's " +
+                    "renderer features — signatures with file:line, no bodies):\n");
+                foreach (var e in entries) sb.Append("- " + e.full + "\n");
+                if (dropped.Count > 0) sb.Append("- also (not shown, over 4 KB): " + string.Join(", ", dropped.Distinct()) + "\n");
+                return sb.Append('\n').ToString();
+            }
+            catch (Exception e) { return "(facts around the request unavailable: " + e.Message + ")\n\n"; }
+        }
+
+        static (string full, string brief, string name) Card(AgentApi.Project p, Type t, string why, int members)
+        {
+            var tag = why == "named" ? "" : "  [" + why + "]";
+            var text = AgentApi.Brief(p, t, members);
+            var lines = text.Split('\n');
+            return (lines[0] + tag + (lines.Length > 1 ? "\n" + string.Join("\n", lines.Skip(1)) : ""), lines[0] + tag, t.Name);
+        }
+
+        // an object: where it is, its components, and its children with theirs
+        static string ObjectLine(GameObject go, string why)
+        {
+            string Comps(GameObject o) => string.Join(", ", o.GetComponents<Component>().Where(c => c && !(c is Transform)).Select(c => c is Rigidbody rb ? Body(rb) : c.GetType().Name)
+                .GroupBy(n => n).Select(g => g.Key + (g.Count() > 1 ? " ×" + g.Count() : "")));
+            var groups = Enumerable.Range(0, go.transform.childCount).Select(go.transform.GetChild).GroupBy(c => c.name).ToList();
+            var kids = groups.Take(8).Select(g => g.Key + (g.Count() > 1 ? " ×" + g.Count() : "") + (Comps(g.First().gameObject) is var cs && cs.Length > 0 ? " [" + cs + "]" : "")).ToList();
+            return $"object {(global::Hot.PathOf(go))}{(go.activeInHierarchy ? "" : " (inactive)")} [{why}] at {V(go.transform.position)}: {Comps(go)}" +
+                   (kids.Count > 0 ? "; children: " + string.Join(", ", kids) + (groups.Count > kids.Count ? $" … +{groups.Count - kids.Count}" : "") : "");
+        }
+
+        // the camera's URP renderer and its features (read from the serialized assets, so no URP reference is needed)
+        static (string line, List<Type> features) Features(Camera cam)
+        {
+            var rp = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+            if (!rp) return (null, null);
+            var rso = new SerializedObject(rp);
+            var list = rso.FindProperty("m_RendererDataList");
+            if (list == null || !list.isArray || list.arraySize == 0) return (null, null);
+            int idx = -1;
+            var data = cam.GetComponent("UniversalAdditionalCameraData");
+            if (data) idx = new SerializedObject(data).FindProperty("m_RendererIndex")?.intValue ?? -1;
+            if (idx < 0 || idx >= list.arraySize) idx = rso.FindProperty("m_DefaultRendererIndex")?.intValue ?? 0;
+            var rd = idx < list.arraySize ? list.GetArrayElementAtIndex(idx).objectReferenceValue : null;
+            if (!rd) return (null, null);
+            var feats = new SerializedObject(rd).FindProperty("m_RendererFeatures");
+            var names = new List<string>(); var types = new List<Type>();
+            for (int i = 0; feats != null && i < feats.arraySize; i++)
+            {
+                var f = feats.GetArrayElementAtIndex(i).objectReferenceValue;
+                if (!f) continue;
+                var active = new SerializedObject(f).FindProperty("m_Active");
+                var ms = f is ScriptableObject so ? MonoScript.FromScriptableObject(so) : null;
+                var file = ms ? AssetDatabase.GetAssetPath(ms) : "";
+                names.Add(f.GetType().Name + (f.name != f.GetType().Name && f.name.Length > 0 ? $" “{f.name}”" : "") + (active != null && !active.boolValue ? " (off)" : "") + (Own(file) ? " (" + file + ")" : ""));
+                if (Own(file)) types.Add(f.GetType());
+            }
+            return ($"camera {(global::Hot.PathOf(cam.gameObject))} renders with {rd.name} ({AssetDatabase.GetAssetPath(rd)}) of {rp.name}; renderer features: " +
+                    (names.Count > 0 ? string.Join(", ", names) : "none"), types);
+        }
+
+        // the name written in the request as itself, not inside a longer identifier
+        static bool Literal(string text, string name)
+        {
+            for (int i = text.IndexOf(name, StringComparison.Ordinal); i >= 0; i = text.IndexOf(name, i + 1, StringComparison.Ordinal))
+            {
+                bool before = i > 0 && IsId(text[i - 1]) && IsId(name[0]), after = i + name.Length < text.Length && IsId(text[i + name.Length]) && IsId(name[^1]);
+                if (!before && !after) return true;
+            }
+            return false;
+        }
+        static bool IsId(char c) => c < 128 && (char.IsLetterOrDigit(c) || c == '_');
+
+        static List<UnityEngine.SceneManagement.Scene> Loaded() => Enumerable.Range(0, SceneManager.sceneCount).Select(SceneManager.GetSceneAt).Where(x => x.isLoaded).ToList();
+
+        static string Body(Rigidbody rb) => $"Rigidbody {(rb.isKinematic ? "kinematic" : "dynamic")} {rb.mass:0.##} kg" +
+            (rb.constraints != RigidbodyConstraints.None ? " " + rb.constraints.ToString().Replace(", ", "+") : "") + (rb.useGravity ? "" : " no gravity");
 
         static string V(Vector3 v) => $"({v.x:0.#}, {v.y:0.#}, {v.z:0.#})";
 

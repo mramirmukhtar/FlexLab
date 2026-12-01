@@ -10,7 +10,7 @@ namespace FlexLab.Live
     {
         // ── theme ──
         public static bool inited, dark;
-        public static Color bg, side, line, text, muted, faint, bubble, field, hover, sel, accent, errBg, errText, green;
+        public static Color bg, side, line, text, muted, faint, bubble, field, hover, sel, accent, errBg, errText, green, warn, bad;
         public static GUIStyle sText, sTitle, sSideTitle, sSideSub, sStep, sMuted, sErr, sInput, sHint, sChip, sGlyph, sArrow, sBig, sBtn;
         public static Color Hex(string h) { ColorUtility.TryParseHtmlString(h, out var c); return c; }
         public static GUIStyle S(int size, Color c, bool wrap = true, FontStyle f = FontStyle.Normal, TextAnchor a = TextAnchor.UpperLeft)
@@ -39,7 +39,7 @@ namespace FlexLab.Live
             accent = Hex("#D97757");
             errBg = d ? new Color(0.55f, 0.2f, 0.15f, 0.28f) : new Color(0.93f, 0.55f, 0.45f, 0.2f);
             errText = d ? Hex("#F0A090") : Hex("#A63A22");
-            green = Hex("#6CC27A");
+            green = Hex("#6CC27A"); warn = Hex("#E8A33D"); bad = Hex("#E5685A");   // status colours: OK, needs attention, error
             sText = S(13, text); sTitle = S(13, text, false, FontStyle.Bold, TextAnchor.MiddleLeft);
             sSideTitle = S(12, text, false); sSideSub = S(10, muted, false);
             sStep = S(11, muted, false, FontStyle.Normal, TextAnchor.MiddleLeft); sMuted = S(11, muted, true);
@@ -189,6 +189,21 @@ namespace FlexLab.Live
             return GUI.Button(row, GUIContent.none, GUIStyle.none) ? !on : on;
         }
 
+        /// A switch with a plain one-line explanation under its label (the whole text in the tooltip when it doesn't fit).
+        public static bool Switch(Rect row, string label, string sub, bool on)
+        {
+            bool hov = Over(row);
+            if (hov) Box(row, hover, 8);
+            var track = new Rect(row.xMax - 40, row.center.y - 9, 32, 18);
+            Box(track, on ? accent : (dark ? Hex("#4A4945") : Hex("#CFCBC0")), 9);
+            Box(new Rect(on ? track.xMax - 16 : track.x + 2, track.y + 2, 14, 14), Color.white, 7);
+            float w = row.width - 60, top = row.y + (row.height - 36) / 2;
+            GUI.Label(new Rect(row.x + 10, top, w, 18), Fit(label, sSideTitle, w), new GUIStyle(sSideTitle) { fontSize = 12, alignment = TextAnchor.MiddleLeft });
+            var ss = new GUIStyle(sSideSub) { fontSize = 11, alignment = TextAnchor.MiddleLeft };
+            GUI.Label(new Rect(row.x + 10, top + 18, w, 18), Fit(sub, ss, w), ss);
+            return GUI.Button(row, new GUIContent("", sub), GUIStyle.none) ? !on : on;
+        }
+
         /// A rounded text field with a label above. Password fields hide the text. An empty field shows the grey placeholder.
         public static string Field(Rect r, string label, string value, bool password = false, string placeholder = null)
         {
@@ -208,6 +223,42 @@ namespace FlexLab.Live
             int lo = 0, hi = s.Length;
             while (lo < hi) { int m = (lo + hi + 1) / 2; if (st.CalcSize(new GUIContent(s.Substring(0, m).TrimEnd() + "…")).x <= w) lo = m; else hi = m - 1; }
             return s.Substring(0, lo).TrimEnd() + "…";
+        }
+
+        /// The width a Pill needs for its label (buttons are sized to what they say, not stretched).
+        public static float PillWidth(string label, float pad = 28) => sBtn.CalcSize(new GUIContent(label)).x + pad;
+
+        /// A Pill with a tooltip; enabled = false greys it out (the tooltip still shows), selected = it is open now.
+        public static bool Pill(Rect r, string label, bool primary, string tip, bool enabled = true, bool selected = false, int fontSize = 0)
+        {
+            bool hov = enabled && Over(r);
+            var tint = new Color(accent.r, accent.g, accent.b, hov ? 0.3f : 0.2f);
+            var fill = primary ? (hov ? Color.Lerp(accent, Color.white, 0.12f) : accent) : selected ? tint : hov ? sel : hover;
+            if (!enabled) fill.a *= 0.5f;
+            Box(r, fill, 9);
+            var st = new GUIStyle(sBtn); st.normal.textColor = primary ? Color.white : !enabled ? faint : text;
+            if (fontSize > 0) st.fontSize = fontSize;
+            GUI.Label(r, label, st);
+            if (enabled) EditorGUIUtility.AddCursorRect(r, MouseCursor.Link);
+            return GUI.Button(r, new GUIContent("", tip), GUIStyle.none) && enabled;
+        }
+
+        /// A round status mark: a soft circle in the status colour with a glyph in it (✓, !, ↓…).
+        public static void StatusMark(Rect r, Color c, string glyph)
+        {
+            var o = Center(r, 22, 22);
+            Box(o, new Color(c.r, c.g, c.b, 0.18f), 11);
+            GUI.Label(o, glyph, new GUIStyle(sBtn) { fontSize = 11, alignment = TextAnchor.MiddleCenter, normal = { textColor = c } });
+        }
+
+        /// A small rounded count (errors waiting, …) at the right edge of r.
+        public static void Badge(Rect r, int n, Color c, string tip)
+        {
+            var st = new GUIStyle(sBtn) { fontSize = 10, alignment = TextAnchor.MiddleCenter, normal = { textColor = Color.white } };
+            var t = n > 99 ? "99+" : n.ToString(); float w = Mathf.Max(18, st.CalcSize(new GUIContent(t)).x + 10);
+            var b = new Rect(r.xMax - w, r.y, w, r.height);
+            Box(b, c, r.height / 2);
+            GUI.Label(b, new GUIContent(t, tip), st);
         }
 
         public static bool Pill(Rect r, string label, bool primary)

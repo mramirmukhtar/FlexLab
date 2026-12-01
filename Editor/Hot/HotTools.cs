@@ -195,8 +195,11 @@ public static class Hot
         // how much one pixel covers there: the read's and the game view's
         float d = v.z, perPx = cam.orthographic ? 2 * cam.orthographicSize : 2 * d * Mathf.Tan(cam.fieldOfView * 0.5f * Mathf.Deg2Rad);
         string C(Color c) => $"({c.r:0.###}, {c.g:0.###}, {c.b:0.###}) = {Mathf.RoundToInt(c.r * 255)},{Mathf.RoundToInt(c.g * 255)},{Mathf.RoundToInt(c.b * 255)}";
+        // the pixel-footprint explanation once per check result; later points only give their distance and the game view's pixel size
+        bool first = !Out.Any(l => l.Contains("one pixel of this read"));
         Say($"ColorAt {world:F2}: on screen {C(final)}; material without post-processing {(raw.HasValue ? C(raw.Value) : "n/a (no URP camera data)")}; " +
-            $"{d:0.#} m away: one pixel of this read ≈ {perPx / Hh:0.###} m, of the {cam.pixelWidth}×{cam.pixelHeight} game view ≈ {perPx / Mathf.Max(1, cam.pixelHeight):0.####} m (0.2 m ≈ {0.2f / (perPx / Mathf.Max(1, cam.pixelHeight)):0} px)");
+            (first ? $"{d:0.#} m away: one pixel of this read ≈ {perPx / Hh:0.###} m, of the {cam.pixelWidth}×{cam.pixelHeight} game view ≈ {perPx / Mathf.Max(1, cam.pixelHeight):0.####} m (0.2 m ≈ {0.2f / (perPx / Mathf.Max(1, cam.pixelHeight)):0} px)"
+                   : $"{d:0.#} m away, game-view pixel ≈ {perPx / Mathf.Max(1, cam.pixelHeight):0.####} m"));
         return final;
     }
 

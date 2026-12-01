@@ -33,6 +33,11 @@ namespace FlexLab.Live
 
         public static void RunBatch() { SessionState.SetBool("FlexLab.SelfCheck.Batch", true); Start(); }
 
+        /// The self-check started by FlexLab itself (after an install or update, after a failed compile is fixed): no window;
+        /// the FlexLab window shows a line only when it fails.
+        public static void RunQuiet() { SessionState.SetBool(Quiet, true); Start(); }
+        const string Quiet = "FlexLab.SelfCheck.Quiet";
+
         static void Start()
         {
             SessionState.SetString("FlexLab.SelfCheck.Prev", EditorSceneManager.GetActiveScene().path);
@@ -45,7 +50,7 @@ namespace FlexLab.Live
             if (!HotReload.Enabled) Line("WARNING: code editing in Play is off in the FlexLab window. Turn it on.");
             SessionState.SetInt(K, 1);
             SessionState.SetString("FlexLab.SelfCheck.Done", "");
-            if (!SessionState.GetBool("FlexLab.SelfCheck.Batch", false)) SelfCheckResult.Open();
+            if (!SessionState.GetBool("FlexLab.SelfCheck.Batch", false) && !SessionState.GetBool(Quiet, false)) SelfCheckResult.Open();
             AssetDatabase.Refresh();
             EditorApplication.update -= Tick; EditorApplication.update += Tick;
         }
@@ -131,6 +136,7 @@ namespace FlexLab.Live
             AssetDatabase.DeleteAsset(Dir);
             if (SessionState.GetBool("FlexLab.SelfCheck.Batch", false)) { SessionState.SetBool("FlexLab.SelfCheck.Batch", false); EditorApplication.Exit(fails == 0 ? 0 : 1); return; }
             SessionState.SetString("FlexLab.SelfCheck.Done", fails + "|" + ((int)secs));
+            if (SessionState.GetBool(Quiet, false)) { SessionState.SetBool(Quiet, false); return; }
             SelfCheckResult.Open();
         }
     }
