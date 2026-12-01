@@ -187,18 +187,37 @@ public static class Hot
         cam = cam ? cam : Camera.main ? Camera.main : Object.FindFirstObjectByType<Camera>();
         if (!cam) return Color.clear;
         const int W = 256, Hh = 144;
+        var v = cam.WorldToViewportPoint(world);
+        if (v.z <= 0 || v.x < 0 || v.x > 1 || v.y < 0 || v.y > 1) { Say($"ColorAt {world}: not in the camera's view — aim the camera at it or use ColorAtScreen"); return Color.clear; }
+        var final = ReadAt(cam, v, W, Hh, true).Value;
+        // the material's own output: the same view with the camera's post-processing (tonemapping, grading, bloom) off for this read
+        var raw = ReadAt(cam, v, W, Hh, false);
+        // how much one pixel covers there: the read's and the game view's
+        float d = v.z, perPx = cam.orthographic ? 2 * cam.orthographicSize : 2 * d * Mathf.Tan(cam.fieldOfView * 0.5f * Mathf.Deg2Rad);
+        string C(Color c) => $"({c.r:0.###}, {c.g:0.###}, {c.b:0.###}) = {Mathf.RoundToInt(c.r * 255)},{Mathf.RoundToInt(c.g * 255)},{Mathf.RoundToInt(c.b * 255)}";
+        Say($"ColorAt {world:F2}: on screen {C(final)}; material without post-processing {(raw.HasValue ? C(raw.Value) : "n/a (no URP camera data)")}; " +
+            $"{d:0.#} m away: one pixel of this read ≈ {perPx / Hh:0.###} m, of the {cam.pixelWidth}×{cam.pixelHeight} game view ≈ {perPx / Mathf.Max(1, cam.pixelHeight):0.####} m (0.2 m ≈ {0.2f / (perPx / Mathf.Max(1, cam.pixelHeight)):0} px)");
+        return final;
+    }
+
+    // one pixel of the camera's view at viewport point v; post:false turns the camera's post-processing off for this render (URP)
+    static Color? ReadAt(Camera cam, Vector3 v, int W, int Hh, bool post)
+    {
+        var data = cam.GetComponent("UniversalAdditionalCameraData");
+        var pp = data ? data.GetType().GetProperty("renderPostProcessing") : null;
+        if (!post && pp == null) return null;
+        bool wasPost = pp != null && (bool)pp.GetValue(data);
         var rt = new RenderTexture(W, Hh, 24); var prev = cam.targetTexture; var was = RenderTexture.active;
         var tex = new Texture2D(1, 1, TextureFormat.RGB24, false);
         try
         {
+            if (!post) pp.SetValue(data, false);
             cam.targetTexture = rt; cam.Render();
-            var v = cam.WorldToViewportPoint(world);
-            if (v.z <= 0 || v.x < 0 || v.x > 1 || v.y < 0 || v.y > 1) { Say($"ColorAt {world}: not in the camera's view — aim the camera at it or use ColorAtScreen"); return Color.clear; }
             RenderTexture.active = rt;
             tex.ReadPixels(new Rect(Mathf.Clamp((int)(v.x * W), 0, W - 1), Mathf.Clamp((int)(v.y * Hh), 0, Hh - 1), 1, 1), 0, 0);
             return tex.GetPixel(0, 0);
         }
-        finally { cam.targetTexture = prev; RenderTexture.active = was; rt.Release(); Object.DestroyImmediate(rt); Object.DestroyImmediate(tex); }
+        finally { if (!post) pp.SetValue(data, wasPost); cam.targetTexture = prev; RenderTexture.active = was; rt.Release(); Object.DestroyImmediate(rt); Object.DestroyImmediate(tex); }
     }
 
     /// The colour at a point of the screen (0–1 from the bottom-left, 0.5/0.5 = centre), with what is there: for vignettes, UI, fog.
@@ -246,18 +265,9 @@ public static class Hot
         }, seconds * 4 + 2, what);
     }
 
-    // a path read per frame: a jump is a frame that moved > 0.5 m and over 3× faster than the frames around it
     static string Moves(string what, List<(float t, Vector3 p)> ps)
     {
-        float Speed(int i) => i < 1 || i >= ps.Count || ps[i].t <= ps[i - 1].t ? 0 : (ps[i].p - ps[i - 1].p).magnitude / (ps[i].t - ps[i - 1].t);
-        var jumps = new List<string>(); float top = 0, low = ps[0].p.y;
-        for (int i = 1; i < ps.Count; i++)
-        {
-            low = Mathf.Min(low, ps[i].p.y);
-            float d = (ps[i].p - ps[i - 1].p).magnitude, s = Speed(i), before = Speed(i - 1), after = Speed(i + 1);
-            if (d > 0.5f && s > 3 * Mathf.Max(before, after, 1)) jumps.Add($"\n  jump at {ps[i].t:0.00}s: {ps[i - 1].p:F2} → {ps[i].p:F2} ({d:0.##} m in one frame), speed before {before:0.##} m/s, after {after:0.##} m/s");
-            else top = Mathf.Max(top, s);
-        }
+        var (jumps, top, low) = PathFacts(ps);
         return $"{what}: {ps[0].p:F2} → {ps[ps.Count - 1].p:F2} over {ps.Count} frames, lowest y {low:0.##}, top speed {top:0.##} m/s; " +
                (jumps.Count == 0 ? "no sudden jumps" : $"{jumps.Count} sudden jump(s):" + string.Concat(jumps.Take(5)));
     }
@@ -378,17 +388,33 @@ public static class Hot
     }
     /// Press and release a key (hold for seconds): yield return Hot.Press("LeftShift"); — waits until it is released.
     /// Names as in the Input System: W, A, Space, LeftShift, E, G, Digit1, Escape, Tab…
-    public static float Press(string key, float seconds = 0.1f) { In("Down", key); After(seconds, () => In("Up", key)); return seconds + 0.05f; }
+    public static float Press(string key, float seconds = 0.1f)
+    {
+        int b = MouseButton(key);
+        if (b >= 0) return Click(b, seconds);
+        In("Down", key); World.simKeys.Add(key); After(seconds, () => In("Up", key)); return seconds + 0.05f;
+    }
+    // "LeftMouse", "RightMouse", "MiddleMouse" (or Mouse0/1/2) in Press/Hold/Release are mouse buttons
+    static int MouseButton(string key)
+    {
+        var n = (key ?? "").Replace(" ", "").ToLowerInvariant();
+        return n is "leftmouse" or "mouse0" or "mouseleft" ? 0 : n is "rightmouse" or "mouse1" or "mouseright" ? 1 : n is "middlemouse" or "mouse2" or "mousemiddle" ? 2 : -1;
+    }
     /// Hold a key down (until Hot.Release(key) or leaving Play): Hot.Hold("W"); yield return 1f; Hot.Release("W");
-    public static void Hold(string key) => In("Down", key);
-    public static void Release(string key) => In("Up", key);
+    public static void Hold(string key)
+    {
+        int b = MouseButton(key);
+        if (b >= 0) { In("Button", b, true); World.simKeys.Add(b == 0 ? "mouse left" : b == 1 ? "mouse right" : "mouse middle"); return; }
+        In("Down", key); World.simKeys.Add(key);
+    }
+    public static void Release(string key) { int b = MouseButton(key); if (b >= 0) In("Button", b, false); else In("Up", key); }
     /// Move the mouse (turn the camera): Hot.Mouse(200, 0) — to the right.
     public static void Mouse(float dx, float dy) => In("Move", new Vector2(dx, dy));
     /// Cursor is "locked" as far as game code can tell (real locking doesn't work in batchmode or without focus): Hot.LockCursor(); …
     /// Hot.LockCursor(false) — undo it (also happens at the end of Play). The game can "release" it itself (Esc) — just like for a player.
     public static void LockCursor(bool locked = true) => FlexLab.Live.Hot.HotCursor.Lock(locked);
     /// Click (0 — left, 1 — right): yield return Hot.Click();
-    public static float Click(int button = 0, float seconds = 0.1f) { In("Button", button, true); After(seconds, () => In("Button", button, false)); return seconds + 0.05f; }
+    public static float Click(int button = 0, float seconds = 0.1f) { In("Button", button, true); World.simKeys.Add(button == 0 ? "mouse left" : button == 1 ? "mouse right" : "mouse middle"); After(seconds, () => In("Button", button, false)); return seconds + 0.05f; }
 
     // ── new network objects in Play (FishNet) ──
     /// Turn an object into a network "prefab" for everyone in the room (the object becomes a template and leaves the scene):
@@ -465,6 +491,546 @@ public static class Hot
         if (names.Count == 0) return "";
         return kept ? "left where Hot.Place put them (Hot.KeepPlaces): " + string.Join(", ", names)
                     : "put back where they were (Hot.Place; Hot.KeepPlaces() leaves them): " + string.Join(", ", names);
+    }
+
+    // ── what the world did while a check ran, apart from the check's own lines: read every game frame ──
+    internal static class World
+    {
+        sealed class O { public Transform t; public string name; public int parent; public Vector3 p, lp; public float speed; public bool body; }
+        static readonly Dictionary<int, O> objs = new();
+        static readonly Dictionary<int, (Vector3 from, Vector3 to, float before, float speed, float t, int f)> cands = new();
+        static readonly Dictionary<string, (int n, float a, float b, int fa, int fb)> made = new(), gone = new();
+        static readonly List<(float t, string line)> events = new();
+        static readonly HashSet<int> fell = new();
+        static readonly Dictionary<string, float> down = new();
+        static readonly List<(float a, float b, string key)> presses = new();
+        static bool on; static float t0, last, floor, mouseA = -1, mouseB; static int f0, lastFrame; static Vector2 mouseSum;
+        static string sel, tool;
+
+        static string Base(string n) => System.Text.RegularExpressions.Regex.Replace(n.Replace("(Clone)", "").Trim(), @"\s*\(\d+\)$", "");
+        static bool Hidden(Transform t) => (t.gameObject.hideFlags & (HideFlags.HideInHierarchy | HideFlags.DontSave)) != 0;
+        static string At(float t, int f) => $"{t:0.00}s f{f - f0}";
+        static string SelName() => (UnityEditor.Selection.activeObject ? UnityEditor.Selection.activeObject.name : "none") + "|" + UnityEditor.Tools.current;
+
+        internal static float Floor()
+        {
+            float y = float.MaxValue;
+            foreach (var c in Object.FindObjectsByType<Collider>(FindObjectsSortMode.None))
+                if (c.enabled && !c.isTrigger && !c.attachedRigidbody && !(c is CharacterController)) y = Mathf.Min(y, c.bounds.min.y);
+            return y;
+        }
+
+        internal static void Begin()
+        {
+            objs.Clear(); cands.Clear(); simKeys.Clear(); jumps.Clear(); made.Clear(); gone.Clear(); events.Clear(); fell.Clear(); down.Clear(); presses.Clear();
+            mouseSum = Vector2.zero; mouseA = -1;
+            on = UnityEditor.EditorApplication.isPlaying;
+            if (!on) return;
+            t0 = last = Time.time; f0 = lastFrame = Time.frameCount; floor = Floor();
+            var s = SelName().Split('|'); sel = s[0]; tool = s[1];
+            Watch();
+            Scan(false);
+        }
+
+        /// A game frame: what changed since the last reading is the game's doing.
+        internal static void Frame() { if (!on || Time.frameCount == lastFrame) return; lastFrame = Time.frameCount; Scan(true); Input(); Selection(); last = Time.time; }
+        /// Right after the check's own lines ran: what they changed is taken as the new state, not logged.
+        internal static void Absorb() { if (!on) return; int n = objs.Count; Scan(false); if (objs.Count > n) { Physics.SyncTransforms(); floor = Floor(); } }   // a floor the check just made counts
+
+        static void Scan(bool log)
+        {
+            float now = Time.time, dt = Mathf.Max(now - last, 1e-4f); int f = Time.frameCount;
+            var seen = new HashSet<int>(); var fresh = new List<O>(); var freshIds = new HashSet<int>(); var newCands = new List<int>();
+            foreach (var t in Object.FindObjectsByType<Transform>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            {
+                if (Hidden(t)) continue;
+                int id = t.GetInstanceID(); seen.Add(id);
+                bool ui = t is RectTransform;   // UI moves in pixels: no jumps there
+                var p = t.position;
+                if (!objs.TryGetValue(id, out var o))
+                {
+                    o = new O { t = t, name = t.name, parent = t.parent ? t.parent.GetInstanceID() : 0, p = p, lp = t.localPosition,
+                                body = t.TryGetComponent<CharacterController>(out _) || t.TryGetComponent<Rigidbody>(out var rb) && !rb.isKinematic };
+                    objs[id] = o; fresh.Add(o); freshIds.Add(id); continue;
+                }
+                if (log && !ui)
+                {
+                    // its own move: a child carried or swung by its parent (a turning player's gun) didn't move by itself
+                    var lp = t.localPosition;
+                    float d = t.parent ? t.parent.TransformVector(lp - o.lp).magnitude : (p - o.p).magnitude, s = d / dt;
+                    if (cands.TryGetValue(id, out var c)) { cands.Remove(id); if (s < c.speed / 3) Jumped(o, c, s); }   // slow again after it: a jump
+                    else if (d > 0.5f && s > 3 * Mathf.Max(o.speed, 1)) { cands[id] = (o.p, p, o.speed, s, now - t0, f); newCands.Add(id); }
+                    o.speed = s;
+                    if (o.body && p.y < floor - 2 && fell.Add(id))
+                        events.Add((now - t0, $"{At(now - t0, f)} {PathOf(t.gameObject)} left every floor: y {p.y:0.#} (lowest floor y {floor:0.#})"));
+                }
+                o.p = p; o.lp = t.localPosition;
+            }
+            // a child that moved with its parent is not a jump of its own
+            foreach (var id in newCands) for (var a = objs[id].t.parent; a; a = a.parent) if (newCands.Contains(a.GetInstanceID())) { cands.Remove(id); break; }
+            var lost = objs.Keys.Where(k => !seen.Contains(k)).ToList();
+            var lostSet = new HashSet<int>(lost);
+            foreach (var k in lost) { var o = objs[k]; objs.Remove(k); cands.Remove(k); if (log && !lostSet.Contains(o.parent)) Count(gone, Base(o.name), now - t0, f); }
+            if (log) foreach (var o in fresh) if (!freshIds.Contains(o.parent)) Count(made, Base(o.name), now - t0, f);
+        }
+
+        static void Count(Dictionary<string, (int n, float a, float b, int fa, int fb)> d, string name, float t, int f)
+            => d[name] = d.TryGetValue(name, out var v) ? (v.n + 1, v.a, t, v.fa, f) : (1, t, t, f, f);
+
+        static readonly List<(float t, int f, string who, string what)> jumps = new();
+        static void Jumped(O o, (Vector3 from, Vector3 to, float before, float speed, float t, int f) c, float after)
+            => jumps.Add((c.t, c.f, o.t ? PathOf(o.t.gameObject) : o.name, $"{c.from:F1} → {c.to:F1} ({(c.to - c.from).magnitude:0.#} m in one frame), speed before {c.before:0.#} m/s, after {after:0.#} m/s"));
+
+        // input the game saw (Input System): keys and mouse buttons held, mouse movement; * = sent by Hot.Press/Hold/Walk
+        static System.Type kbT, mouseT; static System.Reflection.PropertyInfo pressedP, codeP;
+        static void Input()
+        {
+            kbT ??= System.Type.GetType("UnityEngine.InputSystem.Keyboard, Unity.InputSystem");
+            mouseT ??= System.Type.GetType("UnityEngine.InputSystem.Mouse, Unity.InputSystem");
+            if (kbT == null) return;
+            float now = Time.time - t0;
+            var pressed = new HashSet<string>();
+            try
+            {
+                var kb = kbT.GetProperty("current")?.GetValue(null);
+                if (kb != null && kbT.GetProperty("allKeys").GetValue(kb) is System.Collections.IEnumerable keys)
+                    foreach (var k in keys)
+                    {
+                        if (k == null) continue;
+                        pressedP ??= k.GetType().GetProperty("isPressed"); codeP ??= k.GetType().GetProperty("keyCode");
+                        if ((bool)pressedP.GetValue(k)) pressed.Add(codeP.GetValue(k).ToString());
+                    }
+                var m = mouseT?.GetProperty("current")?.GetValue(null);
+                if (m != null)
+                {
+                    foreach (var (b, n) in new[] { ("leftButton", "mouse left"), ("rightButton", "mouse right"), ("middleButton", "mouse middle") })
+                    { var c = mouseT.GetProperty(b).GetValue(m); if ((bool)c.GetType().GetProperty("isPressed").GetValue(c)) pressed.Add(n); }
+                    var dc = mouseT.GetProperty("delta").GetValue(m);
+                    var dv = (Vector2)dc.GetType().GetMethod("ReadValue", System.Type.EmptyTypes).Invoke(dc, null);
+                    if (dv != Vector2.zero) { mouseSum += dv; if (mouseA < 0) mouseA = now; mouseB = now; }
+                }
+            }
+            catch { return; }
+            foreach (var k in pressed) if (!down.ContainsKey(k)) down[k] = now;
+            foreach (var k in down.Keys.Where(k => !pressed.Contains(k)).ToList()) { presses.Add((down[k], now, k)); down.Remove(k); }
+        }
+
+        static void Selection()
+        {
+            var s = SelName().Split('|');
+            float now = Time.time - t0;
+            if (s[0] != sel) { events.Add((now, $"{At(now, Time.frameCount)} selection → {s[0]}")); sel = s[0]; }
+            if (s[1] != tool) { events.Add((now, $"{At(now, Time.frameCount)} editor tool → {s[1]}")); tool = s[1]; }
+        }
+
+        /// The log for the result: about 10 lines, by time.
+        internal static string End()
+        {
+            if (!on) return "";
+            on = false;
+            int frames = Time.frameCount - f0;
+            if (frames == 0) return "";
+            float end = Time.time - t0;
+            foreach (var kv in down) presses.Add((kv.Value, -1, kv.Key));   // held to the end
+            var lines = new List<(float t, string s)>(events);
+            string Span((int n, float a, float b, int fa, int fb) v) => v.n == 1 ? At(v.a, v.fa) : $"{v.a:0.00}–{v.b:0.00}s f{v.fa - f0}–{v.fb - f0}";
+            foreach (var g in jumps.GroupBy(j => j.who))
+            {   // the same object jumping again and again (a sound source moved to each footstep): one line
+                var js = g.ToList(); var l = js[js.Count - 1];
+                lines.Add((js[0].t, js.Count == 1 ? $"{At(l.t, l.f)} {g.Key} jumped {l.what}"
+                                                  : $"{js[0].t:0.00}–{l.t:0.00}s {g.Key} jumped {js.Count}×, the last at {At(l.t, l.f)}: {l.what}"));
+            }
+            foreach (var kv in made) lines.Add((kv.Value.a, $"{Span(kv.Value)} +{kv.Value.n} {kv.Key}"));
+            foreach (var kv in gone) lines.Add((kv.Value.a, $"{Span(kv.Value)} −{kv.Value.n} {kv.Key} (destroyed)"));
+            var sim = new HashSet<string>(HeldBySim());
+            var ins = presses.OrderBy(p => p.a).Select(p => $"{p.key}{(sim.Contains(p.key) ? "*" : "")} {p.a:0.00}–{(p.b < 0 ? "end" : p.b.ToString("0.00") + "s")}").ToList();
+            if (mouseA >= 0) ins.Add($"mouse moved Δ({mouseSum.x:0}, {mouseSum.y:0}) {mouseA:0.00}–{mouseB:0.00}s");
+            if (ins.Count > 0) lines.Add((presses.Count > 0 ? presses.Min(p => p.a) : mouseA, "input the game got: " + string.Join(", ", ins.Take(8)) + (ins.Count > 8 ? $", +{ins.Count - 8} more" : "") + (sim.Count > 0 ? " (* also sent by FlexLab)" : "")));
+            if (lines.Count == 0) return $"world during the check ({frames} frames): nothing made or destroyed, no jumps, no falls, no input\n";
+            var sorted = lines.OrderBy(l => l.t).Select(l => l.s).ToList();
+            var sb = new System.Text.StringBuilder($"world during the check ({frames} frames; changes the check's own lines made are left out; s/f from its start):\n");
+            foreach (var l in sorted.Take(10)) sb.AppendLine("  " + l);
+            if (sorted.Count > 10) sb.AppendLine($"  +{sorted.Count - 10} more");
+            foreach (var h in InputHints()) sb.AppendLine("  " + h);
+            return sb.ToString();
+        }
+
+        // what came of the input FlexLab sent: the game's input actions bound to each key, and whether anything visibly reacted
+        static readonly List<(Transform t, Vector3 p, Quaternion r)> watch = new();
+        static IEnumerable<string> InputHints()
+        {
+            if (simKeys.Count == 0) yield break;
+            var hi = System.AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("FlexLab.Live.HotInput", false)).FirstOrDefault(t => t != null);
+            var names = simKeys.ToList(); var dev = HeldBySim().ToList();
+            for (int i = 0; i < names.Count; i++)
+            {
+                string said = "";
+                try { said = (string)hi?.GetMethod("ActionsFor")?.Invoke(null, new object[] { names[i] }) ?? ""; } catch { }
+                var held = presses.Where(p => p.key == dev[i]).Sum(p => (p.b < 0 ? Time.time - t0 : p.b) - p.a);
+                if (said.Length > 0) yield return $"sent {names[i]} (held {held:0.0} s in all): {said}";
+            }
+            bool moved = watch.Any(w => w.t && ((w.t.position - w.p).magnitude > 0.05f || Quaternion.Angle(w.t.rotation, w.r) > 1));
+            if (!moved && made.Count == 0 && gone.Count == 0 && jumps.Count == 0)
+                yield return $"nothing visible followed the input ({string.Join(", ", names)}): no player, body or camera moved or turned (> 5 cm / 1°), nothing was made or destroyed";
+        }
+        static void Watch()
+        {
+            watch.Clear();
+            var ts = Object.FindObjectsByType<CharacterController>(FindObjectsSortMode.None).Select(c => c.transform)
+                .Concat(Object.FindObjectsByType<Rigidbody>(FindObjectsSortMode.None).Where(r => !r.isKinematic).Take(200).Select(r => r.transform));
+            if (Camera.main) ts = ts.Append(Camera.main.transform);
+            foreach (var t in ts.Distinct()) watch.Add((t, t.position, t.rotation));
+            try { System.AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("FlexLab.Live.HotInput", false)).FirstOrDefault(t => t != null)?.GetMethod("ResetActions")?.Invoke(null, null); } catch { }
+        }
+        // keys FlexLab itself pressed during the check (they're released by now; the key names it used)
+        internal static readonly HashSet<string> simKeys = new();
+        static IEnumerable<string> HeldBySim() => simKeys.Select(k => { if (k.StartsWith("mouse ")) return k; try { var t = System.Type.GetType("UnityEngine.InputSystem.Key, Unity.InputSystem"); return t != null ? System.Enum.Parse(t, k.Length == 1 && char.IsDigit(k[0]) ? "Digit" + k : k, true).ToString() : k; } catch { return k; } });
+    }
+
+    // ── savepoint: put the scene back to a saved moment (positions, parents, active flags, Rigidbody velocities, which objects exist) ──
+    sealed class Saved { public string name; public Transform t, parent; public bool hadParent, active; public Vector3 lp, ls, v, av; public Quaternion lr; public Rigidbody rb; }
+    static List<Saved> save; static HashSet<int> saveIds; static string saveAt;
+    internal static bool HasSave => save != null;
+    /// Save the scene's state now: every object's transform, parent and active flag, Rigidbody velocities and which objects exist.
+    /// Hot.Restore() (or run with fresh:true) puts that back and destroys objects made since. Kept until Play ends.
+    public static string Save() { var r = SaveCore(); Say(r); return r; }
+    internal static string SaveCore()
+    {
+        save = new List<Saved>(); saveIds = new HashSet<int>();
+        foreach (var t in Object.FindObjectsByType<Transform>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        {
+            if ((t.gameObject.hideFlags & (HideFlags.HideInHierarchy | HideFlags.DontSave)) != 0) continue;
+            var s = new Saved { name = t.name, t = t, parent = t.parent, hadParent = t.parent, active = t.gameObject.activeSelf, lp = t.localPosition, lr = t.localRotation, ls = t.localScale };
+            if (t.TryGetComponent<Rigidbody>(out var rb) && !rb.isKinematic) { s.rb = rb; s.v = rb.linearVelocity; s.av = rb.angularVelocity; }
+            save.Add(s); saveIds.Add(t.GetInstanceID());
+        }
+        saveAt = $"{System.DateTime.Now:HH:mm:ss} (Play time {Time.time:0.0} s)";
+        return $"savepoint {saveAt}: {save.Count} objects (transform, parent, active flag), {save.Count(s => s.rb)} Rigidbody velocities";
+    }
+    /// Put the scene back to the last Hot.Save(): returns (and adds to the result) exactly what was put back and what was not.
+    public static string Restore() { var r = RestoreCore(); Say(r); return r; }
+    internal static string RestoreCore()
+    {
+        if (save == null) return "Hot.Restore: no savepoint in this Play (Hot.Save() takes one)";
+        static string Names(IEnumerable<string> names) { var g = names.GroupBy(n => System.Text.RegularExpressions.Regex.Replace(n.Replace("(Clone)", "").Trim(), @"\s*\(\d+\)$", "")).Select(x => x.Count() > 1 ? $"{x.Key} ×{x.Count()}" : x.Key).ToList(); return string.Join(", ", g.Take(6)) + (g.Count > 6 ? $", +{g.Count - 6} more" : ""); }
+        var newRoots = Object.FindObjectsByType<Transform>(FindObjectsInactive.Include, FindObjectsSortMode.None)
+            .Where(t => t && (t.gameObject.hideFlags & (HideFlags.HideInHierarchy | HideFlags.DontSave)) == 0 && !saveIds.Contains(t.GetInstanceID())
+                        && (!t.parent || saveIds.Contains(t.parent.GetInstanceID()))).ToList();
+        // made since in DontDestroyOnLoad: the game's own lazily made managers — destroying them would break the statics that hold them
+        var ddol = newRoots.Where(t => t.gameObject.scene.name == "DontDestroyOnLoad").ToList();
+        var destroyed = newRoots.Except(ddol).Select(t => t.name).ToList();
+        foreach (var t in newRoots.Except(ddol)) if (t) Object.DestroyImmediate(t.gameObject);
+        int moved = 0, vel = 0, act = 0, par = 0; var movedNames = new List<string>(); var missing = new List<string>();
+        foreach (var s in save)
+        {
+            if (!s.t) continue;
+            if (s.t.parent != s.parent && (!s.hadParent || s.parent)) { s.t.SetParent(s.parent, false); par++; }
+            if (s.t.gameObject.activeSelf != s.active) { s.t.gameObject.SetActive(s.active); act++; }
+        }
+        foreach (var s in save)
+        {
+            if (!s.t) continue;
+            var t = s.t;
+            // UI (RectTransform) is laid out by the game: only its active flag and existence are put back
+            if (!(t is RectTransform) && ((t.localPosition - s.lp).sqrMagnitude > 1e-6f || Quaternion.Angle(t.localRotation, s.lr) > 0.05f || (t.localScale - s.ls).sqrMagnitude > 1e-6f))
+            {
+                var cc = t.GetComponent<CharacterController>(); bool ccOn = cc && cc.enabled;
+                if (ccOn) cc.enabled = false;
+                t.localPosition = s.lp; t.localRotation = s.lr; t.localScale = s.ls;
+                if (ccOn) cc.enabled = true;
+                moved++;
+                if (!save.Any(o => o.t && o.t != t && t.IsChildOf(o.t) && movedNames.Contains(o.t.name))) movedNames.Add(t.name);
+            }
+            if (s.rb && !s.rb.isKinematic && (s.rb.linearVelocity != s.v || s.rb.angularVelocity != s.av))
+            { s.rb.position = t.position; s.rb.rotation = t.rotation; s.rb.linearVelocity = s.v; s.rb.angularVelocity = s.av; vel++; }
+        }
+        foreach (var s in save) if (!s.t) missing.Add(s.name);
+        Physics.SyncTransforms();
+        placed.Clear();   // what Hot.Place moved is now at the savepoint's places
+        var sb = new System.Text.StringBuilder($"restored the savepoint of {saveAt}: {moved} of {save.Count} transforms put back");
+        if (movedNames.Count > 0) sb.Append($" ({Names(movedNames)})");
+        sb.Append($", {vel} Rigidbody velocities, {act} active flags" + (par > 0 ? $", {par} parents" : ""));
+        sb.Append(destroyed.Count > 0 ? $"; destroyed {destroyed.Count} objects made since ({Names(destroyed)})" : "; no objects made since");
+        if (missing.Count > 0) sb.Append($"; {missing.Count} saved objects were destroyed since and are not brought back ({Names(missing)})");
+        if (ddol.Count > 0) sb.Append($"; left {ddol.Count} new DontDestroyOnLoad objects ({Names(ddol.Select(t => t.name))})");
+        sb.Append(". Not restored: static fields, running coroutines and Invokes, other component values (health, ammo, timers), animator state, Time.time");
+        return sb.ToString();
+    }
+
+    // ── values kept from one check to the next (until Play ends): Hot.Set("start", p.position); … later: Hot.Var<Vector3>("start") ──
+    static readonly Dictionary<string, object> vars = new();
+    internal static readonly List<string> VarsSet = new();
+    /// A value an earlier check kept with Hot.Set (or `fallback`). Numbers convert (an int kept is read as a float).
+    public static T Var<T>(string name, T fallback = default)
+    {
+        if (!vars.TryGetValue(name, out var v)) return fallback;
+        if (v is T t) return t;
+        try { return (T)System.Convert.ChangeType(v, typeof(T)); } catch { return fallback; }
+    }
+    /// Keep a value for the next checks of this Play: Hot.Set("hp0", player.hp). Returns the value.
+    public static T Set<T>(string name, T value) { vars[name] = value; if (!VarsSet.Contains(name)) VarsSet.Add(name); return value; }
+    public static bool Has(string name) => vars.ContainsKey(name);
+    internal static string VarsLine()
+    {
+        if (VarsSet.Count == 0) return "";
+        var l = "kept for the next checks (Hot.Var): " + string.Join(", ", VarsSet.Take(8).Select(n => { var v = vars.TryGetValue(n, out var x) ? x : null; var s = v is Object o && !o ? "destroyed" : v?.ToString() ?? "null"; return $"{n} = {(s.Length > 60 ? s.Substring(0, 60) + "…" : s)}"; }));
+        VarsSet.Clear();
+        return l;
+    }
+
+    [UnityEditor.InitializeOnLoadMethod]
+    static void ClearOnPlayEnd() => UnityEditor.EditorApplication.playModeStateChanged += s =>
+    {
+        if (s != UnityEditor.PlayModeStateChange.ExitingPlayMode) return;
+        vars.Clear(); VarsSet.Clear(); save = null; saveIds = null;
+    };
+
+    // ── motion probes: drive a player or throw a body and get one report of how it moved ──
+    /// Walk the player like a person would: holds W/A/S/D (Input System; the cursor is locked for it) toward `toward` (a point) or along
+    /// `dir`, turning it to face the way (its LookAt(Vector3) method, a yaw field, or `look`). If the keys move nothing in 0.4 s it moves
+    /// it through its CharacterController/Rigidbody instead and says so. Stops at `seconds` (2; 10 with `until`), when `until` is true,
+    /// or within 0.3 m of the point. yield return Hot.Walk(player, toward: door.transform.position, seconds: 3);
+    public static object Walk(Object player, Vector3? toward = null, Vector3? dir = null, float seconds = 0, System.Func<bool> until = null, System.Action<Vector3> look = null)
+    {
+        var go = player as GameObject ?? (player as Component)?.gameObject;
+        if (!go) { Say("walk: no such player"); return null; }
+        if (seconds <= 0) seconds = until != null ? 10 : 2;
+        var tr = go.transform; var cc = go.GetComponent<CharacterController>(); var rb = go.GetComponent<Rigidbody>();
+        var cam = go.GetComponentInChildren<Camera>();
+        if (toward == null && dir == null) dir = tr.forward;
+        string faceHow = "the given look delegate";
+        var face = look ?? FindLook(go, out faceHow);
+        input ??= System.AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("FlexLab.Live.HotInput", false)).FirstOrDefault(t => t != null);
+        string drive = input != null ? "keys" : "move";
+        var (speed, speedFrom) = SpeedOf(go);
+        string driveNote = input != null ? "" : "the project has no Input System — ";
+        var held = new HashSet<string>(); var used = new List<string>();
+        float t0 = -1; int frame = -1; bool lockedByUs = false; var start = tr.position; var lastWant = Vector3.forward; var ccPending = Vector3.zero; float lastMoveT = -1, fall = 0;
+        var ps = new List<(float t, Vector3 p)>();
+        string head = $"walk {go.name} " + (toward.HasValue ? $"toward {toward.Value:F1}" : $"along {dir.Value:F2}");
+        void Keys(HashSet<string> want)
+        {
+            foreach (var k in held.Where(k => !want.Contains(k)).ToList()) { In("Up", k); held.Remove(k); }
+            foreach (var k in want.Where(k => !held.Contains(k))) { In("Down", k); held.Add(k); World.simKeys.Add(k); if (!used.Contains(k)) used.Add(k); }
+        }
+        string Finish(string why)
+        {
+            if (held.Count > 0) Keys(new HashSet<string>());
+            var block = tr ? Ahead(tr, lastWant) : null;
+            if (block != null && ps.Count > 1 && Vector3.ProjectOnPlane(ps[ps.Count - 1].p - ps[System.Math.Max(0, ps.Count - 10)].p, Vector3.up).magnitude < 0.05f) why += $"; in its way: {block}";
+            string how = drive == "keys" ? $"by keys {string.Join("+", used)} (Input System{(lockedByUs ? "; the cursor is locked for it with Hot.LockCursor and stays so" : "")})"
+                                         : $"{driveNote}by {(cc && cc.enabled ? "CharacterController.Move" : rb && !rb.isKinematic ? "Rigidbody velocity" : "moving its transform")} at {speed:0.##} m/s ({speedFrom})";
+            return Probe(head + $": {how}; facing by {faceHow}", ps, tr, toward, why);
+        }
+        return EveryFrame(WalkFrame, seconds * 4 + 5, "walk " + go.name);
+        bool WalkFrame()
+        {
+            if (!tr) { Say(head + ": the player was destroyed"); return true; }
+            if (Time.frameCount == frame) return false;
+            frame = Time.frameCount;
+            if (t0 < 0)
+            {
+                t0 = Time.time;
+                if (drive == "keys" && Cursor.lockState != CursorLockMode.Locked) { try { LockCursor(); lockedByUs = true; } catch { } }
+            }
+            float t = Time.time - t0; var pos = tr.position;
+            ps.Add((t, pos));
+            var want = toward.HasValue ? toward.Value - pos : dir.Value; want.y = 0;
+            bool reached = toward.HasValue && want.magnitude < 0.3f, done = false; string why = null;
+            if (reached) why = $"reached the point at {t:0.00} s";
+            else if (t >= seconds) why = $"time up ({seconds:0.##} s)";
+            else if (until != null) { try { if (until()) why = $"until came true at {t:0.00} s"; } catch (System.Exception e) { why = "until threw " + e.Message; } }
+            done = why != null;
+            if (done) { Say(Finish(why)); return true; }
+            want.Normalize(); lastWant = want;
+            var lookAt = pos + want * 10; lookAt.y = cam ? cam.transform.position.y : pos.y + 1.6f;
+            try { face(lookAt); } catch (System.Exception e) { faceHow += $" (threw {e.GetType().Name}: {e.Message}; turning stopped)"; face = _ => { }; }
+            if (drive == "keys")
+            {
+                var fwd = Vector3.ProjectOnPlane(cam ? cam.transform.forward : tr.forward, Vector3.up).normalized;
+                if (fwd.sqrMagnitude < 0.01f) fwd = Vector3.ProjectOnPlane(tr.forward, Vector3.up).normalized;
+                var right = Vector3.Cross(Vector3.up, fwd);
+                float f = Vector3.Dot(want, fwd), r = Vector3.Dot(want, right);
+                var k = new HashSet<string>();
+                if (f > 0.38f) k.Add("W"); if (f < -0.38f) k.Add("S"); if (r > 0.38f) k.Add("D"); if (r < -0.38f) k.Add("A");
+                Keys(k);
+                var gone = Vector3.ProjectOnPlane(pos - start, Vector3.up).magnitude;
+                if (t > 0.4f && gone < 0.1f && Ahead(tr, want) == null)
+                {   // the controller doesn't read these keys (or not now): its own move path
+                    Keys(new HashSet<string>());
+                    driveNote = $"keys {string.Join("+", used)} moved it {gone:0.00} m in {t:0.0} s (cursor {Cursor.lockState}), so from {t:0.0} s ";
+                    drive = "move";
+                }
+            }
+            else
+            {
+                var v = want * speed;
+                float dtMove = lastMoveT < 0 ? Time.deltaTime : t - lastMoveT; lastMoveT = t;   // game time since the last step, however often this runs
+                if (cc && cc.enabled)
+                {   // a step shorter than its minMoveDistance is dropped (very high frame rates): send the walk in steps of 1 cm or more,
+                    // with gravity of our own (SimpleMove reads Time.deltaTime, which isn't this step's time here)
+                    fall = cc.isGrounded ? -2f : fall - 9.81f * dtMove;
+                    ccPending += (v + Vector3.up * fall) * dtMove;
+                    if (Vector3.ProjectOnPlane(ccPending, Vector3.up).magnitude >= Mathf.Max(0.01f, cc.minMoveDistance * 2)) { cc.Move(ccPending); ccPending = Vector3.zero; }
+                }
+                else if (rb && !rb.isKinematic) rb.linearVelocity = new Vector3(v.x, rb.linearVelocity.y, v.z);
+                else tr.position += v * dtMove;
+            }
+            return false;
+        }
+    }
+
+    /// Throw a Rigidbody: put it at `from` (put back when the check ends, like Hot.Place), give it `velocity`, and report its flight
+    /// for `seconds`: path, distance, speeds, sudden jumps, lowest y, where and when it came to rest. yield return Hot.Launch(ball, p, v, 2);
+    public static object Launch(Object body, Vector3 from, Vector3 velocity, float seconds = 2)
+    {
+        var go = body as GameObject ?? (body as Component)?.gameObject;
+        var rb = go ? go.GetComponent<Rigidbody>() : null;
+        if (!rb) { Say("launch: " + (go ? go.name + " has no Rigidbody" : "no such object")); return null; }
+        Place(go, from);
+        string note = rb.isKinematic ? " (the Rigidbody is kinematic: velocity doesn't move it)" : "";
+        rb.linearVelocity = velocity; rb.WakeUp();
+        var ps = new List<(float t, Vector3 p)>(); float t0 = -1; int frame = -1;
+        return EveryFrame(() =>
+        {
+            if (!go) { Say($"launch: {body} was destroyed during the flight" + (ps.Count > 0 ? $" at {ps[ps.Count - 1].t:0.00} s, last at {ps[ps.Count - 1].p:F2}" : "")); return true; }
+            if (Time.frameCount == frame) return false;
+            frame = Time.frameCount;
+            if (t0 < 0) t0 = Time.time;
+            float t = Time.time - t0;
+            ps.Add((t, go.transform.position));
+            if (t < seconds) return false;
+            // at rest: since when it stayed within 5 cm of where it ended (for at least 0.2 s)
+            int rest = ps.Count - 1; var endP = ps[rest].p;
+            while (rest > 0 && (ps[rest - 1].p - endP).magnitude < 0.05f) rest--;
+            var restAt = ps[ps.Count - 1].t - ps[rest].t >= 0.2f ? $"; at rest from {ps[rest].t:0.00} s at {ps[rest].p:F2}" : "; still moving at the end";
+            Say(Probe($"launch {go.name} from {from:F1} at {velocity:F1} ({velocity.magnitude:0.#} m/s){note}", ps, go.transform, null, $"time up ({seconds:0.##} s), velocity then {rb.linearVelocity:F1}{restAt}"));
+            return true;
+        }, seconds * 4 + 5, "launch " + go.name);
+    }
+
+    // a probe stepped at the start of every game frame (the check's own wait is polled from editor updates, which can skip frames)
+    static object EveryFrame(System.Func<bool> frame, float timeout, string what)
+    {
+        bool finished = false; System.Action tick = null;
+        tick = () => { if (!finished && frame()) finished = true; if (finished) FrameTick -= tick; };
+        FrameTick += tick;
+        return Until(() => { tick(); return finished; }, timeout, what);
+    }
+
+    // the look setter of a controller: a LookAt-like method taking a point, else a yaw field, else the body's own rotation
+    static System.Action<Vector3> FindLook(GameObject go, out string how)
+    {
+        var tr = go.transform;
+        var comps = go.GetComponents<MonoBehaviour>().Concat(go.GetComponentsInChildren<MonoBehaviour>()).Where(c => c).Distinct().ToList();
+        const System.Reflection.BindingFlags F = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+        foreach (var c in comps)
+            foreach (var n in new[] { "LookAt", "LookAtPoint", "FaceTowards", "FaceTo", "Face", "SetLookTarget", "LookTowards" })
+            {
+                var m = c.GetType().GetMethod(n, F, null, new[] { typeof(Vector3) }, null);
+                if (m == null) continue;
+                how = $"{c.GetType().Name}.{n}(point)";
+                return p => m.Invoke(c, new object[] { p });
+            }
+        foreach (var c in comps)
+            foreach (var f in c.GetType().GetFields(F))
+            {
+                var n = f.Name.ToLowerInvariant().TrimStart('_').Replace("m_", "");
+                if (f.FieldType != typeof(float) || !(n is "yaw" or "rotationy" or "targetyaw" or "cinemachinetargetyaw" or "camerayaw" or "yrotation" or "lookyaw")) continue;
+                how = $"{c.GetType().Name}.{f.Name} (yaw field)";
+                return p => { var d = p - tr.position; var yaw = Mathf.Atan2(d.x, d.z) * Mathf.Rad2Deg; f.SetValue(c, yaw); tr.rotation = Quaternion.Euler(0, yaw, 0); };
+            }
+        how = "turning its transform (no LookAt method or yaw field found; pass look: to set it)";
+        return p => { var d = Vector3.ProjectOnPlane(p - tr.position, Vector3.up); if (d.sqrMagnitude > 1e-4f) tr.rotation = Quaternion.LookRotation(d); };
+    }
+
+    // the nearest solid thing right in front of a body (within ~0.6 m of its side), at knee and chest height: "Bench, 0.38 m ahead"
+    static string Ahead(Transform tr, Vector3 dir)
+    {
+        if (dir.sqrMagnitude < 1e-4f) return null;
+        var own = tr.GetComponentsInChildren<Collider>();
+        var b = own.Length > 0 ? own[0].bounds : new Bounds(tr.position + Vector3.up, Vector3.one * 0.5f);
+        foreach (var c in own) b.Encapsulate(c.bounds);
+        float radius = Mathf.Max(b.extents.x, b.extents.z), best = float.MaxValue; Collider hit = null;
+        foreach (var h in new[] { 0.3f, 0.6f }.Select(k => b.min.y + b.size.y * k))
+            foreach (var r in Physics.RaycastAll(new Vector3(b.center.x, h, b.center.z), dir.normalized, radius + 0.6f, ~0, QueryTriggerInteraction.Ignore))
+                if (!own.Contains(r.collider) && r.distance < best) { best = r.distance; hit = r.collider; }
+        return hit ? $"{PathOf(hit.gameObject)}, {Mathf.Max(0, best - radius):0.##} m ahead" : null;
+    }
+
+    static (float speed, string from) SpeedOf(GameObject go)
+    {
+        const System.Reflection.BindingFlags F = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+        foreach (var c in go.GetComponents<MonoBehaviour>().Where(c => c))
+            foreach (var n in new[] { "walkSpeed", "moveSpeed", "MoveSpeed", "WalkSpeed", "speed", "Speed", "_moveSpeed", "m_WalkSpeed", "runSpeed" })
+            {
+                var f = c.GetType().GetField(n, F);
+                if (f != null && f.FieldType == typeof(float) && (float)f.GetValue(c) > 0) return ((float)f.GetValue(c), $"{c.GetType().Name}.{n}");
+                var p = c.GetType().GetProperty(n, F);
+                if (p != null && p.PropertyType == typeof(float) && p.CanRead) try { var v = (float)p.GetValue(c); if (v > 0) return (v, $"{c.GetType().Name}.{n}"); } catch { }
+            }
+        return (4, "no speed field found, 4 m/s");
+    }
+
+    static bool Grounded(Transform tr)
+    {
+        if (tr.TryGetComponent<CharacterController>(out var cc) && cc.enabled) return cc.isGrounded;
+        var cols = tr.GetComponentsInChildren<Collider>().Where(c => c.enabled && !c.isTrigger).ToList();
+        var b = cols.Count > 0 ? cols[0].bounds : new Bounds(tr.position, Vector3.zero);
+        foreach (var c in cols) b.Encapsulate(c.bounds);
+        return Physics.RaycastAll(new Vector3(b.center.x, b.min.y + 0.05f, b.center.z), Vector3.down, 0.3f, ~0, QueryTriggerInteraction.Ignore).Any(h => !cols.Contains(h.collider));
+    }
+
+    // one report of a path read every frame: start → end, distance, speeds, jumps, stalls, facing, grounded, lowest y
+    static string Probe(string head, List<(float t, Vector3 p)> ps, Transform tr, Vector3? target, string stopped)
+    {
+        if (ps.Count < 2) return head + ": no game frames ran";
+        var (jumps, top, low) = PathFacts(ps);
+        float len = 0; for (int i = 1; i < ps.Count; i++) len += (ps[i].p - ps[i - 1].p).magnitude;
+        float T = Mathf.Max(ps[ps.Count - 1].t - ps[0].t, 1e-3f);
+        var end = ps[ps.Count - 1].p;
+        var sb = new System.Text.StringBuilder(head);
+        sb.Append($"\n  path {ps[0].p:F2} → {end:F2} in {T:0.00} s / {ps.Count} frames: {len:0.##} m travelled ({(end - ps[0].p).magnitude:0.##} m straight), average {len / T:0.##} m/s, top {top:0.##} m/s, lowest y {low:0.##}");
+        sb.Append(jumps.Count == 0 ? "\n  no sudden jumps" : $"\n  {jumps.Count} sudden jump(s):" + string.Concat(jumps.Take(5)));
+        // the longest stretch it barely moved (blocked, stuck, landed)
+        int bestA = -1, bestB = -1;
+        for (int i = 1, a = -1; i < ps.Count; i++)
+        {
+            bool still = (ps[i].p - ps[i - 1].p).magnitude / Mathf.Max(ps[i].t - ps[i - 1].t, 1e-4f) < 0.1f;
+            if (still && a < 0) a = i - 1;
+            if ((!still || i == ps.Count - 1) && a >= 0) { int b = still ? i : i - 1; if (bestA < 0 || ps[b].t - ps[a].t > ps[bestB].t - ps[bestA].t) { bestA = a; bestB = b; } a = -1; }
+        }
+        if (bestA >= 0 && ps[bestB].t - ps[bestA].t >= 0.3f) sb.Append($"\n  no progress {ps[bestA].t:0.00}–{ps[bestB].t:0.00} s at {ps[bestA].p:F1}" + (bestB == ps.Count - 1 ? " (until the end)" : ""));
+        if (tr)
+        {
+            var fwd = tr.forward; var cam = tr.GetComponentInChildren<Camera>();
+            sb.Append($"\n  end: facing yaw {tr.eulerAngles.y:0}° (forward {fwd:F2}{(cam ? $", camera {cam.transform.forward:F2}" : "")})");
+            if (target.HasValue)
+            {
+                var to = Vector3.ProjectOnPlane(target.Value - tr.position, Vector3.up);
+                sb.Append($", {to.magnitude:0.##} m from the point" + (to.sqrMagnitude > 0.01f ? $", {Vector3.Angle(Vector3.ProjectOnPlane(fwd, Vector3.up), to):0}° off facing it" : ""));
+            }
+            sb.Append($", grounded {(Grounded(tr) ? "yes" : "no")}");
+        }
+        sb.Append($"; stopped: {stopped}");
+        return sb.ToString();
+    }
+
+    // a path read per frame: a jump is a frame that moved > 0.5 m and over 3× faster than the frames around it
+    static (List<string> jumps, float top, float low) PathFacts(List<(float t, Vector3 p)> ps)
+    {
+        float Speed(int i) => i < 1 || i >= ps.Count || ps[i].t <= ps[i - 1].t ? 0 : (ps[i].p - ps[i - 1].p).magnitude / (ps[i].t - ps[i - 1].t);
+        var jumps = new List<string>(); float top = 0, low = ps[0].p.y; int lastJump = 0;
+        for (int i = 1, j = 0; i < ps.Count; i++)
+        {
+            low = Mathf.Min(low, ps[i].p.y);
+            float d = (ps[i].p - ps[i - 1].p).magnitude, s = Speed(i), before = Speed(i - 1), after = Speed(i + 1);
+            if (d > 0.5f && s > 3 * Mathf.Max(before, after, 1)) { jumps.Add($"\n  jump at {ps[i].t:0.00}s: {ps[i - 1].p:F2} → {ps[i].p:F2} ({d:0.##} m in one frame), speed before {before:0.##} m/s, after {after:0.##} m/s"); lastJump = i; }
+            // top speed over at least 0.1 s: per-frame speeds of a physics body step with the fixed update and read far too high
+            while (j + 1 < i && ps[i].t - ps[j + 1].t >= 0.1f) j++;
+            if (j >= lastJump && ps[i].t - ps[j].t >= 0.1f) top = Mathf.Max(top, (ps[i].p - ps[j].p).magnitude / (ps[i].t - ps[j].t));
+        }
+        return (jumps, top, low);
     }
 
     internal static readonly List<(string name, bool ok, string detail)> Checks = new();

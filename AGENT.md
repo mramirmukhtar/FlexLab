@@ -41,7 +41,8 @@ not the team's `CLAUDE.md` / `AGENTS.md`, unless everyone on the team uses FlexL
   `[Replicate]`/`[Reconcile]`, a Unity/FishNet/.NET interface added to an existing class.
 - A file that didn't compile (e.g. it uses a method you add a moment later) is compiled again together with your next edit, so
   files written one after another meet — no need to re-save them.
-- Out of Play Unity compiles as usual; `flexlab wait` gives the outcome too.
+- Out of Play Unity compiles as usual; `mcp__flexlab__run` compiles scripts saved since the last compile first and says how it went
+  (or their errors, without running the check), so no separate wait is needed.
 - Reading several files: use Read for each, not one shell `cat` of many files — long shell output is cut and you see only its start.
   The scripts on the objects in the scene are listed in the project facts.
 - **The real thing**: build what the request means the way an experienced developer would (the standard technique for
@@ -54,6 +55,12 @@ not the team's `CLAUDE.md` / `AGENTS.md`, unless everyone on the team uses FlexL
   through `flexlab run`, or `unity command editor.playmode start --project-path .`); in Play, saved code is swapped in without a restart.
 - **Stay in scope**: a new mechanic lives in its own files (plus where the project registers content); if a design would need edits
   to other systems, choose one that doesn't, or ask first.
+- **In Play, code that runs once when an object starts** (Awake, Start, OnEnable, field defaults, data built at start-up — rules,
+  lookups, connections) doesn't run again for objects already in the game; a result says so after such an edit. If the game doesn't
+  follow your new code, or its state looks stuck after many edits, restart Play (`mcp__flexlab__play {state:"restart"}`) and check
+  again before changing more code. If it works after the restart, the code was fine — don't change it further.
+- **Before you say a mechanic works**, if this Play session had edits to start-up code or many edits in a row, restart Play
+  (`play {state:"restart"}`) and run the final check once more on the fresh game — that is the game the person will test.
 - **When a number looks wrong**, first rule out your own test's setup (the
   player blocked or facing elsewhere, something else in the ray, a wait too short) before changing working code.
 - **Check the mechanic in the game yourself** with `flexlab run` (`--everywhere` — on everyone in the room). In scope already:
@@ -91,6 +98,34 @@ not the team's `CLAUDE.md` / `AGENTS.md`, unless everyone on the team uses FlexL
   FlexLab reloads changed data in the game right away; change it through `flexlab run`, not as text.
 - Exactly what can change in Play and what needs RESTART, network code (FishNet SyncVar/RPC/new network objects), working without the
   Unity CLI (files `run.cs` / `hot-status.txt`), Blender/ffmpeg: `AGENT-MORE.md`.
+
+## FlexLab AI's own tools (MCP)
+- `mcp__flexlab__api` — a project class before using or extending it: `{types:["GunTool"]}` gives its base, members with signatures,
+  docs and file:line, derived types and the scene objects that carry it (also classes changed or added in Play); `{find:"GunTool.Fire"}`
+  gives one declaration and its body.
+- `mcp__flexlab__inspect` — how an object or asset is really set up: `{target:"Player/CameraPivot"}` or `{target:"Assets/…/X.mat"}`
+  gives components with their values, where references point, children, the prefab and its overrides (a camera: URP data and
+  Volume overrides).
+- `mcp__flexlab__probe` — measure the level: `{rays:[{from:[x,y,z], dir:[x,y,z]}]}` says what each ray hits and how much flat surface,
+  floor and free space is around it; `{surfaces:{minW:1.2, minH:2, facing:"wall", standable:true}}` lists walls or floors with that
+  much clear flat area, nearest first.
+- `mcp__flexlab__play` — `{state:"on"|"off"|"restart"}` enters, leaves or restarts Play and answers once the game is running, with
+  the console errors from startup. `run {play:true}` from Edit mode enters Play, runs the check, leaves Play and says what stayed.
+- `inspect {target, lights:true}` or `{point:[x,y,z]}` lists the lights that reach it (intensity, colour, attenuation there, shadow,
+  culling), those that don't and why, the ambient light and the post-processing that changes final colours.
+- After you save a `.shader`, `.hlsl` or `.cginc`, its compile errors come back with the write.
+- **Check results.** Every `run` result in Play ends with what the world did while the check ran, apart from its own lines: objects
+  made and destroyed, objects that jumped more than 0.5 m in a frame, bodies that left every floor, input the game got (and, per key
+  FlexLab sent, which input actions it fired or that nothing visibly followed), with times. Its last line lists the `.cs` files saved
+  since the previous check: applied, failed (first error) or pending.
+- `run` takes `name` (keep the check for this Play) and `fresh: true` (put the scene back to the savepoint first). `mcp__flexlab__recheck
+  {names?}` reruns kept checks against the current code and returns one table of their `Hot.Expect` rows, marking rows that changed.
+- `Hot.Save()` / `Hot.Restore()` save and put back transforms, parents, active flags, Rigidbody velocities and which objects exist.
+  `yield return Hot.Walk(player, toward: point | dir: direction, seconds, until: () => …)` walks the player with real keys and reports
+  path, distance, speeds, jumps, stalls, what is in the way, facing and grounded; `yield return Hot.Launch(body, from, velocity, seconds)`
+  does the same for a thrown Rigidbody. `Hot.Set("name", v)` / `Hot.Var<T>("name", fallback)` keep values between checks until Play ends.
+  `Hot.ColorAt` gives the on-screen colour, the material's colour without post-processing, and how much one pixel covers there.
+  `Hot.Press`/`Hold`/`Release` take `LeftMouse`, `RightMouse`, `MiddleMouse`.
 
 ## Saving to git
 - When asked ("commit", "save"): `unity command flexlab commit --project-path . --message '<short message>'` — a local commit (in a room only

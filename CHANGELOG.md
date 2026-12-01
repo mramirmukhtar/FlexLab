@@ -1,5 +1,12 @@
 # What's new in FlexLab
 
+## 0.6.24 — 2026-12-01
+- FlexLab AI gets its own tools in Unity: **api** (a project class: members, docs, file:line, where it's used), **inspect** (an object or asset with its values, references, prefab overrides, and which lights reach it), **probe** (what a ray hits, floors, walls of a given size), **play** (enter/leave/restart Play and answer once the game runs), **recheck** (rerun the checks it wrote). Shader errors come back as soon as a shader is saved.
+- `run` compiles scripts saved outside Play by itself (no separate wait) and can run a check in Play from Edit mode (`play: true`).
+- Every check result says what happened in the game meanwhile (made, destroyed, fell through the floor, input received), which saved files were applied, and when start-up code (Awake/Start/OnEnable) changed in Play — the objects already in the game don't rerun it, so restart Play instead of changing more code. New helpers: Hot.Walk, Hot.Launch, Hot.Save/Restore, Hot.Var; ColorAt gives the material colour and the on-screen colour.
+- Chats: the list slides in and out and can be resized; forks show as branches under their chat; the agent's steps show as one line like in Claude Code, opening to each command, edit and check with its pictures; failures are marked.
+- The FlexLab AI window comes back if Unity drops it after a maximized Play.
+
 ## 0.6.23 — 2026-12-01
 - FlexLab AI finds Claude Code wherever it is installed: the VS Code extension (also Cursor, Windsurf), the Claude desktop app, the native installer, npm or nvm, or wherever `claude` works in your terminal. Before, a Claude Code that came with the VS Code extension wasn't found.
 

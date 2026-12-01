@@ -77,7 +77,7 @@ namespace FlexLab.Live.Hot
             {
                 if (s == PlayModeStateChange.ExitingEditMode && Enabled) BackupScenes();
                 if (s == PlayModeStateChange.EnteredPlayMode) { RestoreOptions(); Begin(); HotState.BeginRestore(); }
-                else if (s == PlayModeStateChange.ExitingPlayMode) { HotKeep.Exiting(); End(); }
+                else if (s == PlayModeStateChange.ExitingPlayMode) { HotKeep.Exiting(); End(); named.Clear(); namedOrder.Clear(); sinceRun.Clear(); }
                 else if (s == PlayModeStateChange.EnteredEditMode && SessionState.GetBool(ReenterKey, false))
                 {
                     // Unity compiles the scripts changed in Play now; enter Play after compiling (or after 2 s if there's nothing to compile).
@@ -363,8 +363,23 @@ namespace FlexLab.Live.Hot
             if (!File.Exists(RunFile)) return;
             string code;
             try { code = File.ReadAllText(RunFile); File.Delete(RunFile); } catch { return; }
-            runLog.Clear(); global::Hot.Out.Clear(); global::Hot.Checks.Clear(); global::Hot.PendingShots.Clear(); global::Hot.Shots.Clear(); HotFields.NewFrame(); runFrame0 = Time.frameCount;
+            bool fresh = nextFresh; runName = nextName; nextFresh = false; nextName = null;
+            runLog.Clear(); global::Hot.Out.Clear(); global::Hot.Checks.Clear(); global::Hot.PendingShots.Clear(); global::Hot.Shots.Clear(); global::Hot.VarsSet.Clear(); HotFields.NewFrame(); runFrame0 = Time.frameCount;
+            runHead = "";
+            if (fresh)
+            {
+                // the check starts from the savepoint: the scene as it was, not as the previous check left it
+                if (!EditorApplication.isPlaying) runHead = "fresh: not in Play — nothing to restore";
+                else if (global::Hot.HasSave) { runHead = "fresh: " + global::Hot.RestoreCore(); places.Clear(); lastCheckEnd = -1000; }
+                else runHead = "fresh: no savepoint yet — took one now, later fresh runs start from it: " + global::Hot.SaveCore();
+            }
+            if (runName != null)
+            {
+                if (!named.TryGetValue(runName, out var nc)) { named[runName] = nc = new NamedCheck(); namedOrder.Add(runName); }
+                nc.Code = code; nc.Fresh = fresh;
+            }
             NotePlaces();
+            global::Hot.World.Begin();
             waited = false;
             runStarted = EditorApplication.timeSinceStartup;
             try
@@ -447,7 +462,7 @@ namespace FlexLab.Live.Hot
                 object result;
                 ConsoleWatch.InCheck = true;
                 try { result = asm.GetType(cls).GetMethod("Run").Invoke(null, null); }
-                finally { Application.logMessageReceived -= RunLog; ConsoleWatch.InCheck = false; }
+                finally { Application.logMessageReceived -= RunLog; ConsoleWatch.InCheck = false; global::Hot.World.Absorb(); }
                 if (result is System.Collections.IEnumerator e) { running = e; runWaitUntil = 0; runWaitGame = -1; return; }
                 WriteRun("OK", Show(result));
             }
@@ -458,14 +473,120 @@ namespace FlexLab.Live.Hot
         // Hot.Step: the game was paused when it started (by the person or Hot.Pause) — then it stays paused after it
         static bool pausedAtStep, waited;   // waited: the check yielded (a frame, time, Step, Until) — frames were expected
         static System.Threading.Tasks.TaskCompletionSource<string> runTcs;
+        static bool nextFresh; static string nextName, runName, runHead = "";
+
+        // ── start-up code changed in Play: objects that already exist ran the old version and won't run the new one ──
+        static readonly Dictionary<string, (string what, int live)> stale = new();
+        static readonly HashSet<string> startupChanged = new();
+        // the text of every `<name>(…) { … }` method body in a file (brace-matched), to tell whether an edit changed it
+        static string Bodies(string text, string name)
+        {
+            var sb = new StringBuilder();
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(text, @"\b(void|IEnumerator)\s+" + name + @"\s*\([^)]*\)\s*\{"))
+            {
+                int depth = 0, i = m.Index + m.Length - 1;
+                for (; i < text.Length; i++) { if (text[i] == '{') depth++; else if (text[i] == '}' && --depth == 0) break; }
+                sb.Append(System.Text.RegularExpressions.Regex.Replace(text.Substring(m.Index, Math.Min(i + 1, text.Length) - m.Index), @"\s+", " ")).Append('\n');
+            }
+            return sb.ToString();
+        }
+        static void NoteStale(Type t, string what)
+        {
+            int live = 0;
+            try { if (typeof(UnityEngine.Object).IsAssignableFrom(t)) live = UnityEngine.Object.FindObjectsByType(t, FindObjectsInactive.Include, FindObjectsSortMode.None).Length; } catch { }
+            if (live == 0) return;
+            var key = t.Name + "." + what;
+            stale[key] = (what, live);
+        }
+        static string StaleNote()
+        {
+            if (stale.Count == 0) return "";
+            var lines = stale.Select(kv => $"{kv.Key.Split('.')[0]}: {kv.Value.what} changed — the {kv.Value.live} {kv.Key.Split('.')[0]} already in the game ran the old version and won't run the new one").ToList();
+            stale.Clear();
+            return "start-up code changed in Play: " + string.Join("; ", lines) + ". If the game doesn't follow the new code, restart Play (mcp__flexlab__play {state:\"restart\"}) before changing more code.\n";
+        }
+
+        // ── code saved since the previous check, per file: applied / failed / pending (the last line of every result) ──
+        static readonly Dictionary<string, string> sinceRun = new();
+        static string CodeFooter()
+        {
+            if (!EditorApplication.isPlaying)
+                return "code: not in Play — Unity compiles saved .cs itself" + (EditorUtility.scriptCompilationFailed ? "; its last compile has errors (the Console lists them)" : "; its last compile succeeded");
+            var parts = sinceRun.Select(kv => (file: kv.Key, state: kv.Value)).ToList();
+            foreach (var f in pending.Concat(queue.ToArray().Select(Rel)).Where(f => f != null && f.EndsWith(".cs")).Distinct().ToList())
+            { parts.RemoveAll(p => p.file == f); parts.Add((f, "pending (not applied yet)")); }
+            sinceRun.Clear();
+            var staleNote = StaleNote();
+            if (parts.Count == 0) return staleNote + "code saved since the previous check: none";
+            return staleNote + "code saved since the previous check: " + string.Join("; ", parts.Take(8).Select(p => Path.GetFileName(p.file) + " " + (p.state.Length > 160 ? p.state.Substring(0, 160) + "…" : p.state)))
+                   + (parts.Count > 8 ? $"; +{parts.Count - 8} more" : "");
+        }
+
+        // ── named checks: kept for this Play, rerun together against the current code ──
+        sealed class NamedCheck { public string Code, Kind; public bool Fresh; public int Runs; public List<(string name, bool ok, string detail)> Last, Prev; }
+        static readonly Dictionary<string, NamedCheck> named = new();
+        static readonly List<string> namedOrder = new();
+        public static IReadOnlyList<string> NamedChecks => namedOrder;
+
+        /// Rerun the checks kept by name (all, or those named) one after another, each as it was run (fresh or not), and give one table:
+        /// per check its Hot.Expect rows, marking rows that differ from that check's previous run.
+        public static async System.Threading.Tasks.Task<string> RecheckAsync(IEnumerable<string> names = null)
+        {
+            var want = names?.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim()).ToList();
+            var list = want == null || want.Count == 0 ? namedOrder.ToList() : want;
+            if (list.Count == 0) return "recheck: no named checks in this Play yet (run with a name keeps one)";
+            var blocks = new List<string>(); int rows = 0, pass = 0, changed = 0, notPassing = 0;
+            foreach (var n in list)
+            {
+                if (!named.TryGetValue(n, out var c)) { blocks.Add($"{n}: no check by this name (kept: {(namedOrder.Count > 0 ? string.Join(", ", namedOrder) : "none")})"); notPassing++; continue; }
+                var text = await RunAsync(c.Code, c.Fresh, n);
+                var head = text.Split('\n')[0];
+                var kind = head.Split(' ').Skip(1).FirstOrDefault() ?? "?";
+                var last = c.Last ?? new List<(string name, bool ok, string detail)>();
+                var prev = c.Runs > 1 ? c.Prev : null;
+                int cp = last.Count(r => r.ok), cc = 0;
+                var rowLines = new List<string>();
+                foreach (var r in last.OrderBy(r => r.ok))
+                {
+                    string mark = "";
+                    if (prev != null)
+                    {
+                        var before = prev.FirstOrDefault(p => p.name == r.name);
+                        if (before.name == null) mark = " [new row]";
+                        else if (before.ok != r.ok) mark = $" [changed: was {(before.ok ? "✓" : "✗")}{(string.IsNullOrEmpty(before.detail) ? "" : " " + before.detail)}]";
+                        else if ((before.detail ?? "") != (r.detail ?? "")) mark = $" [changed: was {before.detail}]";
+                    }
+                    if (mark.Length > 0) cc++;
+                    rowLines.Add($"  {(r.ok ? "✓" : "✗")} {r.name}{(string.IsNullOrEmpty(r.detail) ? "" : " — " + r.detail)}{mark}");
+                }
+                if (prev != null) foreach (var p in prev.Where(p => !last.Any(r => r.name == p.name))) { rowLines.Add($"  · {p.name} — no longer checked [changed: was {(p.ok ? "✓" : "✗")}]"); cc++; }
+                rows += last.Count; pass += cp; changed += cc;
+                if (kind != "OK" || cp < last.Count) notPassing++;
+                var took = System.Text.RegularExpressions.Regex.Match(head, @"took ([\d.]+ s), game frames: (\d+)");
+                var sb = new StringBuilder($"{n} — {kind}{(took.Success ? $" in {took.Groups[1].Value}, {took.Groups[2].Value} frames" : "")}, {cp}/{last.Count} rows pass"
+                    + (prev == null ? " (no earlier run to compare)" : cc > 0 ? $", {cc} changed since its previous run" : ", same as its previous run"));
+                foreach (var l in rowLines) sb.Append("\n" + l);
+                if (kind != "OK" || last.Count == 0)
+                {   // no rows to show, or it failed: what the check said or how it failed
+                    var said = text.Split('\n').Skip(1).Select(l => l.TrimEnd())
+                        .Where(l => l.Length > 0 && !l.StartsWith("code saved since") && !l.StartsWith("code: ") && !l.StartsWith("world during") && !l.StartsWith("  ") && !l.StartsWith("fresh: ")).Take(6);
+                    foreach (var l in said) sb.Append("\n  " + l);
+                }
+                blocks.Add(sb.ToString());
+            }
+            return $"recheck {DateTime.Now:HH:mm:ss}: {list.Count} check(s), {list.Count - notPassing} fully pass; rows {pass}/{rows} pass, {changed} changed since each check's previous run\n" + string.Join("\n", blocks);
+        }
 
         /// For commands (unity command flexlab run): run C# lines in the game and wait for the result.
-        public static System.Threading.Tasks.Task<string> RunAsync(string code)
+        /// fresh: the scene is put back to the savepoint first (Hot.Save; the first fresh run takes it). name: the check is kept under
+        /// this name for this Play, for RecheckAsync.
+        public static System.Threading.Tasks.Task<string> RunAsync(string code, bool fresh = false, string name = null)
         {
             if ((running != null || runTcs != null) && EditorApplication.timeSinceStartup - runStarted > 150)
             { running = null; waitToken = null; global::Hot.PutBack(); runTcs?.TrySetResult("ERROR the previous check hung — dropped it"); runTcs = null; }   // never stuck for good
             if (running != null || runTcs != null) return System.Threading.Tasks.Task.FromResult("ERROR another check is already running");
             runTcs = new System.Threading.Tasks.TaskCompletionSource<string>();
+            nextFresh = fresh; nextName = string.IsNullOrWhiteSpace(name) ? null : name.Trim();
             Directory.CreateDirectory(Path.GetDirectoryName(RunFile));
             File.WriteAllText(RunFile, code);
             var t = runTcs.Task;
@@ -516,6 +637,7 @@ namespace FlexLab.Live.Hot
             if (runWaitGame >= 0) { if (Time.time < runWaitGame && EditorApplication.isPlaying && EditorApplication.timeSinceStartup < runWaitUntil) return; runWaitGame = -1; }
             else if (EditorApplication.timeSinceStartup < runWaitUntil) return;
             if (EditorApplication.timeSinceStartup - runStarted > 120) { running = null; waitToken = null; WriteRun("ERROR", "check ran longer than 120 s — stopped it"); return; }
+            global::Hot.World.Frame();
             Application.logMessageReceived += RunLog; ConsoleWatch.InCheck = true;
             try
             {
@@ -536,7 +658,7 @@ namespace FlexLab.Live.Hot
                 else if (c is string str) global::Hot.Out.Add(str);
             }
             catch (Exception e) { running = null; WriteRun("ERROR", Exc(e)); }
-            finally { Application.logMessageReceived -= RunLog; ConsoleWatch.InCheck = false; }
+            finally { Application.logMessageReceived -= RunLog; ConsoleWatch.InCheck = false; global::Hot.World.Absorb(); }
         }
 
         // where the moving things were when a check started (players, physics bodies), to say what it left moved
@@ -628,8 +750,11 @@ namespace FlexLab.Live.Hot
                  : still ? " — WARNING: the game is frozen (no frames ran), result is unreliable" : "") + "\n");
             var kept = HotKeep.TakeReceipt();   // what the last Play's end saved (Hot.Keep)
             if (kept.Length > 0) sb.AppendLine(kept);
+            if (runHead.Length > 0) sb.AppendLine(runHead);
             sb.Append(global::Hot.CheckRows());
             foreach (var l in global::Hot.Out) sb.AppendLine("say: " + l);
+            var vars = global::Hot.VarsLine();
+            if (vars.Length > 0) sb.AppendLine(vars);
             // screenshots taken in the check — even when it didn't print their paths (open them with Read)
             var shots = global::Hot.Shots.Distinct().Where(File.Exists).ToList();
             foreach (var s in shots) if (!global::Hot.Out.Any(l => l.Contains(s))) sb.AppendLine("shot: " + s);
@@ -642,9 +767,13 @@ namespace FlexLab.Live.Hot
             if (back.Length > 0) sb.AppendLine(back);
             var moved = MovedSince();
             if (moved.Length > 0) sb.AppendLine("moved since the checks began (put them back if that was only for a test): " + moved);
+            sb.Append(global::Hot.World.End());
             foreach (var l in runLog.Take(100)) sb.AppendLine(l);
             if (text.Length > 0) sb.AppendLine(text);
             sb.Append(ConsoleWatch.Take());
+            sb.AppendLine(CodeFooter());
+            if (runName != null && named.TryGetValue(runName, out var nc)) { nc.Prev = nc.Last; nc.Last = global::Hot.Checks.ToList(); nc.Kind = kind; nc.Runs++; }
+            runName = null;
             try { File.WriteAllText(RunResult, sb.ToString()); } catch { }
             var tcs = runTcs; runTcs = null; tcs?.TrySetResult(sb.ToString());
         }
@@ -694,6 +823,14 @@ namespace FlexLab.Live.Hot
         {
             ResetGameErrors();
             if (!undoing) { var step = new Dictionary<string, string>(); foreach (var p in pending) if (prevText.TryGetValue(p, out var t)) step[p] = t; if (step.Count > 0) undoStack.Push(step); }
+            // which start-up methods this edit really changed (by their text), per class in the file
+            startupChanged.Clear();
+            foreach (var p in pending)
+                if (prevText.TryGetValue(p, out var before) && before != null && sources.TryGetValue(p, out var after))
+                    foreach (var life in new[] { "Awake", "Start", "OnEnable" })
+                        if (Bodies(before, life) != Bodies(after, life))
+                            foreach (System.Text.RegularExpressions.Match c in System.Text.RegularExpressions.Regex.Matches(after, @"\bclass\s+(\w+)"))
+                                startupChanged.Add(c.Groups[1].Value + "." + life);
             undoingApplied = undoing; undoing = false; prevText.Clear();
             var files = pending.ToList(); pending.Clear();
             var label = string.Join(", ", files.Select(Path.GetFileName));
@@ -761,6 +898,7 @@ namespace FlexLab.Live.Hot
                     foreach (var line in lines) { var m = System.Text.RegularExpressions.Regex.Match(line, @"^(Assets/[^(]+)\("); if (m.Success && !broken.ContainsKey(m.Groups[1].Value)) broken[m.Groups[1].Value] = line; }
                     try { FilesChecked?.Invoke(files.Where(f => !broken.ContainsKey(f)).ToArray(), broken.Count > 0 ? broken : files.ToDictionary(f => f, f => lines.FirstOrDefault() ?? "error")); } catch { }
                     failed.UnionWith(files);
+                    foreach (var f in files) sinceRun[f] = broken.TryGetValue(f, out var bl) ? "failed (" + bl + ")" : broken.Count > 0 ? "not applied (saved with a file that failed)" : "failed (" + (lines.FirstOrDefault() ?? "error") + ")";
                     Status = $"✗ {label}: error — the game keeps running the old code";
                     Report("ERROR", Status, lines);
                     Done?.Invoke(label, false);
@@ -827,6 +965,7 @@ namespace FlexLab.Live.Hot
                         restart.Add($"{nt.Name}: new network class — the FlexLab bridge to FishNet did not compile, so networked RPC/SyncVar work after restarting Play");
                 }
                 Applied++;
+                foreach (var f in files) sinceRun[f] = restart.Count > 0 ? "applied, part only after restarting Play" : "applied";
                 Status = $"✓ {label}: {methods} methods in {types} classes" + (newTypes > 0 ? $", {newTypes} new classes" : "") + $" · {sw.ElapsedMilliseconds} ms";
                 Debug.Log("[hot] " + Status);
                 if (restart.Count > 0) Status += " · some of it only after restarting Play";
@@ -954,7 +1093,11 @@ namespace FlexLab.Live.Hot
                     if (m.Name == "Awake") target = origMethods.FirstOrDefault(x => x.Name.StartsWith("Awake_UserLogic_") && x.GetParameters().Length == 0) ?? (MethodBase)m;
                     twin = Twin(m.Name, m);
                 }
-                if (target != null && twin != null && Detour.Redirect(target, twin)) n++;
+                if (target != null && twin != null && Detour.Redirect(target, twin))
+                {
+                    n++;
+                    if ((m.Name == "Awake" || m.Name == "Start" || m.Name == "OnEnable") && startupChanged.Contains(orig.Name + "." + m.Name)) NoteStale(orig, m.Name);
+                }
             }
             // Constructors of network objects (FishNet) are left alone: the generator adds to them.
             if (!Networked(orig))
@@ -1463,7 +1606,7 @@ namespace FlexLab.Live.Hot
         }
 
         // end of a game frame: a check waiting for Hot.Step goes on right after its n-th frame
-        static void StepEnd() { if (running != null && waitToken is global::Hot.StepWait && Time.frameCount >= stepsLeft) StepRun(); }
+        static void StepEnd() { if (running != null) global::Hot.World.Frame(); if (running != null && waitToken is global::Hot.StepWait && Time.frameCount >= stepsLeft) StepRun(); }
 
         static double lastError;
         static void Run(string loop)

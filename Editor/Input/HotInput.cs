@@ -33,12 +33,47 @@ namespace FlexLab.Live
             if (Mouse.current == null && InputSystem.GetDevice<Mouse>() == null) InputSystem.AddDevice<Mouse>();
             EditorApplication.playModeStateChanged += Restore;
             InputSystem.onBeforeUpdate -= BeforeUpdate; InputSystem.onBeforeUpdate += BeforeUpdate;
+            InputSystem.onActionChange -= OnAction; InputSystem.onActionChange += OnAction;
+        }
+
+        // input actions that fired, to tell a check whether the game reacted to what it pressed
+        static readonly Dictionary<InputAction, int> fired = new();
+        static void OnAction(object o, InputActionChange c)
+        {
+            if ((c == InputActionChange.ActionStarted || c == InputActionChange.ActionPerformed) && o is InputAction a) fired[a] = fired.TryGetValue(a, out var n) ? n + 1 : 1;
+        }
+        public static void ResetActions() => fired.Clear();
+        static InputControl ControlOf(string name)
+        {
+            var n = (name ?? "").Replace(" ", "").ToLowerInvariant();
+            var m = Mouse.current;
+            if (m != null && (n is "mouseleft" or "leftmouse" or "mouse0")) return m.leftButton;
+            if (m != null && (n is "mouseright" or "rightmouse" or "mouse1")) return m.rightButton;
+            if (m != null && (n is "mousemiddle" or "middlemouse" or "mouse2")) return m.middleButton;
+            var kb = Keyboard.current;
+            try { return kb?[Parse(name)]; } catch { return null; }
+        }
+        /// What the game's enabled input actions did with a key or mouse button during the check: "" when the game has no enabled
+        /// actions (it may read devices directly — nothing can be told then).
+        public static string ActionsFor(string name)
+        {
+            var ctl = ControlOf(name);
+            if (ctl == null) return "";
+            var enabled = InputSystem.ListEnabledActions();
+            if (enabled.Count == 0) return "";
+            var bound = enabled.Where(a => a.controls.Contains(ctl)).ToList();
+            if (bound.Count == 0) return $"no enabled input action is bound to it ({enabled.Count} enabled actions; a script may still read the device directly)";
+            var went = bound.Where(a => fired.ContainsKey(a)).ToList();
+            string Name(InputAction a) => (a.actionMap != null ? a.actionMap.name + "/" : "") + a.name;
+            return went.Count > 0 ? "fired " + string.Join(", ", went.Select(a => $"{Name(a)} ×{fired[a]}"))
+                                  : "bound to " + string.Join(", ", bound.Select(Name)) + ", which did not fire";
         }
         static void Restore(PlayModeStateChange s)
         {
             if (s != PlayModeStateChange.ExitingPlayMode) return;
             EditorApplication.playModeStateChanged -= Restore;
             InputSystem.onBeforeUpdate -= BeforeUpdate;
+            InputSystem.onActionChange -= OnAction; fired.Clear();
             keys.Clear(); buttons = 0; pendingDelta = lastDelta = Vector2.zero;
             if (!prepared) return;
             var st = InputSystem.settings;
@@ -55,7 +90,8 @@ namespace FlexLab.Live
             if (n.Equals("Ctrl", StringComparison.OrdinalIgnoreCase) || n.Equals("Control", StringComparison.OrdinalIgnoreCase)) n = "LeftCtrl";
             if (n.Equals("Alt", StringComparison.OrdinalIgnoreCase)) n = "LeftAlt";
             if (Enum.TryParse<Key>(n, true, out var k) && k != Key.None) return k;
-            throw new ArgumentException($"no key \"{name}\" (examples: W, Space, LeftShift, E, Digit1, Escape)");
+            var all = Enum.GetNames(typeof(Key)).Where(x => x != "None" && !x.StartsWith("OEM", StringComparison.OrdinalIgnoreCase)).Distinct();
+            throw new ArgumentException($"no key \"{name}\". Mouse buttons: LeftMouse, RightMouse, MiddleMouse (or Mouse0/1/2). Keys: {string.Join(", ", all)}");
         }
 
         public static void Down(string key) { Prepare(); keys.Add(Parse(key)); keysVer++; used = true; }
