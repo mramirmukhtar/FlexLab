@@ -208,7 +208,7 @@ namespace FlexLab.Live
             var head = ((string)op["note"] is string note && note.Length > 0 ? note + "\n" : "") + (string)op["entry"];
             content.Insert(0, new JObject { ["type"] = "text", ["text"] = head });
             content.Add(new JObject { ["type"] = "text", ["text"] = StaysNoted ? "Play stays on." : "Play stays on: .cs edits you save now apply in the running game in about half a second (no compile, no restart) — check again with run. " +
-                "FlexLab leaves this Play when your request ends (or run {play:\"off\"}); what a check changed in Play is kept only with Hot.Keep." });
+                "FlexLab leaves this Play by itself when your request ends — don't turn it off; what a check changed in Play is kept only with Hot.Keep." });
             StaysNoted = true;
             res["content"] = content;
             Send(res);

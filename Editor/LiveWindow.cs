@@ -113,9 +113,7 @@ namespace FlexLab.Live
                 "What's new: " + (FlexUpdate.Coming.Count > 0 ? FlexUpdate.Coming[0].text.Split('\n')[0].TrimStart('-', ' ') : FlexUpdate.Note), FlexUpdate.Updating ? null : "Update") == 0) FlexUpdate.Update();
             var fl = LiveSession.FlexLabNote;   // one FlexLab version per room
             if (fl.text != null && Banner(ref y, x, cw, Orange, fl.update ? "Update FlexLab to match the room" : "Teammates run other FlexLab versions", fl.text, fl.update ? "Update" : null) == 0) FlexUpdate.Update();
-            if (FlexSetup.Busy) Banner(ref y, x, cw, Orange, "Installing…", FlexSetup.Note);
-            else if (FlexSetup.Now.Count > 0) { if (Banner(ref y, x, cw, Orange, "FlexLab AI needs " + string.Join(" and ", FlexSetup.Now), FlexSetup.Note.Length > 0 ? FlexSetup.Note : "Changes the open scene — about a minute", "Install") == 0) FlexSetup.Install(); }
-            else if (FlexSetup.ClaudeMissing && Banner(ref y, x, cw, Orange, "FlexLab AI didn't find your Claude Code", "Open your Claude Code (VS Code, the Claude app or a terminal) once and sign in", "Look again") == 0) LiveAgent.Recheck();
+            FlexSetupPanel.Draw(ref y, x, cw);   // the setup checklist, only while something required is missing
 
             // ── FlexLab AI: the one main action ──
             var ai = new Rect(x, y, cw, 56);
@@ -580,8 +578,9 @@ namespace FlexLab.Live
             S("Undo broken edits by itself", "An edit that keeps throwing errors is taken back.", Hot.HotReload.AutoRollback, v => Hot.HotReload.AutoRollback = v);
             S("Run in the background", "The game keeps running when Unity is not in focus.", Hot.HotReload.KeepTicking, v => Hot.HotReload.KeepTicking = v);
             S("Send errors to FlexLab", "Console errors go to the FlexLab team as GitHub issues, under your login.", FlexReport.Enabled, v => FlexReport.Enabled = v);
-            S("Dictation through Groq", "Voice typing in FlexLab AI through Groq; off uses Chrome.", FlexDictation.GroqOn, v => FlexDictation.GroqOn = v);
-            if (FlexDictation.GroqOn)
+            S("Dictation through Groq", FlexDictation.MicDenied ? "Off: Unity got no sound from the microphone, so Chrome is used. On tries again." : "Voice typing in FlexLab AI through Groq; off uses Chrome.",
+              FlexDictation.GroqOn && !FlexDictation.MicDenied, v => FlexDictation.GroqOn = v);
+            if (FlexDictation.GroqOn && !FlexDictation.MicDenied)
             {
                 var gk = Field(new Rect(x + 10, y + 2, cw - 10, 46), "Your Groq key (optional, stays on this computer)", FlexDictation.GroqKey, true);
                 if (gk != FlexDictation.GroqKey) FlexDictation.GroqKey = gk;

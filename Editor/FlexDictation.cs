@@ -82,6 +82,7 @@ namespace FlexLab.Live
         public static void Start()
         {
             if (Active) return;
+            Note = "";
             if (UseGroq) { StartMic(); return; }
             if (!Serve()) return;
             Active = true; heard = ""; Live = ""; done = false; startedAt = Now; finished = null;
@@ -106,7 +107,7 @@ namespace FlexLab.Live
         /// The Groq API key — only on this computer (EditorPrefs), never in the project or git.
         public static string GroqKey { get => EditorPrefs.GetString("FlexLab.Live.GroqKey", ""); set => EditorPrefs.SetString("FlexLab.Live.GroqKey", (value ?? "").Trim()); }
         /// Settings switch: Groq instead of Chrome (used only when a key is set).
-        public static bool GroqOn { get => EditorPrefs.GetBool("FlexLab.Live.DictGroq", true); set => EditorPrefs.SetBool("FlexLab.Live.DictGroq", value); }
+        public static bool GroqOn { get => EditorPrefs.GetBool("FlexLab.Live.DictGroq", true); set { EditorPrefs.SetBool("FlexLab.Live.DictGroq", value); if (value) MicDenied = false; } }
         // FlexLab's shared key, so dictation through Groq works for everyone at once (stored turned around, not as plain text);
         // the person's own key (Settings) is used instead when set. When the shared one is refused or its limit is used up,
         // dictation goes on through Chrome until Unity restarts.
@@ -114,7 +115,13 @@ namespace FlexLab.Live
         static string SharedKey { get { try { var k = Encoding.UTF8.GetString(Convert.FromBase64String(Shared)).ToCharArray(); Array.Reverse(k); return new string(k); } catch { return ""; } } }
         static bool SharedOut { get => SessionState.GetBool("FlexLab.Live.GroqSharedOut", false); set => SessionState.SetBool("FlexLab.Live.GroqSharedOut", value); }
         static string Key => GroqKey.Length > 0 ? GroqKey : SharedOut ? "" : SharedKey;
-        static bool UseGroq => GroqOn && Key.Length > 0;
+        static bool UseGroq => GroqOn && Key.Length > 0 && !MicDenied;
+        /// macOS gives Unity no sound (Unity isn't allowed the microphone, and often can't even be added to the list — Unity
+        /// started from the Hub asks in the Hub's name): dictation goes through Chrome, which has its own permission. Remembered
+        /// on this computer; turning "Dictation through Groq" on again in Settings tries Unity's microphone again.
+        public static bool MicDenied { get => Application.platform == RuntimePlatform.OSXEditor && EditorPrefs.GetBool("FlexLab.Live.DictMicDenied", false); set => EditorPrefs.SetBool("FlexLab.Live.DictMicDenied", value); }
+        /// A one-line note while dictation runs (why it went through Chrome).
+        public static string Note { get; private set; } = "";
         /// Dictation through Groq: the text comes all at once at the end, not word by word.
         public static bool Batch => micMode || (!Active && UseGroq);
         public static bool Transcribing => micMode && transcribing != null;
@@ -125,12 +132,29 @@ namespace FlexLab.Live
         static void StartMic()
         {
             if (transcribing != null) return;
+            if (asking) { if (Now - askedAt < 30) return; asking = false; ToChrome("macOS didn't answer about the microphone"); return; }
+            // macOS: ask for the microphone once (Unity's own prompt, as for a game's mic); not allowed → Chrome dictation
+            if (Application.platform == RuntimePlatform.OSXEditor && !Application.HasUserAuthorization(UserAuthorization.Microphone))
+            {
+                if (!EditorPrefs.GetBool("FlexLab.Live.DictMicAsked", false))
+                {
+                    EditorPrefs.SetBool("FlexLab.Live.DictMicAsked", true);
+                    asking = true; askedAt = Now; Status = status = "asking macOS for the microphone…"; Changed?.Invoke();
+                    Application.RequestUserAuthorization(UserAuthorization.Microphone).completed += _ =>
+                    {
+                        if (!asking) return;
+                        asking = false; Status = status = "";
+                        if (Application.HasUserAuthorization(UserAuthorization.Microphone)) StartMic(); else ToChrome("macOS didn't allow Unity the microphone");
+                    };
+                    return;
+                }
+            }
             if (Microphone.devices.Length == 0) { Status = status = "no microphone (or Unity isn't allowed to use it: System Settings → Privacy → Microphone)"; Changed?.Invoke(); return; }
             Microphone.GetDeviceCaps(null, out var min, out var max);
             micRate = max == 0 ? 16000 : Mathf.Clamp(16000, min, max);
             micClip = Microphone.Start(null, false, MicMaxSeconds, micRate);
             if (micClip == null) { Status = status = "the microphone didn't start"; Changed?.Invoke(); return; }
-            micMode = true; Active = true; Live = heard = ""; finished = null; startedAt = Now;
+            micMode = true; Active = true; Live = heard = ""; finished = null; startedAt = Now; muteChecked = false;
             Status = status = "listening"; Changed?.Invoke();
             EditorApplication.update -= Tick; EditorApplication.update += Tick;
         }
@@ -147,9 +171,11 @@ namespace FlexLab.Live
             float loud = Loudest(data, ch, micRate);
             if (n < micRate / 3 || loud < 0.004f)
             {   // too short or only silence — nothing to send (Whisper makes up phrases on silence). Exact zeros = the system
-                // gives Unity no sound at all: macOS does that when Unity isn't allowed to use the microphone.
-                var why = n < micRate / 3 ? "" : loud == 0 && Application.platform == RuntimePlatform.OSXEditor
-                    ? "Unity gets no sound — allow Unity in System Settings → Privacy & Security → Microphone, then restart Unity"
+                // gives Unity no sound at all: macOS does that when Unity isn't allowed to use the microphone — then Chrome
+                // dictation from now on (asking the person to allow Unity doesn't work: Unity often isn't even in that list)
+                bool mute = loud == 0 && n > 0 && Application.platform == RuntimePlatform.OSXEditor;
+                if (mute) { MicDenied = true; UnityEngine.Debug.Log("[live] dictation: Unity gets no sound from the microphone — Chrome dictation from now on"); }
+                var why = n < micRate / 3 ? "" : mute ? "Unity gets no sound from the microphone — dictation goes through Chrome now: click the mic again"
                     : loud == 0 ? "Unity gets no sound from the microphone — check it in the system sound settings" : "didn't hear anything — is the microphone on?";
                 micMode = false; Active = false; finished = ""; Status = status = why; Changed?.Invoke(); return;
             }
@@ -160,8 +186,34 @@ namespace FlexLab.Live
 
         static bool usedShared;
 
+        static bool asking, muteChecked; static double askedAt;
+
+        /// Unity's recording is exact zeros (or doesn't move) a second in: macOS gives Unity no sound. Drop it and go on with
+        /// Chrome dictation right away — the person keeps talking, the words come in live — and use Chrome from now on.
+        static void CheckMute()
+        {
+            if (muteChecked || micClip == null || Application.platform != RuntimePlatform.OSXEditor || Now - startedAt < 1.2) return;
+            muteChecked = true;
+            int pos = Microphone.GetPosition(null), ch = micClip.channels;
+            bool silent = pos <= 0;
+            if (!silent) { var d = new float[pos * ch]; micClip.GetData(d, 0); silent = d.All(v => v == 0f); }
+            if (!silent) return;
+            Microphone.End(null); UnityEngine.Object.DestroyImmediate(micClip); micClip = null; micMode = false; Active = false;
+            ToChrome("Unity gets no sound from the microphone");
+        }
+
+        static void ToChrome(string why)
+        {
+            MicDenied = true;
+            UnityEngine.Debug.Log("[live] dictation: " + why + " — Chrome dictation from now on");
+            Start();
+            Note = why + " — dictating through Chrome"; Changed?.Invoke();
+        }
+
         static void MicTick()
         {
+            CheckMute();
+            if (!micMode) return;
             if (micClip != null && !Microphone.IsRecording(null)) StopMic();   // 5 minutes are over
             if (transcribing == null || !transcribing.IsCompleted) return;
             var r = transcribing.IsFaulted ? "!dictation failed: " + transcribing.Exception?.InnerException?.Message : transcribing.Result;
@@ -243,7 +295,7 @@ namespace FlexLab.Live
 
         static void Finish()
         {
-            Active = false; cmd = "";
+            Active = false; cmd = ""; Note = "";
             finished = (heard ?? "").Trim(); heard = ""; Live = "";
             if (status == "listening" || status == "starting") status = "";
             Status = status;

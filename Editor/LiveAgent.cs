@@ -83,7 +83,10 @@ namespace FlexLab.Live
         /// What the agent is doing now ("edits Dash.cs") — of the open chat if it works, else of a chat that works.
         public static string Now => (BusyIn(Current) ? RunOf(Current) : Runs.Values.FirstOrDefault(r => r.working))?.now;
         /// How long the open chat's current work takes: "42 s", "2:05".
-        public static string Elapsed { get { var r = RunOf(Current); var t = r == null ? 0 : (int)(EditorApplication.timeSinceStartup - r.startedAt); return t < 60 ? t + " s" : $"{t / 60}:{t % 60:00}"; } }
+        public static string Elapsed => ElapsedIn(Current);
+        public static string ElapsedIn(Chat c) { var r = RunOf(c); var t = r == null ? 0 : (int)(EditorApplication.timeSinceStartup - r.startedAt); return t < 60 ? t + " s" : $"{t / 60}:{t % 60:00}"; }
+        /// What this chat's agent is doing now (null: it doesn't work).
+        public static string NowIn(Chat c) => BusyIn(c) ? RunOf(c).now : null;
 
         static LiveAgent()
         {
@@ -102,6 +105,7 @@ namespace FlexLab.Live
 
         /// A short line in the open chat (e.g. what a revert did).
         public static void Say(string text) { Add(Current, Kind.Done, text); }
+        public static void Say(Chat chat, string text) { Add(chat ?? Current, Kind.Done, text); }
 
         /// One file of a request's changed-files card back to how it was before the request (scenes and prefabs: outside Play).
         public static string RevertFile(Line card, string path)
@@ -127,17 +131,19 @@ namespace FlexLab.Live
         }
 
         /// "Fix this" on a Console error.
-        public static void FixError(string text, string stack)
+        public static void FixError(string text, string stack, Chat chat = null)
         {
             var st = string.Join("\n", (stack ?? "").Split('\n').Where(l => l.Trim().Length > 0).Take(8));
-            Ask("Fix this error from the Unity Console — find the cause, fix it, then check it's gone:\n" + text.Trim() + (st.Length > 0 ? "\n" + st : ""));
+            Ask(chat ?? Current, "Fix this error from the Unity Console — find the cause, fix it, then check it's gone:\n" + text.Trim() + (st.Length > 0 ? "\n" + st : ""));
         }
 
         // ── is Claude Code installed ──
         static string claude;
-        public static string ClaudePath => claude ??= FindClaude() ?? "";
-        public static string Problem => ClaudePath.Length == 0 ? "Claude Code is not installed on this computer." : null;
+        public static string ClaudePath => claude ??= ClaudeFind.Find() ?? "";
+        public static string Problem => ClaudePath.Length == 0 ? "FlexLab AI didn't find Claude Code on this computer." : null;
         public static void Recheck() { claude = null; Changed?.Invoke(); }
+        /// "Look again": the whole search again, the shells too, and its result to the Console.
+        public static void LookAgain() { ClaudeFind.Again(); Recheck(); }
         /// Doesn't block the agent, but worth knowing: a variable is set that can make Claude Code bill the paid API instead of the subscription.
         /// Claude Code runs on the person's subscription only: the variables that would send it to a paid API key, another
         /// server or a cloud provider are not passed on to it.
@@ -150,81 +156,8 @@ namespace FlexLab.Live
             if (string.IsNullOrEmpty(psi.EnvironmentVariables["BASH_MAX_OUTPUT_LENGTH"])) psi.EnvironmentVariables["BASH_MAX_OUTPUT_LENGTH"] = "100000";
         }
 
-        /// Claude Code: `claude` on PATH, ~/.local/bin, Homebrew, or the one inside the Claude app (newest).
-        public static string FindClaude()
-        {
-            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            bool windows = Application.platform == RuntimePlatform.WindowsEditor;
-            var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            var names = windows ? new[] { "claude.exe", "claude.cmd" } : new[] { "claude" };
-            // 1. the command line install: PATH and its usual folders (Unity started from the Hub doesn't get the shell's PATH)
-            var extra = windows
-                ? new[] { Path.Combine(home, ".local", "bin"), Path.Combine(appData, "npm"), Path.Combine(home, ".claude", "local"), Path.Combine(local, "Programs", "claude"), Path.Combine(local, "Microsoft", "WinGet", "Links") }
-                : new[] { Path.Combine(home, ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", Path.Combine(home, ".claude/local"), Path.Combine(home, ".npm-global/bin"), Path.Combine(home, ".bun/bin") };
-            foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator).Concat(extra))
-            {
-                if (string.IsNullOrEmpty(dir)) continue;
-                foreach (var n in names) { string p; try { p = Path.Combine(dir.Trim('"'), n); } catch { continue; } if (File.Exists(p)) return p; }   // Windows PATH entries may be quoted or odd
-            }
-            // 2. the Claude desktop app's own Claude Code (it keeps versions in its folder): the newest one found
-            // (only its claude-code folders: the desktop app's own exe on Windows is also named claude.exe)
-            var appDirs = windows
-                ? new[] { Path.Combine(appData, "Claude", "claude-code"), Path.Combine(local, "Claude", "claude-code"), Path.Combine(local, "AnthropicClaude", "claude-code") }
-                : new[] { Path.Combine(home, "Library/Application Support/Claude/claude-code") };
-            foreach (var root in appDirs)
-            {
-                if (!Directory.Exists(root)) continue;
-                try
-                {
-                    var found = Directory.EnumerateFiles(root, windows ? "claude.exe" : "claude", SearchOption.AllDirectories)
-                        .Where(f => windows || f.Contains("/MacOS/") || f.Contains("/bin/"))
-                        .OrderByDescending(f => File.GetLastWriteTimeUtc(f)).FirstOrDefault();
-                    if (found != null) return found;
-                }
-                catch { }
-            }
-            // 3. the Claude Code extension of VS Code (or Cursor, Windsurf) carries its own Claude Code: the newest one
-            foreach (var editor in new[] { ".vscode", ".vscode-insiders", ".cursor", ".windsurf" })
-            {
-                var ext = Path.Combine(home, editor, "extensions");
-                if (!Directory.Exists(ext)) continue;
-                try
-                {
-                    var found = Directory.GetDirectories(ext, "anthropic.claude-code-*").OrderByDescending(Directory.GetLastWriteTimeUtc)
-                        .SelectMany(d => Directory.EnumerateFiles(d, windows ? "claude.exe" : "claude", SearchOption.AllDirectories))
-                        .FirstOrDefault(f => !f.Contains("node_modules"));
-                    if (found != null) return found;
-                }
-                catch { }
-            }
-            // 3. Node version managers (nvm): their folders aren't on Unity's PATH
-            if (!windows)
-                try
-                {
-                    var nvm = Path.Combine(home, ".nvm/versions/node");
-                    if (Directory.Exists(nvm))
-                    {
-                        var f = Directory.GetDirectories(nvm).Select(d => Path.Combine(d, "bin/claude")).Where(File.Exists).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
-                        if (f != null) return f;
-                    }
-                }
-                catch { }
-            // 4. macOS: ask the person's own shell (where `claude` works in their terminal)
-            if (!windows)
-                try
-                {
-                    var psi = new ProcessStartInfo("/bin/zsh", "-lic \"command -v claude\"") { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
-                    using var p = Process.Start(psi);
-                    p.StandardInput.Close();
-                    var read = p.StandardOutput.ReadToEndAsync();
-                    if (!read.Wait(5000)) { try { p.Kill(); } catch { } }
-                    else foreach (var line in read.Result.Split('\n').Select(l => l.Trim()).Reverse())   // rc files may print things too: the path is a line of its own
-                        if (line.StartsWith("/") && File.Exists(line)) return line;
-                }
-                catch { }
-            return null;
-        }
+        /// Claude Code's path (ClaudeFind: the chosen file, the usual installs, the Claude app, the editor extensions, the shells).
+        public static string FindClaude() => ClaudeFind.Search(true).path;
 
         // ── model names and subscription limits ──
         // Both come free from Claude Code's own `/usage` command: no model turn, nothing spent. The start line of the run
@@ -294,7 +227,7 @@ namespace FlexLab.Live
                 psi.RedirectStandardInput = true; psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
                 psi.StandardOutputEncoding = Encoding.UTF8;
                 psi.EnvironmentVariables["DISABLE_AUTOUPDATER"] = "1"; SubscriptionOnly(psi);
-                if (!windows) psi.EnvironmentVariables["PATH"] = ShellPath();
+                psi.EnvironmentVariables["PATH"] = ShellPath();
                 using var p = Process.Start(psi);
                 p.StandardInput.WriteLine("/usage"); p.StandardInput.Close();
                 p.ErrorDataReceived += (_, _) => { }; p.BeginErrorReadLine();
@@ -338,7 +271,7 @@ namespace FlexLab.Live
                 psi.RedirectStandardInput = true; psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
                 psi.StandardOutputEncoding = Encoding.UTF8;
                 psi.EnvironmentVariables["DISABLE_AUTOUPDATER"] = "1"; SubscriptionOnly(psi);
-                if (!windows) psi.EnvironmentVariables["PATH"] = ShellPath();
+                psi.EnvironmentVariables["PATH"] = ShellPath();
                 using var p = Process.Start(psi);
                 var w = new StreamWriter(p.StandardInput.BaseStream, new UTF8Encoding(false)); w.Write(prompt); w.Close();
                 p.ErrorDataReceived += (_, _) => { }; p.BeginErrorReadLine();
@@ -351,11 +284,20 @@ namespace FlexLab.Live
             catch { return null; }
         }
 
-        /// PATH for Claude Code (an npm install needs node; Unity started from the Hub/Finder has a short PATH).
-        static string ShellPath()
+        /// PATH for Claude Code and the tools: Claude Code's own folder first (an npm install finds its node next to it), then
+        /// Unity's PATH and the usual folders (Unity started from the Hub/Finder has a short PATH); on Windows the current PATH
+        /// from the registry too (Unity's can be older than an install).
+        public static string ShellPath()
         {
             var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            return (Environment.GetEnvironmentVariable("PATH") ?? "") + ":/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:" + Path.Combine(home, ".local/bin") + ":" + Path.Combine(home, ".unity/bin");
+            var own = string.IsNullOrEmpty(claude) ? null : Path.GetDirectoryName(claude);
+            if (Application.platform == RuntimePlatform.WindowsEditor)
+            {
+                string Reg(EnvironmentVariableTarget t) { try { return Environment.GetEnvironmentVariable("Path", t); } catch { return null; } }
+                return string.Join(";", new[] { own, Environment.GetEnvironmentVariable("PATH"), Reg(EnvironmentVariableTarget.User), Reg(EnvironmentVariableTarget.Machine), Path.Combine(home, ".unity", "bin") }
+                    .Where(x => !string.IsNullOrEmpty(x)).SelectMany(x => x.Split(';')).Select(x => Environment.ExpandEnvironmentVariables(x.Trim())).Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase));
+            }
+            return (own != null ? own + ":" : "") + (Environment.GetEnvironmentVariable("PATH") ?? "") + ":/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:" + Path.Combine(home, ".local/bin") + ":" + Path.Combine(home, ".unity/bin");
         }
 
         static void ApplyInfo()
@@ -405,17 +347,36 @@ namespace FlexLab.Live
         }
         public static List<Line> Lines => Current.lines;
 
-        public static void Open(Chat c)
+        /// Open a chat in the window in use. Code that opens one (a fork, the next chat after a delete) goes through here too:
+        /// `Opened` tells the window the person used last to show it.
+        public static void Open(Chat c) => Open(c, current);
+        /// `was`: the chat the window showed before — dropped if it is empty and no other window shows it.
+        public static void Open(Chat c, Chat was)
         {
-            if (c == null || c == current) return;
-            if (current != null && current.Empty && current != c) all?.Remove(current.id);   // don't keep empty chats
-            current = c;
+            if (c == null) return;
+            if (was != null && was != c && was.Empty && !LiveAgentWindow.Shows(was.id)) all?.Remove(was.id);   // don't keep empty chats
             if (c.archived) { c.archived = false; Save(c); }   // opening an archived chat brings it back
-            try { Directory.CreateDirectory(Dir); File.WriteAllText(CurrentFile, c.id); } catch { }
+            if (c != current) { SetCurrent(c); Opened?.Invoke(c); }
             Changed?.Invoke();
         }
+        public static event Action<Chat> Opened;
+        /// The chat of the FlexLab AI window in use (several windows can show their own chats): "Fix this", a commit message and
+        /// the lines FlexLab itself writes go there.
+        public static void SetCurrent(Chat c)
+        {
+            if (c == null || c == current) return;
+            current = c;
+            try { Directory.CreateDirectory(Dir); File.WriteAllText(CurrentFile, c.id); } catch { }
+        }
+        /// A window's chat by its id. A new empty chat isn't on disk: after a script reload it is that new chat again. Deleted: null.
+        public static Chat Get(string id) => string.IsNullOrEmpty(id) || deleted.Contains(id) ? null : All.TryGetValue(id, out var c) ? c : Create(id);
+        static readonly HashSet<string> deleted = new();
+        /// A window's list, newest first: an empty chat shows only in the window that shows it.
+        public static List<Chat> ChatsFor(Chat shown) => All.Values.Where(c => !c.archived && (!c.Empty || c == shown)).OrderByDescending(c => c.updated).ToList();
         /// New chat (the "+" button). If the open chat is still empty, it already is the new one.
-        public static Chat NewChat() { if (Current.Empty) return Current; var c = Create(); Open(c); return c; }
+        public static Chat NewChat() { var c = NewChat(Current); Open(c); return c; }
+        /// A new chat for a window that shows `from` (null: a new window): `from` itself if it is still empty.
+        public static Chat NewChat(Chat from) => from != null && from.Empty ? from : Create();
         public static void NewConversation() => NewChat();
 
         // ── fork from a message, rewind, edit — like Claude Code. The original conversation's transcript is never changed:
@@ -480,26 +441,105 @@ namespace FlexLab.Live
         }
 
         /// Rewind to before the request of line `me`: the chat and its conversation go back (a new conversation copied up to there),
-        /// the request's text goes back into the input; with files — the project too.
+        /// the request's text goes back into the input; with files — what that request changed is taken back first (UndoRequest).
         public static string Rewind(Chat chat, int me, bool files)
         {
+            if (files) return UndoRequest(chat, me);
             if (chat == null || BusyIn(chat)) return "can't rewind while the agent is working";
             var l = chat.lines[me];
             bool earlier = chat.lines.Take(me).Any(x => x.kind == Kind.Me && !x.queued);
             string session = null;
             if (!string.IsNullOrEmpty(chat.session) && earlier && (session = CopyBefore(chat, me)) == null) return "couldn't find that point in the conversation";
-            string reverted = null;
-            if (files && l.checkpoint != null)
-            {
-                reverted = Autosave.RevertTo(l.checkpoint);
-                if (reverted.StartsWith("leave Play") || reverted.StartsWith("couldn't") || reverted.StartsWith("the project isn't")) return reverted;
-            }
             if (RunOf(chat) is Run run) { Kill(run); Forget(run); SaveRuns(); }   // its process holds the old conversation
             chat.session = session; if (session == null) chat.facts = null;
             chat.lines.RemoveRange(me, chat.lines.Count - me); chat.ctx = 0;
-            if (reverted != null) Add(chat, Kind.Done, "↶ " + reverted);
             Save(chat);
             Unsent = l.text;
+            Changed?.Invoke();
+            return null;
+        }
+
+        /// The request a chat works on now (its last message that started work), and its title — for RequestChanges.
+        /// By the Claude Code session (hooks) or by the chat id (the `run` tool). (null, 0, null) when there is none.
+        public static (string chat, long req, string title) RequestOf(string session, string chatId)
+        {
+            Chat c = null;
+            if (!string.IsNullOrEmpty(chatId)) All.TryGetValue(chatId, out c);
+            if (c == null && !string.IsNullOrEmpty(session)) c = All.Values.FirstOrDefault(x => x.session == session && Runs.ContainsKey(x.id));
+            if (c == null && string.IsNullOrEmpty(session) && string.IsNullOrEmpty(chatId))
+            {   // a `run` the editor itself carried over a script reload: the one chat at work, if there is just one
+                var working = Runs.Values.Where(r => r.working).ToList();
+                if (working.Count == 1) All.TryGetValue(working[0].chat, out c);
+            }
+            var me = c?.lines.FindLast(x => x.kind == Kind.Me && !x.queued && !x.midRun);
+            return me == null ? (null, 0, null) : (c.id, me.ticks, (me.text ?? "").Split('\n')[0]);
+        }
+
+        /// Answers for UndoRequest's dialog without showing it (tests): 0 undo, 1 cancel, 2 undo and overwrite the conflicting files.
+        public static int? UndoAnswer;
+
+        /// Rewind of one request: what FlexLab AI changed for the message at `me` — files it edited or made, scene and asset
+        /// changes of its `run` calls — is taken back as a reverse patch (RequestChanges): the person's later edits, other chats'
+        /// changes and later requests' changes elsewhere in those files stay. One confirmation lists what goes. The last request
+        /// of the chat: the conversation goes back to before it too and its text returns to the input (like Edit); an earlier
+        /// one: the conversation stays (the later requests are still there and their work stays) and the agent is told next time.
+        /// In Play: the Play FlexLab AI entered is left first; the person's own Play — "leave Play first".
+        public static string UndoRequest(Chat chat, int me)
+        {
+            if (chat == null || me < 0 || me >= chat.lines.Count) return null;
+            if (BusyIn(chat)) return "can't rewind while the agent is working in this chat";
+            var l = chat.lines[me];
+            if (EditorApplication.isPlayingOrWillChangePlaymode)
+            {
+                if (!SessionState.GetBool(AgentPlay.AgentPlayKey, false)) return "Leave Play first, then Rewind (scenes and scripts go back outside Play).";
+                Add(chat, Kind.Step, "leaving the Play FlexLab AI started, then rewinding");
+                EditorApplication.ExitPlaymode();
+                var id = chat.id; var ticks = l.ticks;
+                void After()
+                {
+                    if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling || EditorApplication.isUpdating) return;
+                    EditorApplication.update -= After;
+                    if (!All.TryGetValue(id, out var c)) return;
+                    var at = c.lines.FindIndex(x => x.ticks == ticks && x.kind == Kind.Me);
+                    if (at >= 0 && UndoRequest(c, at) is string err) Say(err);
+                }
+                EditorApplication.update += After;
+                return null;
+            }
+            bool last = !chat.lines.Skip(me + 1).Any(x => x.kind == Kind.Me && !x.queued && !x.midRun);
+            var log = RequestChanges.Of(l.ticks);
+            var plan = log != null ? RequestChanges.PlanUndo(log) : new List<RequestChanges.Plan>();
+            var todo = plan.Where(p => p.what != RequestChanges.Outcome.Nothing).ToList();
+            bool conflicts = todo.Any(p => p.what is RequestChanges.Outcome.Conflict or RequestChanges.Outcome.Kept);
+            var ask = Short((l.text ?? "").Split('\n')[0], 70);
+            string msg = todo.Count == 0
+                ? (log == null ? "FlexLab has no record of file changes for this message (it was sent before Rewind recorded them, or it changed nothing).\n\n"
+                               : "Nothing of this request is left to undo — its changes are gone already.\n\n")
+                : "These changes of FlexLab AI go back:\n" + RequestChanges.Describe(todo) +
+                  "\nYour own edits, other chats' and later requests' changes elsewhere in these files stay.\n\n";
+            msg += last ? "Then the chat goes back to before this message, and its text returns to the input to edit."
+                        : "The chat stays as it is (later requests are still there); FlexLab AI is told what was undone.";
+            int answer = UndoAnswer ?? (conflicts
+                ? EditorUtility.DisplayDialogComplex("Rewind “" + ask + "”?", msg + "\n\n“Undo all” also puts the conflicting files back to before this request — the later edits in them are lost.", "Undo", "Cancel", "Undo all")
+                : EditorUtility.DisplayDialog("Rewind “" + ask + "”?", msg, todo.Count == 0 && !last ? "OK" : "Rewind", "Cancel") ? 0 : 1);
+            if (answer == 1 || (todo.Count == 0 && !last)) return null;
+            string said = null;
+            if (todo.Count > 0) said = RequestChanges.Apply(log, plan, overwrite: answer == 2);
+            bool clean = log == null || log.undone || todo.Count == 0;
+            if (last && clean)
+            {   // like Edit: the conversation goes back too, the message returns to the input
+                var earlierUndos = chat.lines.Skip(me + 1).Where(x => x.kind == Kind.Done && (x.text ?? "").StartsWith("↶ Rewind of")).Select(x => x.text).ToList();   // rewinds of earlier requests stay told
+                var err = Rewind(chat, me, false);
+                if (err != null) { if (said != null) Add(chat, Kind.Done, "↶ " + said); return err; }
+                foreach (var t in earlierUndos) Add(chat, Kind.Done, t);
+                if (said != null) Add(chat, Kind.Done, "↶ " + said);
+            }
+            else if (said != null)
+            {
+                Add(chat, Kind.Done, "↶ Rewind of “" + ask + "”: " + said);
+                RequestChanges.Note(chat.id, "(The person rewound your earlier request “" + ask + "” in this chat, so its file and scene changes are taken back: " + said +
+                    " Read the files again before changing them; don't redo that work unless asked.)");
+            }
             Changed?.Invoke();
             return null;
         }
@@ -540,7 +580,7 @@ namespace FlexLab.Live
         {
             if (c == null || BusyIn(c)) return;
             try { var f = FileOf(c); if (File.Exists(f)) File.Delete(f); } catch { }
-            All.Remove(c.id);
+            All.Remove(c.id); deleted.Add(c.id);
             foreach (var x in All.Values.Where(x => x.parent == c.id).ToList()) { x.parent = null; Save(x); }   // its forks stay, as top-level chats
             if (current == c) { current = null; Open(All.Values.OrderByDescending(x => x.updated).FirstOrDefault() ?? Create()); }
             Changed?.Invoke();
@@ -591,13 +631,16 @@ namespace FlexLab.Live
 
         /// Ask the agent in the open chat. It works in the project folder; the rules come from the project's CLAUDE.md (FlexLab section).
         /// While the agent works in this chat, the message waits and goes right after (like a clarification).
-        public static void Ask(string text, List<string> files = null)
+        public static void Ask(string text, List<string> files = null) => Ask(Current, text, files);
+        /// Ask the agent in this chat (the one a window shows, the one a question card belongs to).
+        public static void Ask(Chat chat, string text, List<string> files = null)
         {
             files ??= new List<string>();
             if (string.IsNullOrWhiteSpace(text) && files.Count == 0) return;
-            var chat = Current;
+            chat ??= Current;
             if (Problem != null) { Add(chat, Kind.Error, Problem); return; }
             Add(chat, Kind.Me, text, files);
+            AgentSuggest.NewTurn(chat.id);
             if (BusyIn(chat))
             {
                 chat.lines[chat.lines.Count - 1].midRun = true;   // part of the request at work: no fork/rewind point of its own   // it is working on this chat: the message reaches it now, in the middle of the work, like typing into Claude Code
@@ -690,7 +733,7 @@ namespace FlexLab.Live
             Directory.CreateDirectory(Dir);
             var root = Path.GetFullPath(".");
             var model = Model == "auto" ? "opus" : Model;   // Auto = the strongest model: a short ask is often a new mechanic too
-            var setup = model + "|" + Effort + "|" + FullAccess;
+            var setup = model + "|" + Effort + "|" + FullAccess + (AgentSuggest.Flag ? "|suggest" : "");
             var run = RunOf(chat);
             if (run != null && Alive(run) && run.setup == setup)
             {   // its process is still there (the chat was used a moment ago): the request goes straight into it
@@ -722,9 +765,9 @@ namespace FlexLab.Live
                 args.AddRange(new[] { "--permission-mode", "acceptEdits",
                     "--strict-mcp-config", "--mcp-config", flexMcp,
                     "--permission-prompt-tool", AgentPermission.ToolName,   // anything else: a card in the chat (Allow / Allow for this chat / Deny)
-                    "--allowedTools", "Read,Edit,Write,MultiEdit,Glob,Grep,TodoWrite,Task,WebSearch,WebFetch,Skill,mcp__flexlab,Bash(unity:*),Bash(sleep:*),Bash(ls:*),Bash(touch:*),Bash(grep:*),Bash(mkdir:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*)" });
+                    "--allowedTools", "Read,Edit,Write,Glob,Grep,TodoWrite,Task,WebSearch,WebFetch,Skill,mcp__flexlab,Bash(unity:*),Bash(sleep:*),Bash(ls:*),Bash(touch:*),Bash(grep:*),Bash(mkdir:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*)" });
             // scene/asset files are never edited as text (Unity has them open) — blocked, not only asked; scene files aren't read either
-            args.Add("--disallowedTools"); args.Add(string.Join(",", new[] { "unity", "prefab", "mat", "asset", "controller", "anim" }.SelectMany(x => new[] { $"Edit(**/*.{x})", $"Write(**/*.{x})", $"MultiEdit(**/*.{x})" }).Concat(new[] { "Read(**/*.unity)", "Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh repo sync:*)" })
+            args.Add("--disallowedTools"); args.Add(string.Join(",", new[] { "unity", "prefab", "mat", "asset", "controller", "anim" }.SelectMany(x => new[] { $"Edit(**/*.{x})", $"Write(**/*.{x})" }).Concat(new[] { "Read(**/*.unity)", "Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh repo sync:*)" })
                 .Concat(new[] { "CronCreate", "CronDelete", "CronList", "RemoteTrigger", "ScheduleWakeup", "Artifact", "ArtifactComments", "ArtifactData", "DesignSync", "PushNotification", "Workflow", "EnterWorktree", "ExitWorktree", "NotebookEdit" })));
             // the FlexLab rules go with every run — they work even if nobody copied them into CLAUDE.md
             if (RulesFile() is string rules)
@@ -746,14 +789,15 @@ namespace FlexLab.Live
                 }.ToString(Newtonsoft.Json.Formatting.None)));
             }
             if (Array.IndexOf(Efforts, Effort) >= 0) { args.Add("--effort"); args.Add(Effort); }
+            if (setup.EndsWith("|suggest")) args.Add("--prompt-suggestions");   // after each turn: a guess at the next request, for the input (AgentSuggest)
             // commits are the person's: no "Co-Authored-By: Claude" or "Generated with Claude" lines
             var settings = new JObject { ["includeCoAuthoredBy"] = false, ["attribution"] = new JObject { ["commit"] = "", ["pr"] = "" } };
             // two chats at once never change one file: before each edit Claude Code asks this editor (a hook) whether another chat holds it
             if (AgentMcp.HookCommand() is string hook)
-                settings["hooks"] = new JObject { ["PreToolUse"] = new JArray { new JObject { ["matcher"] = "Edit|Write|MultiEdit|NotebookEdit|Bash",
+                settings["hooks"] = new JObject { ["PreToolUse"] = new JArray { new JObject { ["matcher"] = "Edit|Write|NotebookEdit|Bash",
                     ["hooks"] = new JArray { new JObject { ["type"] = "command", ["command"] = hook } } } },
                     // in Play a saved .cs is compiled at once: its errors come back with the write, not at the next check
-                    ["PostToolUse"] = new JArray { new JObject { ["matcher"] = "Edit|Write|MultiEdit",
+                    ["PostToolUse"] = new JArray { new JObject { ["matcher"] = "Edit|Write|Bash",
                     ["hooks"] = new JArray { new JObject { ["type"] = "command", ["command"] = hook } } } } };
             args.Add("--settings"); args.Add(Cfg("settings", settings.ToString(Newtonsoft.Json.Formatting.None)));
             if (!string.IsNullOrEmpty(chat.session)) { args.Add("--resume"); args.Add(chat.session); if (chat.fork) { args.Add("--fork-session"); chat.fork = false; } }
@@ -773,10 +817,7 @@ namespace FlexLab.Live
                               : feed + " | { " + claude + "; echo '" + ExitLine + "' >> " + Q(outp) + "; }";
             var psi = windows ? new ProcessStartInfo("cmd.exe", "/c \"" + cmd + "\"") : new ProcessStartInfo("/bin/sh", "-c " + Q(cmd));
             psi.WorkingDirectory = root; psi.UseShellExecute = false; psi.CreateNoWindow = true;
-            if (!windows)
-            {
-                psi.EnvironmentVariables["PATH"] = ShellPath();
-            }
+            psi.EnvironmentVariables["PATH"] = ShellPath();
             psi.EnvironmentVariables["DISABLE_AUTOUPDATER"] = "1"; SubscriptionOnly(psi);
             psi.EnvironmentVariables["MCP_TIMEOUT"] = "15000";   // an MCP server that doesn't answer must not hold the run
             // FlexLab never pushes (the owner's rule): even a push hidden in a script goes to an address that doesn't exist
@@ -803,7 +844,7 @@ namespace FlexLab.Live
             var scene = UnityEditor.SceneManagement.EditorSceneManager.GetActiveScene();
             var facts = ProjectFacts.Describe();
             var around = ProjectFacts.Around(text);   // per request: never part of the facts diffed between requests
-            var request ="Request: " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : SkillAsk(text)) +
+            var request = RequestChanges.TakeNote(chat?.id) + "Request: " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : SkillAsk(text)) +
                 (BigHelpers ? "\n(If this is a big new mechanic or system of several files, or several separate parts, do it in parallel: after reading the rules, " +
                     "write the contract to Library/FlexLabLive/agent/plan.md — the files, each class's public members and who " +
                     "calls what, how it attaches to the scene, the requirements each part must meet. In ONE message start one flexlab-helper per part but one " +
@@ -1005,7 +1046,9 @@ namespace FlexLab.Live
         {
             if (read) ReadNew(run);
             AgentMcp.Release(run.chat);   // its files are free for the other chats
+            if (!Runs.Values.Any(r => r.working && r != run)) AgentGate.Release();   // Unity's refresh, held while the project didn't compile
             All.TryGetValue(run.chat, out var chat);
+            try { var (_, req, _) = RequestOf(null, run.chat); RequestChanges.End(req); } catch (Exception e) { Debug.LogWarning("[flexlab] request changes: " + e.Message); }
             run.working = false;
             // the Play FlexLab AI entered for its checks ends with its request (the person's own Play stays): no idle game loading the machine
             if (EditorApplication.isPlaying && SessionState.GetBool(AgentPlay.AgentPlayKey, false) && !Runs.Values.Any(r => r.working && r != run))
@@ -1164,7 +1207,15 @@ namespace FlexLab.Live
                     foreach (var c in ev["message"]?["content"] as JArray ?? new JArray())
                         if ((string)c["type"] == "tool_result" && chat != null) StepResult(chat, (string)c["tool_use_id"], c["content"], (bool?)c["is_error"] == true);
                     break;
+                case "prompt_suggestion":
+                    // Claude Code's guess at the next request (comes a second or two after the turn): grey in the empty input
+                    if (!run.working && AgentSuggest.Got(run.chat, (string)ev["suggestion"])) { SendJson(run, AgentSuggest.CostRequest()); Changed?.Invoke(); }
+                    break;
+                case "control_response":
+                    if (AgentSuggest.CostAnswer(run.chat, ev)) Changed?.Invoke();
+                    break;
                 case "result":
+                    AgentSuggest.Result(run.chat, ev);
                     if (chat != null && ev["modelUsage"] is JObject mu0)
                         foreach (var kv in mu0) if ((int?)kv.Value?["contextWindow"] is int cw0 && cw0 > 0) { chat.ctxMax = cw0; EditorPrefs.SetInt("FlexLab.Live.CtxWindow." + Model, cw0); }
                     if (!run.working) break;   // the request was finished at its answer, or a background helper's own result after it
@@ -1406,12 +1457,52 @@ namespace FlexLab.Live
         }
     }
 
-    public class LiveAgentWindow : EditorWindow
+    public class LiveAgentWindow : EditorWindow, IHasCustomMenu
     {
-        string input = ""; Vector2 scroll, sideScroll; bool focusInput, stick = true; string sig = ""; double lastPaint;
+        [SerializeField] string input = ""; Vector2 scroll, sideScroll; bool focusInput, stick = true; string sig = ""; double lastPaint;
         string renaming, renameText = ""; readonly HashSet<string> expanded = new();
-        readonly List<string> attach = new(); bool dragging;
+        [SerializeField] List<string> attach = new(); bool dragging;   // the draft and its attachments stay over a script reload
         static readonly Dictionary<string, Texture2D> thumbs = new();
+        // Several FlexLab AI windows can be open (docked top and bottom, say), each with its own chat, input, attachments,
+        // scroll and list. Saved with the window (the layout, a script reload): the chat it shows and whether its list is open.
+        [SerializeField] string chatId;
+        [SerializeField] bool chatsOpen, chatsOpenSet;
+        [SerializeField] bool extra;   // opened by "New window" (FlexLab AI's own Open() leaves it where it is)
+        /// The window the person used last: a chat opened by code (a fork, say) shows there.
+        static LiveAgentWindow lastUsed;
+        /// The chat this window shows (a deleted or archived one: the chat in use instead).
+        LiveAgent.Chat Chat
+        {
+            get
+            {
+                var c = LiveAgent.Get(chatId);
+                if (c == null || c.archived) { c = LiveAgent.Current; if (c.archived) c = LiveAgent.ChatsFor(null).FirstOrDefault() ?? LiveAgent.NewChat(null); }
+                chatId = c.id;
+                return c;
+            }
+        }
+        /// Show a chat here (the one shown before goes if it is empty and no other window shows it).
+        void ShowChat(LiveAgent.Chat c)
+        {
+            var was = LiveAgent.Get(chatId);
+            chatId = c.id; lastUsed = this;
+            LiveAgent.Open(c, was);
+            Repaint();
+        }
+        /// Some open FlexLab AI window shows this chat.
+        public static bool Shows(string id) => Resources.FindObjectsOfTypeAll<LiveAgentWindow>().Any(w => w && w.chatId == id);
+        void Opened(LiveAgent.Chat c) { if (lastUsed == this || lastUsed == null && Resources.FindObjectsOfTypeAll<LiveAgentWindow>().Length == 1) { chatId = c.id; Repaint(); } }
+        void OnFocus() { lastUsed = this; LiveAgent.SetCurrent(Chat); }
+
+        public void AddItemsToMenu(GenericMenu menu) => menu.AddItem(new GUIContent("New window"), false, NewWindow);
+        /// One more FlexLab AI window with its own new chat, as a tab beside this one: drag its tab to the top or bottom to see both.
+        void NewWindow()
+        {
+            var w = CreateWindow<LiveAgentWindow>("FlexLab AI", typeof(LiveAgentWindow));
+            w.extra = true; w.chatId = LiveAgent.NewChat(null).id; w.chatsOpen = false; w.chatsOpenSet = true;
+            w.titleContent = new GUIContent(" FlexLab AI", TubeTab); w.minSize = new Vector2(280, 300);
+            w.focusInput = true; lastUsed = w; w.Repaint();
+        }
         static bool SidebarOn { get => EditorPrefs.GetBool("FlexLab.Live.AgentSidebar", true); set => EditorPrefs.SetBool("FlexLab.Live.AgentSidebar", value); }
         const float Header = 40, SideW = 210, MaxW = 760, SideMin = 160, ChatMin = 320, SlideTime = 0.16f;
         // The chat list slides in and out (like the browser FlexLab's list): it keeps its width, and the chat moves aside.
@@ -1451,7 +1542,9 @@ namespace FlexLab.Live
                     Box(new Rect(sw - 1.5f, 0, 3, H), new Color(accent.r, accent.g, accent.b, hot ? 0.9f : 0.5f), 0); break;
             }
         }
-        void ShowChats(bool on) { drawer = on; Repaint(); }
+        // the list's own button and the chat header's open and close it in either mode (the mode of the last drawn frame)
+        bool narrowNow;
+        void ShowChats(bool on) { if (narrowNow) drawer = on; else chatsOpen = SidebarOn = on; Repaint(); }
 
         public static void Open()
         {
@@ -1459,14 +1552,18 @@ namespace FlexLab.Live
             // a lost floating window (e.g. after the package was reinstalled) — close it and open a new one docked next to the Inspector
             if (inspector != null && HasOpenInstances<LiveAgentWindow>())
                 foreach (var old in Resources.FindObjectsOfTypeAll<LiveAgentWindow>())
-                    if (!old.docked) { try { old.Close(); } catch { DestroyImmediate(old); } }   // a window with no place on screen can't Close()
+                    if (!old.docked && !old.extra) { try { old.Close(); } catch { DestroyImmediate(old); } }   // a window with no place on screen can't Close()
             var w = inspector != null ? GetWindow<LiveAgentWindow>("FlexLab AI", true, inspector) : GetWindow<LiveAgentWindow>("FlexLab AI", true);
             w.titleContent = new GUIContent(" FlexLab AI", TubeTab); w.minSize = new Vector2(280, 300);
             w.focusInput = true;
         }
 
-        void OnEnable() { FlexUpdate.CheckSoon(); FlexUpdate.Changed += Repaint; LiveAgent.Changed += Repaint; ScenePins.Changed += Repaint; FlexDictation.Changed += OnDictation; Selection.selectionChanged += SelectionChanged; wantsMouseMove = true; titleContent = new GUIContent(" FlexLab AI", TubeTab); }
-        void OnDisable() { FlexUpdate.Changed -= Repaint; LiveAgent.Changed -= Repaint; ScenePins.Changed -= Repaint; FlexDictation.Changed -= OnDictation; Selection.selectionChanged -= SelectionChanged; }
+        void OnEnable()
+        {
+            FlexUpdate.CheckSoon(); FlexUpdate.Changed += Repaint; LiveAgent.Changed += Repaint; LiveAgent.Opened += Opened; ScenePins.Changed += Repaint; FlexDictation.Changed += OnDictation; Selection.selectionChanged += SelectionChanged; wantsMouseMove = true; titleContent = new GUIContent(" FlexLab AI", TubeTab);
+            if (!chatsOpenSet) { chatsOpen = SidebarOn; chatsOpenSet = true; }   // a window from before: the list as it was
+        }
+        void OnDisable() { FlexUpdate.Changed -= Repaint; LiveAgent.Changed -= Repaint; LiveAgent.Opened -= Opened; ScenePins.Changed -= Repaint; FlexDictation.Changed -= OnDictation; Selection.selectionChanged -= SelectionChanged; if (lastUsed == this) lastUsed = null; if (dictWindow == this) dictWindow = null; }
 
         /// Hierarchy / Scene / Project right-click → "Add to FlexLab AI": the selection goes into the message.
         [MenuItem("CONTEXT/Component/Add to FlexLab AI")]
@@ -1496,6 +1593,7 @@ namespace FlexLab.Live
         {
             Init();
             var e = Event.current;
+            if ((e.type == EventType.MouseDown || e.type == EventType.KeyDown) && lastUsed != this) { lastUsed = this; LiveAgent.SetCurrent(Chat); }
             // files and folders dropped from Finder / Explorer / the Project window → attached
             var dropObjs = DragAndDrop.objectReferences.OfType<GameObject>().Where(g => g.scene.IsValid()).ToList();   // from Hierarchy
             var dropComps = DragAndDrop.objectReferences.OfType<Component>().Where(c => c && c.gameObject.scene.IsValid()).ToList();   // a component header from the Inspector
@@ -1535,7 +1633,8 @@ namespace FlexLab.Live
         void Body()
         {
             var e = Event.current;
-            if (LiveAgent.Unsent is string back && back.Length > 0) { LiveAgent.Unsent = null; input = input.Length == 0 ? back : input + "\n" + back; releaseInput = true; }
+            // a rewound request's text goes back into the input of the window it was rewound in
+            if (LiveAgent.Unsent is string back && back.Length > 0 && (lastUsed == this || lastUsed == null)) { LiveAgent.Unsent = null; input =input.Length == 0 ? back : input + "\n" + back; releaseInput = true; }
             if (e.type == EventType.MouseMove || e.type == EventType.MouseLeaveWindow) Repaint();
             if (Paint) lastPaint = EditorApplication.timeSinceStartup;
             float W = position.width, H = position.height;
@@ -1561,11 +1660,12 @@ namespace FlexLab.Live
             if (problem != null) { Setup(new Rect(0, 0, W, H), problem); return; }
 
             var e = Event.current;
-            // Wide: the list stands left of the chat; the chat keeps its text width and only moves aside while the list slides.
-            // Narrow (no room for both): the chat takes the window and the list slides in over it.
-            bool narrow = true;   // the list always slides in over the chat and closes by its button, a click outside or Esc (owner: never push the chat aside)
+            // Room for both: the list slides in from the left and pushes the chat right, like a wall moving (it never covers the
+            // chat); closed, the chat takes the full width again. The chat keeps its text width and only moves aside while it slides.
+            // Too narrow for both: the chat takes the window and the list slides in over it until a chat is picked (click outside, Esc).
+            bool narrow = narrowNow = W < SideMin + ChatMin;
             if (!narrow) drawer = false;
-            bool open = narrow ? drawer : SidebarOn;
+            bool open = narrow ? drawer : chatsOpen;
             float sw = narrow ? Mathf.Min(SideWidth(W), W - 48) : SideWidth(W);
             float p = Slide(open);
             var sideR = new Rect(-(1 - p) * sw, 0, sw, H);
@@ -1573,22 +1673,23 @@ namespace FlexLab.Live
             // the divider takes its clicks before the list and the chat under it
             int divId = GUIUtility.GetControlID(FocusType.Passive);
             var handle = new Rect(sw - 4, 0, 8, H);
-            bool divOn = p >= 1;
+            bool divOn = !narrow && p >= 1;
             if (divOn && e.type != EventType.Repaint) Divider(divId, handle, sw, W, H);
 
-            // the chat doesn't take clicks under the list
-            var type = e.type;
-            bool block = p > 0 && (e.isMouse || type == EventType.ScrollWheel) && GUIUtility.hotControl == 0 && (narrow || sideR.Contains(e.mousePosition));
-            if (block) e.type = EventType.Used;
+            // the chat doesn't take clicks under the list: for the chat the pointer is far away. The event keeps its type — a
+            // control's id counts the controls drawn before it, and a chat drawn for a "Used" press made other ids than for the
+            // release, so the list's own buttons ("+", hide) got one id on the press and another on the release and never fired
+            var mouse = e.mousePosition;
+            bool block = p > 0 && (e.isMouse || e.type == EventType.ScrollWheel || e.type == EventType.ContextClick) && GUIUtility.hotControl == 0 && (narrow || sideR.Contains(mouse));
+            // over the chat, a press outside the list closes it (decided before the chat draws: the chat's fields take the press)
+            bool outside = narrow && p > 0 && e.type == EventType.MouseDown && !sideR.Contains(mouse);
+            if (block) e.mousePosition = new Vector2(-100000, -100000);
             float x = narrow ? 0 : p * sw;
             wrapW = !narrow && Sliding ? W - sw : 0;
-            try { Main(new Rect(x, 0, W - x, H), open && !narrow); } finally { wrapW = 0; if (block) e.type = type; }
+            try { Main(new Rect(x, 0, W - x, H), open && !narrow); } finally { wrapW = 0; if (block) e.mousePosition = mouse; }
+            if (outside) { drawer = false; e.Use(); }
             if (p <= 0) return;
-            if (narrow)
-            {
-                Box(new Rect(0, 0, W, H), new Color(0, 0, 0, 0.35f * p), 0);
-                if (e.type == EventType.MouseDown && !sideR.Contains(e.mousePosition)) { drawer = false; e.Use(); }
-            }
+            if (narrow) Box(new Rect(0, 0, W, H), new Color(0, 0, 0, 0.35f * p), 0);
             Sidebar(sideR, narrow);
             Box(new Rect(sideR.xMax - 1, 0, 1, H), line, 0);
             if (divOn && e.type == EventType.Repaint) Divider(divId, handle, sw, W, H);
@@ -1605,7 +1706,7 @@ namespace FlexLab.Live
 
             var archivedCount = LiveAgent.Archived.Count;
             if (showArchived && archivedCount == 0) showArchived = false;
-            var chats = showArchived ? LiveAgent.Archived : LiveAgent.Chats;
+            var cur = Chat; var chats = showArchived ? LiveAgent.Archived : LiveAgent.ChatsFor(cur);
             const float rowH = 48;
             float foot = archivedCount > 0 ? 34 : 0;
             var area = new Rect(r.x, Header + 2, r.width, r.height - Header - 2 - foot);
@@ -1617,7 +1718,6 @@ namespace FlexLab.Live
                 GUI.Label(new Rect(fr.x + 10, fr.y, fr.width - 10, fr.height), showArchived ? "←  Back to chats" : $"Archived ({archivedCount})", fs);
                 if (e.type == EventType.MouseDown && e.button == 0 && fh) { showArchived = !showArchived; sideScroll = Vector2.zero; e.Use(); }
             }
-            var cur = LiveAgent.Current;
             var rows = TreeRows(chats, cur);
             // like Claude Code's session list: a chat is a full row (title, date); its forks are plain one-line rows indented under it
             // (a fork of a fork one more step), and the chat has a chevron on the right, next to "···", to fold them
@@ -1633,7 +1733,7 @@ namespace FlexLab.Live
                 var row = new Rect(6 + rows[i].depth * Indent, ry, vw - 12 - rows[i].depth * Indent, rh - 4); ry += rh;
                 bool hov = Over(row), selected = c == cur && !showArchived, running = LiveAgent.BusyIn(c);
                 Box(row, selected ? sel : hov ? hover : Color.clear, 8);
-                float right = (running ? 18 : hov ? 30 : 6) + (rows[i].kids ? 24 : 0);
+                float right = (running || NeedsYou(c) && !hov ? 20 : hov ? 30 : 6) + (rows[i].kids ? 24 : 0);
                 if (rows[i].kids)
                 {   // fold / unfold its forks
                     var chev = new Rect(row.xMax - (running || hov ? 54 : 30), row.y + (child ? 4 : 9), 22, 22);
@@ -1669,8 +1769,9 @@ namespace FlexLab.Live
                     }
                 }
                 else GUI.Label(new Rect(row.x + 10, row.y + (child ? 5 : 7), row.width - 10 - right, 17), Fit(title, ts, row.width - 10 - right), ts);
-                if (!child) GUI.Label(new Rect(row.x + 10, row.y + 25, row.width - 10 - right, 14), running ? (LiveAgent.Now ?? "working") + "…" : When(c.updated), sSideSub);
+                if (!child) GUI.Label(new Rect(row.x + 10, row.y + 25, row.width - 10 - right, 14), running ? (LiveAgent.NowIn(c) ?? "working") + "…" : When(c.updated), sSideSub);
                 if (running) { float a = 0.55f + 0.45f * Mathf.Sin((float)EditorApplication.timeSinceStartup * 5); Box(new Rect(row.xMax - 14, row.y + (child ? 10 : 12), 7, 7), new Color(accent.r, accent.g, accent.b, a), 3.5f); }
+                else if (!hov && NeedsYou(c)) Box(new Rect(row.xMax - 16, row.y + (child ? 9 : 11), 9, 9), accent, 4.5f);   // waits for the person: a steady accent dot
 
                 if (e.type == EventType.MouseDown && hov && renaming != c.id)
                 {
@@ -1678,7 +1779,7 @@ namespace FlexLab.Live
                     else if (e.button == 0)
                     {
                         if (e.clickCount == 2) { renaming = c.id; renameText = c.Title; }
-                        else { LiveAgent.Open(c); stick = true; if (full) drawer = false; focusInput = true; }
+                        else { ShowChat(c); stick = true; if (full) drawer = false; focusInput = true; }
                         e.Use();
                     }
                 }
@@ -1753,7 +1854,7 @@ namespace FlexLab.Live
             m.ShowAsContext();
         }
 
-        void NewChat() { LiveAgent.NewChat(); input = ""; stick = true; focusInput = true; GUI.FocusControl(null); }
+        void NewChat() { ShowChat(LiveAgent.NewChat(Chat)); input = ""; stick = true; focusInput = true; GUI.FocusControl(null); }
 
         static string When(long ticks)
         {
@@ -1769,10 +1870,17 @@ namespace FlexLab.Live
 
         void Main(Rect r, bool sideOn)
         {
-            var chat = LiveAgent.Current;
+            var chat = Chat;
+            // shown here while Unity is in front: this chat's question or permission card counts as seen
+            if (Paint && UnityEditorInternal.InternalEditorUtility.isApplicationActive) MarkSeen(chat);
             // header
             float tx = r.x + 16;
-            if (!sideOn) { if (IconButton(new Rect(r.x + 8, 8, 26, 26), IconSidebar, "Show chats")) ShowChats(true); tx = r.x + 42; }
+            if (!sideOn)
+            {
+                if (IconButton(new Rect(r.x + 8, 8, 26, 26), IconSidebar, "Show chats")) ShowChats(true);
+                if (anyWaits && LiveAgent.ChatsFor(chat).Any(c => c != chat && NeedsYou(c))) Box(new Rect(r.x + 27, 9, 8, 8), accent, 4);   // another chat waits for you
+                tx = r.x + 42;
+            }
             GUI.Label(new Rect(tx, 0, r.xMax - 72 - tx, Header), Fit(chat.Title, sTitle, r.xMax - 72 - tx), sTitle);
             var commit = new Rect(r.xMax - 64, 8, 26, 26);
             if (IconButton(commit, IconCommit, FlexGit.CanSave ? "Commit to git (no push)" : "Commit to git — only the host can in a room")) PopupWindow.Show(commit, new CommitPopup());
@@ -1826,8 +1934,10 @@ namespace FlexLab.Live
                     case LiveAgent.Kind.Ai:
                     {
                         var (body, q, opts) = Question(l.text);
-                        bool live = q != null && i == lines.Count - 1 - lines.Skip(i + 1).Count(x => x.kind == LiveAgent.Kind.Done) && !busyHere;   // the last answer — the card is clickable
-                        float h = (body.Length > 0 ? sText.CalcHeight(new GUIContent(body), cw - 24) : 0) + (q != null ? CardH(q, opts, cw - 24) + (body.Length > 0 ? 8 : 0) : 0);
+                        // the latest answer, not answered yet — the card is clickable (a step or the time line after it doesn't
+                        // turn it off; if the agent still works, the answer reaches it right away, like a message typed then)
+                        bool live = q != null && !lines.Skip(i + 1).Any(x => x.kind is LiveAgent.Kind.Me or LiveAgent.Kind.Ai);
+                        float h = (body.Length > 0 ? ChatText.Height(body, cw - 24) : 0) + (q != null ? CardH(q, opts, cw - 24) + (body.Length > 0 ? 8 : 0) : 0);
                         blocks.Add(new Block { type = B.Ai, a = i, h = h, gap = 10, open = live }); break;
                     }
                     case LiveAgent.Kind.Plan:
@@ -1848,7 +1958,7 @@ namespace FlexLab.Live
             float x0 = (vw - cw) / 2;
 
             // stick to the bottom until the person scrolls up
-            var newSig = chat.id + lines.Count + LiveAgent.Now + busyHere + asks.Count;
+            var newSig = chat.id + lines.Count + LiveAgent.NowIn(chat) + busyHere + asks.Count;
             if (newSig != sig) { if (stick || !newSig.StartsWith(chat.id) || !sig.StartsWith(chat.id)) scroll.y = total; sig = newSig; }
             scroll = GUI.BeginScrollView(area, scroll, new Rect(0, 0, vw, total), false, false, GUIStyle.none, GUI.skin.verticalScrollbar);
             if (Event.current.type == EventType.ScrollWheel || Paint) stick = scroll.y >= total - area.height - 24;
@@ -1897,7 +2007,7 @@ namespace FlexLab.Live
                             if (GUI.Button(tile, GUIContent.none, GUIStyle.none)) Reveal(f);
                             fx += w + 6;
                         }
-                        if (th > 0) EditorGUI.SelectableLabel(new Rect(r.x + 12, r.y + 9 + fh, bw - 24, th), l.text, sText);
+                        if (th > 0) ChatText.Draw(new Rect(r.x + 12, r.y + 9 + fh, bw - 24, th), l.text, true);
                         if (l.queued) GUI.Label(new Rect(full.x, r.yMax + 2, full.xMax - full.x - 6, 14), "queued — goes right after the current work", new GUIStyle(sSideSub) { alignment = TextAnchor.MiddleRight });
                         else MeActions(new Rect(full.x, r.yMax + 4, full.xMax - full.x, 18), b.a, l, busyHere);
                         break;
@@ -1906,9 +2016,9 @@ namespace FlexLab.Live
                     {
                         IconTube(new Rect(full.x, y, 18, 18), accent);
                         var (body, q, opts) = Question(l.text);
-                        float th = body.Length > 0 ? sText.CalcHeight(new GUIContent(body), cw - 24) : 0;
-                        if (th > 0) EditorGUI.SelectableLabel(new Rect(full.x + 24, y, cw - 24, th), body, sText);
-                        if (q != null) Card(new Rect(full.x + 24, y + th + (th > 0 ? 8 : 0), cw - 24, CardH(q, opts, cw - 24)), q, opts, b.open);
+                        float th = body.Length > 0 ? ChatText.Height(body, cw - 24) : 0;
+                        if (th > 0) ChatText.Draw(new Rect(full.x + 24, y, cw - 24, th), body);
+                        if (q != null) Card(new Rect(full.x + 24, y + th + (th > 0 ? 8 : 0), cw - 24, CardH(q, opts, cw - 24)), q, opts, b.open, chat);
                         break;
                     }
                     case B.Plan:
@@ -1960,7 +2070,7 @@ namespace FlexLab.Live
                             EditorGUIUtility.AddCursorRect(dr, MouseCursor.Link); EditorGUIUtility.AddCursorRect(rr, MouseCursor.Link);
                             if (st != "A" && GUI.Button(dr, new GUIContent("diff", "What changed in this file"), sStep)) LiveAgent.ShowDiff(l, path);
                             if (Paint) IconRewind(new Rect(rr.x + 2, rr.y - 1, 20, 20), Over(rr) ? text : muted);
-                            if (GUI.Button(rr, new GUIContent("", "Put this file back as it was before the request"), GUIStyle.none)) LiveAgent.Say(LiveAgent.RevertFile(l, path));
+                            if (GUI.Button(rr, new GUIContent("", "Put this file back as it was before the request"), GUIStyle.none)) LiveAgent.Say(chat, LiveAgent.RevertFile(l, path));
                         }
                         break;
                     }
@@ -1975,11 +2085,11 @@ namespace FlexLab.Live
                         var g = new GUIStyle(sGlyph); g.normal.textColor = new Color(accent.r, accent.g, accent.b, 0.45f + 0.55f * Mathf.Abs(Mathf.Sin(t * 2.2f)));
                         IconTube(new Rect(full.x, y, 18, 18), g.normal.textColor);
                         // the current step is already in the step list — here only "thinking / writing" and how long it runs
-                        var now = LiveAgent.Now ?? "thinking";
+                        var now = LiveAgent.NowIn(chat) ?? "thinking";
                         var lastReal = lines.LastOrDefault(x => !x.queued);
                         if (lastReal != null && lastReal.kind == LiveAgent.Kind.Step && lastReal.text == now) now = "working";
                         var dots = new string('.', 1 + (int)(t * 2.5f) % 3);
-                        GUI.Label(new Rect(full.x + 24, y, cw - 24, 20), now + dots + "   " + LiveAgent.Elapsed, new GUIStyle(sStep) { fontSize = 12 });
+                        GUI.Label(new Rect(full.x + 24, y, cw - 24, 20), now + dots + "   " + LiveAgent.ElapsedIn(chat), new GUIStyle(sStep) { fontSize = 12 });
                         break;
                     }
                 }
@@ -2010,7 +2120,8 @@ namespace FlexLab.Live
             return (t.Substring(0, m.Index).TrimEnd(), m.Groups[1].Value.Trim(), opts);
         }
         float CardH(string q, List<string> opts, float w) => 14 + new GUIStyle(sText) { fontStyle = FontStyle.Bold }.CalcHeight(new GUIContent(q), w - 24) + 8 + opts.Count * 32 + 8;
-        void Card(Rect r, string q, List<string> opts, bool live)
+        /// The answer goes to the card's own chat (not whichever chat was opened last) and the agent goes on from it.
+        void Card(Rect r, string q, List<string> opts, bool live, LiveAgent.Chat chat)
         {
             Box(r, field, 12); Frame(r, live ? new Color(accent.r, accent.g, accent.b, 0.6f) : line, 12);
             var qs = new GUIStyle(sText) { fontStyle = FontStyle.Bold };
@@ -2025,10 +2136,98 @@ namespace FlexLab.Live
                 var os = new GUIStyle(sChip) { fontSize = 12, normal = { textColor = live ? (hov ? text : rec ? accent : text) : faint } };
                 GUI.Label(new Rect(b.x + 10, b.y, 22, b.height), (i + 1) + ".", os);
                 GUI.Label(new Rect(b.x + 30, b.y, b.width - 38, b.height), Fit(o, os, b.width - 38), os);
-                if (live && GUI.Button(b, GUIContent.none, GUIStyle.none)) { LiveAgent.Ask(o.Replace("(recommended)", "").Trim()); stick = true; GUIUtility.ExitGUI(); }
+                if (live && GUI.Button(b, GUIContent.none, GUIStyle.none)) { LiveAgent.Ask(chat, o.Replace("(recommended)", "").Trim()); stick = true; GUIUtility.ExitGUI(); }
                 y += 32;
             }
         }
+
+        // ── "needs your input": a chat whose agent ended with a question card, or a permission card waits. Until the chat is
+        // answered or opened (shown in a window while Unity is in front): an accent dot on it in the list, "FlexLab AI •" on
+        // the window tabs, and once, if Unity isn't in front, a system notification (macOS) or a taskbar flash (Windows). ──
+        static readonly Dictionary<string, (int n, long t, string key)> waitCache = new();
+        /// What this chat waits for from the person ("q:…" a question card, "p:…" a permission card), or null.
+        static string Waits(LiveAgent.Chat c)
+        {
+            if (c == null) return null;
+            var perm = AgentPermission.For(c.id);
+            if (perm.Count > 0) return "p:" + perm[0].id;
+            if (c.lines.Count == 0 || LiveAgent.BusyIn(c)) return null;
+            var last = c.lines[c.lines.Count - 1];
+            if (waitCache.TryGetValue(c.id, out var k) && k.n == c.lines.Count && k.t == last.ticks) return k.key;
+            var l = c.lines.LastOrDefault(x => x.kind is LiveAgent.Kind.Me or LiveAgent.Kind.Ai);
+            var key = l != null && l.kind == LiveAgent.Kind.Ai && Question(l.text).q != null ? "q:" + c.id + ":" + l.ticks : null;
+            waitCache[c.id] = (c.lines.Count, last.ticks, key);
+            return key;
+        }
+        static HashSet<string> seenSet, notifiedSet;
+        static HashSet<string> Keys(ref HashSet<string> set, string name) => set ??= new HashSet<string>(SessionState.GetString(name, "").Split('\n').Where(x => x.Length > 0));
+        static HashSet<string> Seen => Keys(ref seenSet, "FlexLab.Live.AgentSeen");
+        static HashSet<string> Notified => Keys(ref notifiedSet, "FlexLab.Live.AgentNotified");
+        static void SaveKeys() { SessionState.SetString("FlexLab.Live.AgentSeen", string.Join("\n", Seen.TakeLast(200))); SessionState.SetString("FlexLab.Live.AgentNotified", string.Join("\n", Notified.TakeLast(200))); }
+        /// The chat waits for the person and they haven't opened it since.
+        static bool NeedsYou(LiveAgent.Chat c) { var k = Waits(c); return k != null && !Seen.Contains(k); }
+        static void MarkSeen(LiveAgent.Chat c) { var k = Waits(c); if (k != null && Seen.Add(k)) { SaveKeys(); anyWaits = AnyWaits(); } }
+        static bool anyWaits, wasActive = true; static double nextWaitLook;
+        static bool AnyWaits() => LiveAgent.ChatsFor(null).Any(NeedsYou);
+
+        [InitializeOnLoadMethod] static void WatchWaits() { if (!Application.isBatchMode) EditorApplication.update += WaitTick; }
+        static void WaitTick()
+        {
+            var now = EditorApplication.timeSinceStartup;
+            if (now < nextWaitLook) return;
+            nextWaitLook = now + 1;
+            bool active = UnityEditorInternal.InternalEditorUtility.isApplicationActive;
+            // questions already there when the editor started aren't news: no notice for them (permission cards are)
+            bool primed = SessionState.GetBool("FlexLab.Live.AgentWaitsPrimed", false), changed = false;
+            foreach (var c in LiveAgent.ChatsFor(null))
+            {
+                var k = Waits(c); if (k == null || Seen.Contains(k)) continue;
+                if (!primed && k.StartsWith("q:")) { Seen.Add(k); changed = true; continue; }
+                if (Notified.Add(k)) { changed = true; if (!active) Notify(c, k); }
+            }
+            if (!primed) SessionState.SetBool("FlexLab.Live.AgentWaitsPrimed", true);
+            if (changed) SaveKeys();
+            anyWaits = AnyWaits();
+            var title = anyWaits ? " FlexLab AI •" : " FlexLab AI";
+            foreach (var w in Resources.FindObjectsOfTypeAll<LiveAgentWindow>())
+            {
+                if (!w) continue;
+                if (w.titleContent.text != title) { w.titleContent = new GUIContent(title, TubeTab); w.Repaint(); }
+                else if (active && !wasActive) w.Repaint();   // back in Unity: a chat shown in a window counts as opened
+            }
+            wasActive = active;
+        }
+
+        /// A notice outside Unity that doesn't take the focus: macOS — a notification; Windows — the taskbar button flashes.
+        static void Notify(LiveAgent.Chat c, string key)
+        {
+            var l = c.lines.LastOrDefault(x => x.kind == LiveAgent.Kind.Ai);
+            var what = key.StartsWith("p:") ? "asks for permission: " + AgentPermission.For(c.id).FirstOrDefault()?.title : Question(l?.text).q;
+            try
+            {
+                if (Application.platform == RuntimePlatform.OSXEditor)
+                {
+                    static string Q(string s) => "\"" + (s ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", " ") + "\"";
+                    var script = $"display notification {Q(what)} with title \"FlexLab AI\" subtitle {Q(c.Title)}";
+                    Process.Start(new ProcessStartInfo("/usr/bin/osascript", "-e " + Q(script)) { UseShellExecute = false, CreateNoWindow = true });
+                }
+                else if (Application.platform == RuntimePlatform.WindowsEditor) FlashTaskbar();
+            }
+            catch (Exception e) { Debug.LogWarning("[live] FlexLab AI: couldn't show a notice: " + e.Message); }
+        }
+#if UNITY_EDITOR_WIN
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        struct FlashInfo { public uint size; public IntPtr hwnd; public uint flags, count, timeout; }
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool FlashWindowEx(ref FlashInfo info);
+        static void FlashTaskbar()
+        {   // the taskbar button flashes until Unity comes to the front (FLASHW_TRAY | FLASHW_TIMERNOFG)
+            var h = Process.GetCurrentProcess().MainWindowHandle; if (h == IntPtr.Zero) return;
+            var info = new FlashInfo { size = (uint)System.Runtime.InteropServices.Marshal.SizeOf<FlashInfo>(), hwnd = h, flags = 2 | 12, count = 5, timeout = 0 };
+            FlashWindowEx(ref info);
+        }
+#else
+        static void FlashTaskbar() { }
+#endif
 
         // ── a permission card (full access off): what the agent wants to do, and Allow / Allow for this chat / Deny ──
         float PermitH(AgentPermission.Ask a, float w) => 10 + 20 + 6 + Mono.CalcHeight(new GUIContent(a.summary), w - 40) + 16 + 6 + 18 + 8 + 28 + 10;
@@ -2072,8 +2271,8 @@ namespace FlexLab.Live
         {
             var files = l.files ?? new List<string>();
             float fw = files.Sum(f => (FlexSystem.IsImage(f) && File.Exists(f) ? 48 : Mathf.Min(140, sChip.CalcSize(new GUIContent(LiveAgent.AttachName(f))).x + 30)) + 6) + 14;
-            float bw = Mathf.Min(Mathf.Max(l.text.Length > 0 ? sText.CalcSize(new GUIContent(l.text)).x + 26 : 0, files.Count > 0 ? fw : 0), cw * 0.86f);
-            float th = l.text.Length > 0 ? sText.CalcHeight(new GUIContent(l.text), bw - 24) : 0;
+            float bw = Mathf.Min(Mathf.Max(l.text.Length > 0 ? ChatText.Width(l.text) + 26 : 0, files.Count > 0 ? fw : 0), cw * 0.86f);
+            float th = l.text.Length > 0 ? ChatText.Height(l.text, bw - 24, true) : 0;
             float fh = files.Count > 0 ? 54 + (th > 0 ? 4 : -6) : 0;
             return (bw, th, fh);
         }
@@ -2186,7 +2385,7 @@ namespace FlexLab.Live
 
         void Steps(Rect r, Block b, List<LiveAgent.Line> lines, bool live)
         {
-            var e = Event.current; var chatId = LiveAgent.Current.id;
+            var e = Event.current; var chatId = Chat.id;
             var head = new Rect(r.x + 24, r.y, r.width - 24, StepHead - 2);
             bool hov = Over(head);
             var st = new GUIStyle(sStep) { fontSize = 12, normal = { textColor = hov ? text : muted } };
@@ -2263,7 +2462,7 @@ namespace FlexLab.Live
             var first = err.Split('\n')[0].Trim();
             var st = new GUIStyle(sSideSub) { fontSize = 11, alignment = TextAnchor.MiddleLeft, normal = { textColor = text } };
             GUI.Label(new Rect(r.x + 10, r.y, r.width - bw - xw - 26, r.height), new GUIContent(Fit("⚠  " + first, st, r.width - bw - xw - 30), err), st);
-            if (Pill(new Rect(r.xMax - bw - xw - 10, r.y + 3, bw, r.height - 6), "Fix this", true)) { dismissedErr = err; LiveAgent.FixError(err, LiveAgent.LastErrorStack); }
+            if (Pill(new Rect(r.xMax - bw - xw - 10, r.y + 3, bw, r.height - 6), "Fix this", true)) { dismissedErr = err; LiveAgent.FixError(err, LiveAgent.LastErrorStack, Chat); }
             if (GUI.Button(new Rect(r.xMax - xw - 4, r.y, xw, r.height), new GUIContent("✕", "Hide this error"), new GUIStyle(sSideSub) { alignment = TextAnchor.MiddleCenter })) dismissedErr = err;
         }
 
@@ -2273,6 +2472,11 @@ namespace FlexLab.Live
             var e = Event.current;
             bool busyAny = LiveAgent.Busy, busyHere = LiveAgent.BusyIn(chat);
             bool focused = GUI.GetNameOfFocusedControl() == "agentInput";
+            // the next step Claude Code guessed (AgentSuggest): only in this chat's empty input after its turn, not while a card waits for an answer
+            if (input.Length > 0) AgentSuggest.Drop(chat.id);   // typing (or dictation, a paste) makes it go
+            _ = AgentSuggest.Flag;   // finds out early (once per Claude Code version) whether this Claude Code can suggest, so the first request has it
+            var sug = input.Length == 0 && attach.Count == 0 && !busyHere ? AgentSuggest.For(chat.id) : null;
+            if (sug != null && (AgentPermission.Waiting(chat.id) || chat.lines.LastOrDefault(l => l.kind != LiveAgent.Kind.Done) is { kind: LiveAgent.Kind.Ai } last && Question(last.text).q != null)) sug = null;
             Box(box, field, 14);
             Frame(box, focused || FlexDictation.Active ? new Color(accent.r, accent.g, accent.b, 0.7f) : line, 14);
 
@@ -2326,7 +2530,7 @@ namespace FlexLab.Live
                 bool hov = Over(sb);
                 Box(sb, hov ? Color.Lerp(text, accent, 0.3f) : text, 15);
                 Box(Center(sb, 10, 10), field, 2);
-                if (GUI.Button(sb, new GUIContent("", "Stop the agent"), GUIStyle.none)) LiveAgent.Stop();
+                if (GUI.Button(sb, new GUIContent("", "Stop the agent"), GUIStyle.none)) LiveAgent.Stop(chat);
             }
             else
             {
@@ -2346,13 +2550,14 @@ namespace FlexLab.Live
                 if (GUI.Button(mic, new GUIContent("", "Stop dictation"), GUIStyle.none)) FlexDictation.Stop();
             }
             else if (IconButton(mic, IconMic, $"Dictate ({LanguageName()}) — speak, click again when done. Right-click: language"))
-            { dictBase = input; FlexDictation.Start(); }
+            { dictBase = input; dictWindow = this; FlexDictation.Start(); }
 
             // subscription limits (or what dictation is doing), between the chips and the mic
             var mid = new Rect(cx + 6, rowY, mic.x - 8 - cx - 6, 30);
             if (FlexDictation.Active || FlexDictation.Status.Length > 0)
             {
-                var msg = FlexDictation.Active ? (FlexDictation.Transcribing ? "turning speech into text…" : FlexDictation.Listening ? (FlexDictation.Batch ? "listening · click the mic when done" : "listening · " + LanguageName()) : "starting dictation…") : FlexDictation.Status;
+                var msg = FlexDictation.Active && FlexDictation.Note.Length > 0 ? FlexDictation.Note + (FlexDictation.Listening ? " · speak" : "…")
+                    : FlexDictation.Active ? (FlexDictation.Transcribing ? "turning speech into text…" : FlexDictation.Listening ? (FlexDictation.Batch ? "listening · click the mic when done" : "listening · " + LanguageName()) : "starting dictation…") : FlexDictation.Status;
                 var ds = new GUIStyle(sChip) { alignment = TextAnchor.MiddleRight }; ds.normal.textColor = FlexDictation.Active ? accent : errText;
                 GUI.Label(mid, new GUIContent(Fit(msg, ds, mid.width), msg), ds);
                 if (!FlexDictation.Active && GUI.Button(mid, GUIContent.none, GUIStyle.none)) FlexDictation.ClearStatus();   // a problem line: click hides it
@@ -2376,7 +2581,26 @@ namespace FlexLab.Live
                 }
             }
 
-            if (input.Length == 0 && Paint)
+            // Tab takes the suggestion into the input (the cursor at its end, to edit or send with Enter); Escape hides it
+            if (sug != null && e.type == EventType.KeyDown && (focused || GUIUtility.keyboardControl == 0) && !e.shift && !e.alt && !e.control && !e.command)
+            {
+                if (e.keyCode == KeyCode.Tab) { input = sug.Value.text; AgentSuggest.Drop(chat.id); releaseInput = true; tabSeen = true; e.Use(); }
+                else if (e.keyCode == KeyCode.Escape) { AgentSuggest.Drop(chat.id); e.Use(); }
+            }
+            if (tabSeen && e.type == EventType.KeyDown && e.keyCode == KeyCode.None && e.character == '\t') { tabSeen = false; e.Use(); }   // its character: no tab in the text
+
+            if (input.Length == 0 && Paint && sug.HasValue)
+            {
+                var (sugText, sugCost) = sug.Value;
+                var tag = "Tab" + (sugCost >= 0 ? " · " + AgentSuggest.Money(sugCost) : "");
+                var ts = new GUIStyle(sChip) { alignment = TextAnchor.UpperRight, normal = { textColor = faint } };
+                float tw = ts.CalcSize(new GUIContent(tag)).x + 4;
+                GUI.Label(new Rect(textR.x, textR.y, textR.width - tw - 8, textR.height), new GUIContent(Fit(sugText, sHint, textR.width - tw - 8),
+                    "FlexLab AI's guess at your next step. Tab puts it in the input — edit it or send it with Enter. Esc hides it." +
+                    (sugCost >= 0 ? $" Making it cost {AgentSuggest.Money(sugCost)} of usage (Claude Code read the chat once more)." : "") + " Turn it off in the model menu."), sHint);
+                GUI.Label(new Rect(textR.xMax - tw, textR.y + 1, tw, 18), tag, ts);
+            }
+            else if (input.Length == 0 && Paint)
                 GUI.Label(textR, busyHere ? "Add something — it reaches FlexLab AI right away…" : "Describe a task or ask a question", sHint);
             // Cmd/Ctrl+V: files copied in Finder/Explorer or a picture (screenshot) → attached; text pastes as usual
             if (focused && e.type == EventType.ExecuteCommand && e.commandName == "Paste")
@@ -2423,15 +2647,17 @@ namespace FlexLab.Live
         }
 
         /// What dictation hears goes into the input as you speak (after what was already typed).
-        string dictBase = ""; bool releaseInput, caretToEnd, enterSeen; Rect inputRect;
+        string dictBase = ""; bool releaseInput, caretToEnd, enterSeen, tabSeen; Rect inputRect;
         const System.Reflection.BindingFlags Internal = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
         /// The text editor behind Unity's editor text fields (the one in focus).
         static TextEditor FieldEditor() => (typeof(EditorGUI).GetField("s_RecycledEditorInternal", Internal) ?? typeof(EditorGUI).GetField("s_RecycledEditor", Internal))?.GetValue(null) as TextEditor;
         static void SelectAllOnClick(bool on) => typeof(EditorGUI).GetField("s_SelectAllOnMouseUp", Internal)?.SetValue(null, on);
         bool sendAfterDictation;   // Send pressed while Groq dictation records: send once its text is in
         bool dropDictation;   // sent during dictation: what it still hears afterwards doesn't come back into the empty input
+        static LiveAgentWindow dictWindow;   // the window whose mic is on: what dictation hears goes only into its input
         void OnDictation()
         {
+            if (dictWindow != null && dictWindow != this) return;
             static string Join(string a, string b) => b.Length == 0 ? a : a.Length == 0 ? b : a + (a.EndsWith(" ") || a.EndsWith("\n") ? "" : " ") + b;
             if (dropDictation) { if (FlexDictation.TakeFinished() != null || !FlexDictation.Active) dropDictation = false; Repaint(); return; }
             var fin = FlexDictation.TakeFinished();
@@ -2604,7 +2830,7 @@ namespace FlexLab.Live
         // under a request, like Claude Code: when, Fork from here, Rewind, Edit, Copy
         void MeActions(Rect row, int index, LiveAgent.Line l, bool busy)
         {
-            var chat = LiveAgent.Current;
+            var chat = Chat;
             float x = row.xMax - 6;
             bool point = !l.midRun;   // a message written while it worked is part of that request: Copy only
             Rect Btn() { x -= 27; return new Rect(x, row.y - 3, 25, 24); }
@@ -2622,25 +2848,16 @@ namespace FlexLab.Live
             if (point)
             {
                 if (Action(Btn(), IconPencil, "Edit\nThe conversation goes back to before this message; change it and send.", "Edit is unavailable while FlexLab AI is working."))
-                    Later(() => { var err = LiveAgent.Rewind(chat, index, false); if (err != null) LiveAgent.Say(err); else { focusInput = true; releaseInput = true; } });
-                var rw = Btn();
-                if (Action(rw, IconRewind, "Rewind\nGo back to before this message: the conversation, the files, or both.", "Rewind is unavailable while FlexLab AI is working."))
-                {
-                    var m = new GenericMenu();
-                    m.AddItem(new GUIContent("Rewind the conversation (files stay)"), false, () => Later(() => { var e = LiveAgent.Rewind(chat, index, false); if (e != null) LiveAgent.Say(e); }));
-                    if (l.checkpoint != null)
+                    Later(() => { var err = LiveAgent.Rewind(chat, index, false); if (err != null) LiveAgent.Say(chat, err); else { focusInput = true; releaseInput = true; } });
+                if (Action(Btn(), IconRewind, "Rewind\nUndo what FlexLab AI changed for this message: its files and scene edits. Your edits and other chats' stay.", "Rewind is unavailable while FlexLab AI is working."))
+                    Later(() =>
                     {
-                        m.AddItem(new GUIContent("Rewind the conversation and files"), false, () =>
-                        {
-                            if (!EditorUtility.DisplayDialog("Rewind conversation and files?", "The chat and the project's files and scenes go back to how they were before this message. Everything changed since then is undone — FlexLab AI's work and your own edits after it.", "Rewind", "Cancel")) return;
-                            Later(() => { var e = LiveAgent.Rewind(chat, index, true); if (e != null) LiveAgent.Say(e); });
-                        });
-                        m.AddItem(new GUIContent("Rewind files only (the chat stays)"), false, () => RevertRequest(l));
-                    }
-                    m.DropDown(rw);
-                }
+                        var e = LiveAgent.UndoRequest(chat, index);
+                        if (e != null) EditorUtility.DisplayDialog("FlexLab AI", e, "OK");
+                        else if (LiveAgent.Unsent != null) { focusInput = true; releaseInput = true; }
+                    });
                 if (Action(Btn(), IconFork, "Fork from here\nStarts a new chat from this point. This one stays as it is.", "Fork is unavailable while FlexLab AI is working."))
-                    Later(() => { var err = LiveAgent.ForkAt(chat, index); if (err != null) LiveAgent.Say(err); });
+                    Later(() => { var err = LiveAgent.ForkAt(chat, index); if (err != null) LiveAgent.Say(chat, err); });
             }
             var when = Ago(l);
             if (when.Length > 0)
@@ -2681,13 +2898,6 @@ namespace FlexLab.Live
             if (d.TotalMinutes < 60) return (int)d.TotalMinutes == 1 ? "1 minute ago" : $"{(int)d.TotalMinutes} minutes ago";
             if (d.TotalHours < 24) return (int)d.TotalHours == 1 ? "1 hour ago" : $"{(int)d.TotalHours} hours ago";
             return new DateTime(l.ticks).ToString("d MMM HH:mm", System.Globalization.CultureInfo.InvariantCulture);
-        }
-
-        static void RevertRequest(LiveAgent.Line l)
-        {
-            if (EditorApplication.isPlayingOrWillChangePlaymode) { EditorUtility.DisplayDialog("FlexLab AI", "Leave Play first, then revert.", "OK"); return; }
-            if (!EditorUtility.DisplayDialog("Revert this request?", "Files and scenes go back to how they were before this request. Everything changed since then is undone — FlexLab AI's work and your own edits after it.", "Revert", "Cancel")) return;
-            LiveAgent.Say("↶ " + Autosave.RevertTo(l.checkpoint));
         }
 
         static void Reveal(string a)
@@ -2799,6 +3009,7 @@ namespace FlexLab.Live
             m.AddSeparator("");
             m.AddItem(new GUIContent("Full access — your apps, MCP servers, any command"), LiveAgent.FullAccess, () => LiveAgent.FullAccess = !LiveAgent.FullAccess);
             m.AddItem(new GUIContent("Big tasks with helpers — faster, costs more"), LiveAgent.BigHelpers, () => LiveAgent.BigHelpers = !LiveAgent.BigHelpers);
+            m.AddItem(new GUIContent("Suggest the next step (Tab) — a small cost each, shown with it"), AgentSuggest.On, () => AgentSuggest.On = !AgentSuggest.On);
             var older = LiveAgent.OlderModels();
             if (older.Count > 0) m.AddSeparator("");
             foreach (var v in older) m.AddItem(new GUIContent("More models/" + LiveAgent.ModelTitle(v)), LiveAgent.Model == v, () => LiveAgent.Model = v);
@@ -2817,7 +3028,7 @@ namespace FlexLab.Live
             if (FlexDictation.Active && FlexDictation.Batch) { sendAfterDictation = true; FlexDictation.Stop(); return; }
             var t = input.Trim(); if (t.Length == 0 && attach.Count == 0) return;
             if (FlexDictation.Active) { dropDictation = true; FlexDictation.Stop(); }   // send right away, dictation goes off
-            LiveAgent.Ask(t, attach.ToList()); input = ""; attach.Clear(); stick = true;
+            LiveAgent.Ask(Chat, t, attach.ToList()); input = ""; attach.Clear(); stick = true;
             GUI.FocusControl(null); focusInput = true;   // so the field picks up the empty text
         }
 
@@ -2825,13 +3036,39 @@ namespace FlexLab.Live
         void Setup(Rect r, string problem)
         {
             float w = Mathf.Min(r.width - 32, 380);
-            var card = new Rect(r.center.x - w / 2, Mathf.Max(24, r.center.y - 130), w, 230);
+            var places = ClaudeFind.Places; var note = ClaudeFind.ChooseNote;
+            var mono = new GUIStyle(sMuted) { fontSize = 11, wordWrap = true };
+            float full = places.Sum(p => mono.CalcHeight(new GUIContent(p), w - 30)) + 8;
+            float listH = showSearched ? Mathf.Min(full, Mathf.Max(60, r.height - 380)) : 0;
+            var card = new Rect(r.center.x - w / 2, Mathf.Max(24, r.center.y - 150 - listH / 2), w, 300 + listH);
             IconTube(new Rect(card.x, card.y, w, 50), accent, 44);
-            GUI.Label(new Rect(card.x, card.y + 56, w, 22), "Connect the agent", new GUIStyle(sTitle) { fontSize = 15, alignment = TextAnchor.MiddleCenter });
-            var body = new GUIStyle(sMuted) { fontSize = 12, alignment = TextAnchor.UpperCenter };
-            GUI.Label(new Rect(card.x, card.y + 84, w, 54), problem + "\nInstall the Claude app and sign in to your subscription — the agent will show up here.", body);
-            if (Pill(new Rect(card.x + 20, card.y + 146, w - 40, 34), "Download Claude", true)) Application.OpenURL("https://claude.ai/download");
-            if (Pill(new Rect(card.x + 20, card.y + 188, w - 40, 30), "Check again", false)) LiveAgent.Recheck();
+            GUI.Label(new Rect(card.x, card.y + 56, w, 22), "FlexLab AI didn't find Claude Code", new GUIStyle(sTitle) { fontSize = 15, alignment = TextAnchor.MiddleCenter });
+            var body = new GUIStyle(sMuted) { fontSize = 12, alignment = TextAnchor.UpperCenter, wordWrap = true };
+            GUI.Label(new Rect(card.x, card.y + 84, w, 54), ClaudeFind.Searching ? "Looking in your shell…"
+                : "It uses the Claude Code you already have (VS Code, the Claude app or a terminal).", body);
+            float y = card.y + 142;
+            if (Pill(new Rect(card.x + 20, y, w - 40, 34), "Look again", true)) LiveAgent.LookAgain();
+            y += 40;
+            if (Pill(new Rect(card.x + 20, y, w - 40, 30), ClaudeFind.Choosing ? "Checking…" : "Choose claude…", false, "Pick the claude file (claude.exe, claude.cmd); FlexLab checks it with --version and remembers it", !ClaudeFind.Choosing)) ClaudeFind.Choose();
+            y += 36;
+            if (note.Length > 0) { GUI.Label(new Rect(card.x, y, w, 16), Fit(note, sMuted, w), new GUIStyle(sMuted) { fontSize = 11, alignment = TextAnchor.UpperCenter, normal = { textColor = text } }); y += 18; }
+            // where FlexLab looked: collapsed; Copy to send it to whoever helps
+            var fold = new Rect(card.x + 20, y, w - 90, 20);
+            EditorGUIUtility.AddCursorRect(fold, MouseCursor.Link);
+            IconChevron(new Rect(fold.x, fold.y + 2, 16, 16), muted, showSearched);
+            GUI.Label(new Rect(fold.x + 16, fold.y + 2, fold.width - 16, 16), "Where FlexLab looked", new GUIStyle(sMuted) { fontSize = 11 });
+            if (GUI.Button(fold, GUIContent.none, GUIStyle.none)) showSearched = !showSearched;
+            if (showSearched && GUI.Button(new Rect(card.xMax - 66, y, 46, 20), "Copy", new GUIStyle(sBtn) { fontSize = 11, normal = { textColor = accent } }))
+                EditorGUIUtility.systemCopyBuffer = ClaudeFind.Report;   // the whole list with folders and paths, for a bug report
+            y += 24;
+            if (!showSearched) return;
+            var view = new Rect(card.x + 4, y, w - 8, listH);
+            Box(view, field, 6);
+            searchedScroll = GUI.BeginScrollView(view, searchedScroll, new Rect(0, 0, view.width - 16, full));
+            float ly = 4;
+            foreach (var p in places) { var lh = mono.CalcHeight(new GUIContent(p), w - 30); GUI.Label(new Rect(6, ly, w - 30, lh), p, mono); ly += lh; }
+            GUI.EndScrollView();
         }
+        bool showSearched; Vector2 searchedScroll;
     }
 }

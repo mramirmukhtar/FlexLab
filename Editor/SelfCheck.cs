@@ -19,6 +19,7 @@ namespace FlexLab.Live
         const string K = "FlexLab.SelfCheck.Step", Dir = "Assets/__FlexLabSelfCheck", Scene = Dir + "/SelfCheck.unity", Probe = Dir + "/FlexSelfCheckProbe.cs";
         const string Report = "Library/FlexLabLive/selfcheck.txt";
         static double t0; static System.Threading.Tasks.Task<string> run;
+        static System.Threading.Tasks.Task<System.Collections.Generic.List<(bool ok, string text)>> setup;
 
         const string V1 = "using UnityEngine;\npublic class FlexSelfCheckProbe : MonoBehaviour { public int a = 1; public int Value() => a; }\n";
         const string V2 = "using UnityEngine;\npublic class FlexSelfCheckProbe : MonoBehaviour { public int a = 1; public int b = 5; public int Value() => a * 10; public int Sum() => a + b; }\n" +
@@ -43,6 +44,8 @@ namespace FlexLab.Live
             SessionState.SetString("FlexLab.SelfCheck.Prev", EditorSceneManager.GetActiveScene().path);
             SessionState.SetString("FlexLab.SelfCheck.Log", "");
             SessionState.SetInt("FlexLab.SelfCheck.Fail", 0);
+            SessionState.SetInt("FlexLab.SelfCheck.Setup", 0);
+            AgentMcp.ConfigEntry();   // FlexLab's tools' server is up (in batch mode it starts on demand)
             SessionState.SetFloat("FlexLab.SelfCheck.T", (float)EditorApplication.timeSinceStartup);
             Directory.CreateDirectory(Dir);
             File.WriteAllText(Probe, V1);
@@ -74,6 +77,18 @@ namespace FlexLab.Live
             switch (s)
             {
                 case 1: // class compiled: scene with an object, Play
+                    // first what FlexLab needs around it: Claude Code, sign-in, its tools' server, the outside registration
+                    // (off the main thread: the tools' server answers on it)
+                    if (SessionState.GetInt("FlexLab.SelfCheck.Setup", 0) == 0)
+                    {
+                        setup ??= System.Threading.Tasks.Task.Run(FlexSetup.CheckLines);
+                        if (!setup.IsCompleted) return;
+                        if (setup.IsFaulted) Check(false, "setup checks: " + setup.Exception?.GetBaseException().Message);
+                        // the automatic check after an install only notes them: the FlexLab window's checklist already shows what's
+                        // missing, and its "self-check failed" banner is about editing code in Play
+                        else foreach (var (ok, text) in setup.Result) { if (SessionState.GetBool(Quiet, false)) Line((ok ? "✓ " : "✗ ") + text); else Check(ok, text); }
+                        setup = null; SessionState.SetInt("FlexLab.SelfCheck.Setup", 1);
+                    }
                     if (T("FlexSelfCheckProbe") == null) return;
                     var scene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
                     new GameObject("SelfCheck", T("FlexSelfCheckProbe"));

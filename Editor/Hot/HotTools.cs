@@ -181,7 +181,8 @@ public static class Hot
     public static string Users(string assetPath) => string.Join(", ", FlexLab.Live.AssetUsers.Of(assetPath));
 
     /// The colour the game camera shows at a world point right now (with its post-processing), e.g. to check a material or shader:
-    /// Hot.ColorAt(floor.transform.position + new Vector3(0.5f, 0, 0.5f)). Values as on screen (0–1).
+    /// Color c = Hot.ColorAt(floor.transform.position + new Vector3(0.5f, 0, 0.5f)). Values as on screen (0–1); the line it says
+    /// also has the material's own colour without post-processing.
     public static Color ColorAt(Vector3 world, Camera cam = null)
     {
         cam = cam ? cam : Camera.main ? Camera.main : Object.FindFirstObjectByType<Camera>();
@@ -237,7 +238,8 @@ public static class Hot
     /// For a number it also reports min, max and — when it swings — the period (mean crossings), so no hand-made measuring.
     /// A position (a Vector3, or an object — its position) is read every frame: the line says where it went, its lowest y, top speed
     /// and every sudden jump (a teleport, a portal, a push out of a wall) with from, to and the speed before and after — no per-frame
-    /// loop by hand. Samples in the line come every `every` s (0 — every frame).
+    /// loop by hand. Samples in the line come every `every` s (0 — every frame). It returns a wait for `yield return`, not a value:
+    /// the numbers come in the result (and Hot.Traced).
     public static object Trace(System.Func<object> value, float seconds = 1, float every = 0.1f, string what = "trace")
     {
         float t0 = -1, next = 0; int frame = -1; var vals = new List<string>(); var nums = new List<(float t, double v)>(); var ps = new List<(float t, Vector3 p)>();
@@ -255,16 +257,78 @@ public static class Hot
             if (t >= next) { vals.Add($"{t:0.0#}s {v}"); next += every; }
             if (t < seconds) return false;
             var line = what + ": " + string.Join(" | ", vals);
+            Traced.Clear();
             if (nums.Count > 2)
             {
-                double min = nums.Min(x => x.v), max = nums.Max(x => x.v), mid = (min + max) / 2;
-                var ups = new List<float>();   // times the value rises through the middle
-                for (int i = 1; i < nums.Count; i++) if (nums[i - 1].v < mid && nums[i].v >= mid) ups.Add(nums[i].t);
-                var period = ups.Count >= 2 ? (ups[ups.Count - 1] - ups[0]) / (ups.Count - 1) : -1;
-                line += $"\n{what}: min {min:0.###}, max {max:0.###}" + (period > 0 ? $", period {period:0.##} s" : ups.Count == 1 ? ", one swing seen — trace longer for the period" : ", no swing");
+                var st = Stats(what, nums);
+                Traced.Add(st);
+                line += $"\n{st}";
             }
             if (ps.Count > 2) line += "\n" + Moves(what, ps);
             Say(line); return true;
+        }, seconds * 4 + 2, what);
+    }
+
+    /// One traced number: Hot.Traced after a Trace, one per item, for Hot.Expect rows (period −1: no full swing seen).
+    public sealed class TraceStat
+    {
+        public string name; public float min, max, period; internal int swings;
+        public override string ToString() => $"{name}: min {min:0.###}, max {max:0.###}" +
+            (period > 0 ? $", period {period:0.##} s" : swings == 1 ? ", one swing seen — trace longer for the period" : ", no swing");
+    }
+    /// The numbers of the last Trace in this check: min, max and period, one per traced item (in the items' order).
+    public static readonly List<TraceStat> Traced = new();
+
+    static TraceStat Stats(string name, List<(float t, double v)> nums)
+    {
+        double min = nums.Min(x => x.v), max = nums.Max(x => x.v), mid = (min + max) / 2;
+        var ups = new List<float>();   // times the value rises through the middle
+        for (int i = 1; i < nums.Count; i++) if (nums[i - 1].v < mid && nums[i].v >= mid) ups.Add(nums[i].t);
+        var period = ups.Count >= 2 ? (ups[ups.Count - 1] - ups[0]) / (ups.Count - 1) : -1;
+        return new TraceStat { name = name, min = (float)min, max = (float)max, period = period, swings = ups.Count };
+    }
+
+    /// Several objects at once, sampled in the same frames: yield return Hot.Trace(dummies, d => d.transform.eulerAngles.z, 3);
+    /// One line per item (its name or index): min, max and period — no sampling loop by hand; the numbers also in Hot.Traced.
+    /// An angle read from eulerAngles is unwrapped (359° next to 1° is a 2° step), so a swing through 0 is measured right.
+    public static object Trace<T>(IEnumerable<T> items, System.Func<T, float> value, float seconds = 1, string what = "trace")
+    {
+        var list = items.ToList();
+        var nums = list.Select(_ => new List<(float t, double v)>()).ToList();
+        float t0 = -1; int frame = -1;
+        string Name(T x, int i) => x is Component c && c ? c.name : x is GameObject g && g ? g.name : $"[{i}]";
+        var names = list.Select(Name).ToList();
+        // same-named items get their index
+        for (int i = 0; i < names.Count; i++) if (names.Count(n => n == names[i]) > 1) names[i] += $"[{i}]";
+        return Until(() =>
+        {
+            if (Time.frameCount == frame) return false;
+            frame = Time.frameCount;
+            if (t0 < 0) t0 = Time.time;
+            float t = Time.time - t0;
+            for (int i = 0; i < list.Count; i++)
+            {
+                double v;
+                try { v = value(list[i]); } catch { continue; }   // a destroyed item: no more readings
+                var n = nums[i];
+                if (n.Count > 0 && v >= 0 && v <= 360 && n[n.Count - 1].v >= -360 && n[n.Count - 1].v <= 720)
+                {   // an angle crossing 0/360 between two frames
+                    var d = v - n[n.Count - 1].v;
+                    if (d > 180) v -= 360 * System.Math.Round(d / 360); else if (d < -180) v += 360 * System.Math.Round(-d / 360);
+                }
+                n.Add((t, v));
+            }
+            if (t < seconds) return false;
+            Traced.Clear();
+            var sb = new System.Text.StringBuilder($"{what}: {list.Count} items over {seconds:0.##} s");
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (nums[i].Count < 3) { sb.Append($"\n  {names[i]}: no readings"); continue; }
+                var st = Stats(names[i], nums[i]);
+                Traced.Add(st);
+                sb.Append("\n  " + st);
+            }
+            Say(sb.ToString()); return true;
         }, seconds * 4 + 2, what);
     }
 

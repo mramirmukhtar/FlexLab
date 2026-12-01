@@ -5,18 +5,26 @@ at once, with no commits or pulls in the middle of work. Editor only: the game, 
 
 
 ## Install (once, ~2 minutes)
-Unity 6000.3+ and git (Windows: `winget install --id Git.Git -e`; macOS has it). The repository is public — no GitHub login needed.
-1. **Easiest — ask your Claude Code**, in the game project: *"Install FlexLab from https://github.com/mramirmukhtar/FlexLab into this
-   project"*. It follows [INSTALL.md](INSTALL.md): adds the package, the rules for agents, the Unity CLI, runs the self-check.
-2. **Or by hand**: Unity → Window → Package Manager → **+** → *Add package from git URL* →
-   `https://github.com/mramirmukhtar/FlexLab.git` → Add. The **FlexLab** menu appears.
-   FlexLab may offer the optional Unity CLI and `com.unity.pipeline` (**Install**, about a minute).
-3. FlexLab → **FlexLab** → **FlexLab AI**. It uses the Claude Code you already have — the VS Code extension, the Claude app or a
-   terminal `claude` — signed in to your Claude subscription. FlexLab checks itself once after install.
+You need Unity 6000.3+ and the Claude Code you already use (VS Code extension, the Claude app or a terminal), signed in.
+The repository is public — no GitHub login needed.
+1. **Windows: install Git first** (`winget install --id Git.Git -e`, or https://git-scm.com/downloads/win), then restart Unity
+   Hub. Unity needs git to download FlexLab. On a Mac, git comes with Apple's Command Line Tools (`xcode-select --install`).
+2. Unity → Window → Package Manager → **+** → *Add package from git URL* → `https://github.com/mramirmukhtar/FlexLab.git` → Add.
+   The **FlexLab** menu appears.
+3. The FlexLab window shows what is still missing on this computer (git, Claude Code not found, not signed in) with a button
+   for each: **Install git**, **Look again**, **Sign in**. When everything is there, the checklist disappears. It is always
+   in **FlexLab → Setup**, with the optional parts under *Optional*:
+   - **FlexLab tools in your other Claude Code** → **Connect**: Claude Code in a terminal, VS Code or the Claude app gets FlexLab's
+     tools (`run`, …) in this project, and the rules for agents go into `CLAUDE.local.md` (kept out of git). **Disconnect**
+     removes both. The address stays the same when Unity restarts.
+   - **Unity CLI + com.unity.pipeline** → **Install**: lets the agent change the open scene through Unity's own command line.
+4. FlexLab checks itself once after install; to run it again: FlexLab → **FlexLab** → *Check that everything works* (~15 s).
+
+Or ask your Claude Code, in the game project: *"Install FlexLab from https://github.com/mramirmukhtar/FlexLab into this
+project"* — it follows [INSTALL.md](INSTALL.md).
 
 **Updates**: when a new version is out, the FlexLab window shows **Update FlexLab** with what changed — click it; Unity downloads
-it and reloads scripts, then shows "Updated to … — what's new" once (all versions: [CHANGELOG.md](CHANGELOG.md)). No GitHub access? The owner can send the package folder:
-Package Manager → + → *Add package from disk* (then updates come only by a new folder).
+it and reloads scripts, then shows "Updated to … — what's new" once (all versions: [CHANGELOG.md](CHANGELOG.md)).
 
 ## What you get
 - **Code in Play without recompiling.** You're in Play, you edit `GunTool.cs`, you save — ~0.4 s later (up to ~1 s) the game runs
@@ -81,7 +89,7 @@ works ("editing Health.cs", "checking in the game"), then the answer.
 - New model versions show up on their own: the chips use Claude Code's aliases (always the newest of each family), the real
   version is checked for free on each Unity start and every 3 h; older versions stay under "More models".
 
-All it needs is Claude Code signed in to a subscription (see Install, step 4); the agent does not need a FlexLab room.
+All it needs is Claude Code signed in to a subscription (see Install, step 3); the agent does not need a FlexLab room.
 
 ## First 5 minutes (for everyone on the team)
 1. Install the package (see above), open the project, wait for it to compile.
@@ -208,8 +216,9 @@ away); new fields in a `struct`; `[Replicate]`/`[Reconcile]`; Unity/FishNet/.NET
 - **Auto-rollback**: an edit after which the game throws a burst of new errors (30+) in the first 3 s is rolled back automatically (status `ROLLBACK`).
 
 ## For an AI agent
-FlexLab AI passes [AGENT.md](AGENT.md) to Claude Code with every request by itself. For your own Claude Code / Codex in a terminal,
-copy it into the project's `CLAUDE.local.md` (personal; the team's `CLAUDE.md`/`AGENTS.md` only if everyone uses FlexLab): the agent will know that in Play it's enough to save the file, how to change scene
+FlexLab AI passes [AGENT.md](AGENT.md) to Claude Code with every request by itself. For your own Claude Code, FlexLab → Setup →
+*Optional* → **Connect** writes it into the project's `CLAUDE.local.md` (personal, kept out of git) and registers FlexLab's tools; for
+Codex copy it there by hand (the team's `CLAUDE.md`/`AGENTS.md` only if everyone uses FlexLab): the agent will know that in Play it's enough to save the file, how to change scene
 objects through the open editor (never the scene file as text), where to look for the result, and what applies only after Play.
 
 ## Windows

@@ -1,5 +1,13 @@
 # What's new in FlexLab
 
+## 0.6.27 — 2026-12-01
+- Faster again on everyday tasks: Unity compiles in the background while the agent thinks; edits across several files are no longer refused one by one; a check can be patched instead of resent; Hot.Trace follows several objects at once. Six small tasks: 450 s (was 527 s), all six verified in the game.
+- Rewind is one button: it undoes only what FlexLab AI changed for that message — its files and scene edits; your own later edits and other chats' changes stay, conflicts are shown.
+- Answers read like Claude Code: headings, lists, code with colours and Copy, clickable links; `Player.cs:42` opens the script at that line, a scene path selects the object.
+- Tab takes Claude Code's suggested next step from the empty input.
+- The chat list pushes the chat aside and closes again; "+" works; an answer on a question card always reaches its own chat; a chat waiting for you is marked (and macOS notifies you when Unity isn't in front); a second FlexLab AI window can show another chat.
+- Setup finds Claude Code wherever it is on Windows and Mac (VS Code, Cursor, the Claude app, npm, the installer) or lets you pick it; the optional Unity CLI install works and shows its progress; dictation switches to Chrome by itself when Unity gets no microphone.
+
 ## 0.6.26 — 2026-12-01
 - Install is simpler: the repository is public, so Unity's Package Manager → Add package from git URL works without a GitHub login. FlexLab AI uses the Claude Code you already have (VS Code, the Claude app or a terminal).
 - "Game restart needed" shows above everything, in any layout (Game, Scene or FlexLab AI maximized), and still restarts on time when Unity isn't in front. A changed Awake/Start/OnEnable or field default of an object already in the game now counts as a reason to restart. "Not now" keeps you playing; the agent keeps working and knows those checks wait for the restart.

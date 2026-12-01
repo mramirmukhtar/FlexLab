@@ -8,10 +8,12 @@ FlexLab AI gives one topic with the tool `mcp__flexlab__help {topic:"<name>"}`; 
   namespace — write `Object.FindObjectsByType<Health>(…).Where(…)`, not fully qualified names. Helpers: `Hot.Find<T>()`, `Hot.All<T>()`,
   `Hot.PathOf(go)`, `Hot.Say(x)`; **to see what you built: `Hot.Shot("name", target)`** — the object or point framed from the front,
   side and above next to the game view, one image, without moving the player; `Hot.Shot("name")` — the game view as the player sees
-  it; `Hot.ColorAt(worldPoint)` — the colour the game camera shows there (materials, shaders) instead of hand-made pixel reads
+  it; `Color Hot.ColorAt(Vector3 worldPoint)` — the colour the game camera shows there (materials, shaders) instead of hand-made pixel reads
   (it says when the point is out of view); `Hot.ColorAtScreen(x, y)` — at a screen point (0–1), with the object there (vignette, UI, fog);
   `yield return Hot.Trace(() => value, 2);` — a value over 2 s of game time in one line, with min, max and period for a
-  number (use it for anything that swings or repeats, not a hand-written loop); `yield return Hot.Trace(() => player.transform.position, 2);`
+  number (use it for anything that swings or repeats, not a hand-written loop); several objects at once:
+  `yield return Hot.Trace(dummies, d => d.transform.eulerAngles.z, 3);` — one line per item (min, max, period; angles unwrapped),
+  the numbers in `Hot.Traced` (`.name .min .max .period`) for `Hot.Expect` rows; `yield return Hot.Trace(() => player.transform.position, 2);`
   — a position is read every frame: lowest y, top speed and every sudden jump (from, to, speed before and after). `Hot.Expect("door opens", d.angle > 80, $"angle {d.angle:0}")` — one requirement per row; the result starts
   with `Checks: 5/6 pass` and the rows, failed first. `Hot.Place(player, pos, lookAt: point)` — teleport a player or body for a test
   (CharacterController and Rigidbody velocity handled); everything placed goes back when the check ends, even if it throws
@@ -129,7 +131,7 @@ FlexLab AI gives one topic with the tool `mcp__flexlab__help {topic:"<name>"}`; 
 - `mcp__flexlab__run` without code — `{play:"on"|"off"|"restart"}` enters, leaves or restarts Play and answers once the game is running,
   with the console errors from startup; `{recheck:true, names?}` reruns kept checks; `{}` gives the last code edit's outcome and whether
   the game is in Play. `run {play:true}` with code from Edit mode enters Play and runs the check (`play:"restart"` with code: on a fresh
-  game); the game stays on (paused between checks) until your request ends.
+  game); the game stays on (paused between checks) and FlexLab leaves Play by itself when your request ends — don't turn it off.
 - `inspect {target, lights:true}` or `{point:[x,y,z]}` lists the lights that reach it (intensity, colour, attenuation there, shadow,
   culling), those that don't and why, the ambient light and the post-processing that changes final colours.
 

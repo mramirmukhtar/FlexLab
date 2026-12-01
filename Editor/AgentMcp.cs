@@ -24,7 +24,7 @@ namespace FlexLab.Live
         static readonly ConcurrentQueue<Action> onMain = new();
         static readonly System.Threading.SemaphoreSlim oneCheck = new(1, 1);   // checks run one after another, not "already running"
         static DateTime lastRunStamp;
-        const string PortKey = "FlexLab.AgentMcp.Port", TokenKey = "FlexLab.AgentMcp.Token";
+        const string PortKey = "FlexLab.AgentMcp.Port";
 
         static AgentMcp()
         {
@@ -38,8 +38,8 @@ namespace FlexLab.Live
                 Stop();
             };
             EditorApplication.quitting += Stop;
-            // after a script reload the same address comes back, so an agent that is working keeps its tools
-            if (SessionState.GetInt(PortKey, 0) > 0) Start();
+            // always on in the editor (the person's own Claude Code may use it); after a script reload the same address comes back
+            if (!Application.isBatchMode || SessionState.GetInt(PortKey, 0) > 0) Start();
         }
 
         /// The "flexlab" entry for --mcp-config, or null when the server can't start.
@@ -53,16 +53,15 @@ namespace FlexLab.Live
         static void Start()
         {
             if (http != null) return;
-            token = SessionState.GetString(TokenKey, "");
-            if (token.Length == 0) { token = Guid.NewGuid().ToString("N"); SessionState.SetString(TokenKey, token); }
-            int saved = SessionState.GetInt(PortKey, 0);
-            for (int i = 0; i < 20 && http == null; i++)
+            // one address per project, kept in Library/FlexLabLive (FlexConnect): the person's own Claude Code can keep it registered
+            var (saved, ports) = FlexConnect.Address();
+            token = saved;
+            foreach (var p in ports)
             {
-                var p = i == 0 && saved > 0 ? saved : UnityEngine.Random.Range(47000, 49000);
-                try { var h = new HttpListener(); h.Prefixes.Add($"http://127.0.0.1:{p}/"); h.Start(); http = h; port = p; SessionState.SetInt(PortKey, p); }
+                try { var h = new HttpListener(); h.Prefixes.Add($"http://127.0.0.1:{p}/"); h.Start(); http = h; port = p; SessionState.SetInt(PortKey, p); break; }
                 catch { }
             }
-            if (http != null) Listen(http);
+            if (http != null) { FlexConnect.Started(port, token); Listen(http); }
         }
 
         static void Stop() { try { http?.Close(); } catch { } http = null; port = 0; }
@@ -102,7 +101,7 @@ namespace FlexLab.Live
                         ["serverInfo"] = new JObject { ["name"] = "flexlab", ["version"] = "1" },
                     },
                     "tools/list" => new JObject { ["tools"] = Tools() },
-                    "tools/call" => await Call((string)req["params"]?["name"], req["params"]?["arguments"] as JObject ?? new JObject()),
+                    "tools/call" => await Counted((string)req["params"]?["name"], req["params"]?["arguments"] as JObject ?? new JObject()),
                     "ping" => new JObject(),
                     _ => null,
                 };
@@ -155,30 +154,114 @@ namespace FlexLab.Live
         // errors that the agent's next file usually fixes (a type or member it hasn't written yet): not worth an interruption
         static readonly System.Text.RegularExpressions.Regex notYet = new(@"error CS(0246|0234|0103|1061|0117):");
 
-        /// After the agent saves a .cs in Play: wait for the hot compile of that file (up to 3 s) and give its errors back with the write.
-        static double compileAt;
-        static void CompileSoon()
+        // tool calls being answered now: no background compile starts during one (a run compiles what it needs itself)
+        static int calls;
+        static async Task<JToken> Counted(string name, JObject a)
         {
-            bool first = compileAt == 0;
-            compileAt = EditorApplication.timeSinceStartup + 1.5;   // each new save moves it on: a multi-file edit compiles once
-            if (!first) return;
-            void Tick()
+            System.Threading.Interlocked.Increment(ref calls);
+            try
             {
-                if (EditorApplication.timeSinceStartup < compileAt) return;
-                EditorApplication.update -= Tick; compileAt = 0;
-                if (!EditorApplication.isPlayingOrWillChangePlaymode && !EditorApplication.isCompiling) AssetDatabase.Refresh();
+                string note = null;
+                if (name == "run")
+                {
+                    var (patched, error, said) = await Main(() => Patch(a));   // SessionState: main thread only
+                    if (error != null) return Text(error, true);
+                    a = patched; note = said;
+                }
+                var res = await Call(name, a);
+                return note != null ? AgentCompile.WithNote(res, note) : res;
             }
-            EditorApplication.update += Tick;
+            finally { System.Threading.Interlocked.Decrement(ref calls); }
+        }
+
+        // run {patch:[{old,new}]}: text replacements on the last run's code (or the check kept as `name`), then that runs
+        const string CodeKey = "FlexLab.AgentMcp.Code";
+        static (JObject args, string error, string note) Patch(JObject a)
+        {
+            JObject kept; try { kept = JObject.Parse(SessionState.GetString(CodeKey, "{}")); } catch { kept = new JObject(); }
+            var name = ((string)a["name"])?.Trim();
+            string note = null;
+            if (a["patch"] is JArray patches && patches.Count > 0)
+            {
+                var given = (string)a["code"];
+                var (code, from) = !string.IsNullOrWhiteSpace(given) ? (given, "the code given")
+                    : !string.IsNullOrEmpty(name) && (string)kept["name:" + name] is string k ? (k, $"the check kept as '{name}'")
+                    : ((string)kept["last"], "the last run's code");
+                if (string.IsNullOrEmpty(code)) return (null, "patch: there is no earlier run to patch" + (string.IsNullOrEmpty(name) ? "" : $" (no check kept as '{name}')") + " — send the code", null);
+                int i = 0;
+                foreach (var p in patches.OfType<JObject>())
+                {
+                    i++;
+                    var old = (string)p["old"]; var neu = (string)p["new"] ?? "";
+                    if (string.IsNullOrEmpty(old)) return (null, $"patch {i}: `old` is empty — nothing ran", null);
+                    int at = code.IndexOf(old, StringComparison.Ordinal);
+                    if (at < 0) return (null, $"patch {i}: `old` was not found in {from} — nothing ran. Its text is exactly:\n{code}", null);
+                    if (code.IndexOf(old, at + 1, StringComparison.Ordinal) >= 0) return (null, $"patch {i}: `old` is in {from} more than once — give more of the line around it; nothing ran", null);
+                    code = code.Substring(0, at) + neu + code.Substring(at + old.Length);
+                }
+                a = (JObject)a.DeepClone(); a.Remove("patch"); a.Remove("file"); a["code"] = code;
+                note = $"patched {from} ({i} replacement{(i == 1 ? "" : "s")}) and ran it";
+            }
+            var run = (string)a["code"];
+            if (string.IsNullOrWhiteSpace(run) && !string.IsNullOrEmpty((string)a["file"])) try { run = File.ReadAllText(Path.GetFullPath((string)a["file"])); } catch { }
+            if (!string.IsNullOrWhiteSpace(run))
+            {
+                kept["last"] = run;
+                if (!string.IsNullOrEmpty(name)) kept["name:" + name] = run;
+                SessionState.SetString(CodeKey, kept.ToString(Newtonsoft.Json.Formatting.None));
+            }
+            return (a, null, note);
+        }
+
+        /// Outside Play, after a .cs write the gate found compiling: compile in the background while the model thinks, so the next
+        /// run finds it done. Only 1.5 s after the last write (each write moves it on, a write that doesn't compile cancels it), only
+        /// when the whole project still compiles in memory then, and never while a tool call (a run) is answered or Unity compiles.
+        /// A run that comes during it joins it (AgentCompile.BeforeRun); scripts saved during it are newer than its start and are
+        /// compiled by the next run, so a write can't be lost to it.
+        static double compileAt;
+        static int writes;
+        internal static void CompileSoon() => onMain.Enqueue(() =>
+        {
+            writes++;
+            bool first = compileAt == 0;
+            compileAt = EditorApplication.timeSinceStartup + 1.5;
+            if (first) EditorApplication.update += CompileTick;
+        });
+
+        static bool Quiet() => !EditorApplication.isPlayingOrWillChangePlaymode && !EditorApplication.isCompiling && !EditorApplication.isUpdating
+                               && System.Threading.Volatile.Read(ref calls) == 0 && !AgentGate.Holding;
+
+        static async void CompileTick()
+        {
+            if (compileAt == 0) { EditorApplication.update -= CompileTick; return; }
+            if (EditorApplication.timeSinceStartup < compileAt) return;
+            EditorApplication.update -= CompileTick; compileAt = 0;
+            if (!Quiet()) return;
+            int w = writes;
+            try
+            {
+                var saved = await Main(() => AgentCompile.ScriptsSince(AgentCompile.LastCompile));
+                if (saved.Count == 0) return;
+                var errs = await AgentGate.Errors(saved, 20000);   // their assemblies as on disk now ("" = compiles)
+                await Main(() =>
+                {
+                    if (errs != "" || w != writes || compileAt != 0 || !Quiet()) return false;
+                    Debug.Log("[live] FlexLab AI: the saved scripts compile in memory — Unity compiles them now, while the agent goes on");
+                    AssetDatabase.Refresh();
+                    return true;
+                });
+            }
+            catch (Exception e) { Debug.LogWarning("[live] FlexLab AI background compile: " + e.Message); }
         }
 
         static async Task<string> AfterWrite(JObject ev)
         {
             var fp = (string)ev["tool_input"]?["file_path"];
             if (fp != null && (fp.EndsWith(".shader") || fp.EndsWith(".hlsl") || fp.EndsWith(".cginc"))) return await Main(() => ShaderErrors(fp));
+            // outside Play: the script gate compiles the project in memory (a shell command's .cs writes too, by file time)
+            if ((string)ev["tool_name"] == "Bash" || fp != null && fp.EndsWith(".cs") && !await Main(() => EditorApplication.isPlaying)) return await AgentGate.After(ev);
             if (fp == null || !fp.EndsWith(".cs")) return "";
             var full = Path.GetFullPath(fp);
-            // outside Play: start compiling a moment after the last save, while the agent goes on writing (the next run finds it done)
-            // (no background compile here: it raced the agent's next writes; run compiles saved scripts itself and the gate stops broken ones)
             var got = new TaskCompletionSource<string>();
             bool Is(string f) { try { return string.Equals(Path.GetFullPath(f), full, StringComparison.OrdinalIgnoreCase); } catch { return false; } }
             Action<string[], System.Collections.Generic.Dictionary<string, string>> on = (ok, bad) =>
@@ -234,22 +317,51 @@ namespace FlexLab.Live
                 ["additionalContext"] = $"FlexLab: {Path.GetFileName(rel)} doesn't compile" + (rel.EndsWith(".shader") ? "" : " in the shaders that include it") + ":\n" + string.Join("\n", errs) } }.ToString(Newtonsoft.Json.Formatting.None);
         }
 
+        /// The files a tool call writes: an edit tool's file, or the project files a shell command writes (sed -i, a script, > …).
+        static System.Collections.Generic.List<string> WrittenFiles(JObject ev)
+        {
+            var cwd = (string)ev["cwd"] ?? Directory.GetCurrentDirectory();
+            var files = new System.Collections.Generic.List<string>();
+            if ((string)ev["tool_input"]?["file_path"] is string fp) files.Add(fp);
+            else if ((string)ev["tool_input"]?["notebook_path"] is string np) files.Add(np);
+            else if (ShellWrites(ev) && (string)ev["tool_input"]?["command"] is string cmd)
+                foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(cmd, @"(?:[\w./~-]*/)?(?:Assets|Packages|ProjectSettings)/[^\s'"";|&<>()]+\.\w+"))
+                    try { files.Add(Path.IsPathRooted(m.Value) ? m.Value : Path.Combine(cwd, m.Value)); } catch { }   // command text: Windows throws on odd characters
+            return files;
+        }
+
+        /// A shell command that may write files (sed -i, a script, > …).
+        static bool ShellWrites(JObject ev) => (string)ev["tool_input"]?["command"] is string cmd &&
+            System.Text.RegularExpressions.Regex.IsMatch(cmd, @"sed\s+-i|perl\s+-[a-z]*i|python|(?<![0-9&])>>?\s*(?!/dev/null|&)\S|\btee\b|<<|\bmv\b|\bcp\b|\brm\b");
+
         static async Task Hook(HttpListenerContext c)
         {
             string body;
             using (var r = new StreamReader(c.Request.InputStream, Encoding.UTF8)) body = await r.ReadToEndAsync();
             var ev = JObject.Parse(body);
-            if ((string)ev["hook_event_name"] == "PostToolUse") { await Answer(c, await AfterWrite(ev)); return; }
             var session = (string)ev["session_id"] ?? "";
-            var cwd = (string)ev["cwd"] ?? Directory.GetCurrentDirectory();
-            // the files this call writes: an edit tool's file, or the project files a shell command writes (sed -i, a script, > …)
-            var files = new System.Collections.Generic.List<string>();
-            if ((string)ev["tool_input"]?["file_path"] is string fp) files.Add(fp);
-            else if ((string)ev["tool_input"]?["notebook_path"] is string np) files.Add(np);
-            else if ((string)ev["tool_input"]?["command"] is string cmd && System.Text.RegularExpressions.Regex.IsMatch(cmd, @"sed\s+-i|perl\s+-[a-z]*i|python|(?<![0-9&])>>?\s*(?!/dev/null|&)\S|\btee\b|<<|\bmv\b|\bcp\b|\brm\b"))
-                foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(cmd, @"(?:[\w./~-]*/)?(?:Assets|Packages|ProjectSettings)/[^\s'"";|&<>()]+\.\w+"))
-                    try { files.Add(Path.IsPathRooted(m.Value) ? m.Value : Path.Combine(cwd, m.Value)); } catch { }   // command text: Windows throws on odd characters
+            var files = WrittenFiles(ev);
+            if ((string)ev["hook_event_name"] == "PostToolUse")
+            {   // the files after the tool: what the request changed (RequestChanges, for Rewind)
+                try
+                {
+                    if ((string)ev["tool_name"] == "Bash") await Main(() => { RequestChanges.AfterShell(session); return true; });
+                    else RequestChanges.AfterTool(session, files);
+                }
+                catch (Exception e) { onMain.Enqueue(() => Debug.LogWarning("[flexlab] request changes: " + e.Message)); }
+                await Answer(c, await AfterWrite(ev)); return;
+            }
             string reply = "";   // nothing: the call goes ahead
+            // searching scene, prefab or material files as text for an asset's GUID: inspect says who uses an asset, without reading them
+            if ((string)ev["tool_input"]?["command"] is string gc && System.Text.RegularExpressions.Regex.IsMatch(gc, @"(^|[\s;&|(])(e?grep|rg|ag|ack|git\s+grep)\s")
+                && System.Text.RegularExpressions.Regex.IsMatch(gc, @"\.(unity|prefab|mat)\b"))
+            {
+                await Answer(c, new JObject { ["hookSpecificOutput"] = new JObject { ["hookEventName"] = "PreToolUse", ["permissionDecision"] = "deny",
+                    ["permissionDecisionReason"] = "FlexLab: don't search .unity/.prefab/.mat files as text (Unity has them open, and GUID greps are slow and miss things). " +
+                        "mcp__flexlab__inspect {target:\"Assets/…/X.mat\"} (any asset) lists the project files that use it; for an object in the scene, inspect its hierarchy path." } }
+                    .ToString(Newtonsoft.Json.Formatting.None));
+                return;
+            }
             foreach (var file in files.Distinct())
             {
                 if (reply.Length > 0) break;
@@ -281,8 +393,19 @@ namespace FlexLab.Live
                 if (reply.Length > 0 && me != null) { var waiter = me; var holderChat = other; var f = full; onMain.Enqueue(() => LiveAgent.WaitFor(waiter, holderChat, f)); }
                 onMain.Enqueue(() => Debug.Log(note));
             }
-            // outside Play a .cs reaches the disk only if it compiles (AgentGate)
-            if (reply.Length == 0) reply = await AgentGate.Check(ev) ?? "";
+            // a shell command's start: the .cs files it writes are checked after it (AgentGate)
+            if (reply.Length == 0) AgentGate.Before(ev);
+            // the files as they are before the tool writes them: what the request changed (RequestChanges, for Rewind)
+            // (a shell command: a project snapshot before and after it — the paths in its text are often relative or partial)
+            bool shell = (string)ev["tool_name"] == "Bash";
+            if (reply.Length == 0 && (shell ? ShellWrites(ev) : files.Count > 0))
+                try
+                {
+                    var (rc, rq, rt) = await Main(() => LiveAgent.RequestOf(session, null));
+                    if (shell) await Main(() => { RequestChanges.BeforeShell(session, rc, rq, rt); return true; });
+                    else RequestChanges.BeforeTool(session, rc, rq, rt, files);
+                }
+                catch (Exception e) { onMain.Enqueue(() => Debug.LogWarning("[flexlab] request changes: " + e.Message)); }
             var bytes = Encoding.UTF8.GetBytes(reply);
             c.Response.ContentType = "application/json"; c.Response.ContentLength64 = bytes.Length;
             await c.Response.OutputStream.WriteAsync(bytes, 0, bytes.Length);
@@ -298,7 +421,7 @@ namespace FlexLab.Live
                 ["description"] = "Run C# lines in the open Unity game (in Play) or editor, like `unity command flexlab run`: code just saved is applied first " +
                     "(outside Play it waits for Unity to compile the saved scripts and says how it went; no separate wait needed); " +
                     "`yield return` waits (seconds of game time, Hot.Until, Hot.Step); Hot.* helpers. Returns the result text and the screenshots the check took, as images. " +
-                    "Without code: `recheck:true` reruns the kept checks, `play:\"on\"|\"off\"|\"restart\"` changes Play, nothing else gives the last code edit's outcome (OK / ERROR with the compile errors / RESTART) and whether the game is in Play.",
+                    "Without code: `recheck:true` reruns the kept checks, `play:\"on\"|\"restart\"` enters or restarts Play (FlexLab leaves it by itself when your request ends), nothing else gives the last code edit's outcome (OK / ERROR with the compile errors / RESTART) and whether the game is in Play.",
                 ["inputSchema"] = new JObject
                 {
                     ["type"] = "object",
@@ -308,6 +431,8 @@ namespace FlexLab.Live
                         ["file"] = new JObject { ["type"] = "string", ["description"] = "or a path to a file with these lines" },
                         ["fresh"] = new JObject { ["type"] = "boolean", ["description"] = "put the scene back to the savepoint (Hot.Save) before running; the first fresh run takes the savepoint" },
                         ["name"] = new JObject { ["type"] = "string", ["description"] = "keep this check under a name for this Play, so `run {recheck:true}` can rerun it" },
+                        ["patch"] = new JObject { ["type"] = "array", ["items"] = new JObject { ["type"] = "object", ["properties"] = new JObject { ["old"] = new JObject { ["type"] = "string" }, ["new"] = new JObject { ["type"] = "string" } } },
+                            ["description"] = "instead of code: [{old, new}] exact text replacements applied to the last run's code (or to the check kept as `name`), then it runs — fix a small error without sending the whole check again; `old` must be found once" },
                         ["play"] = new JObject { ["type"] = new JArray("boolean", "string"), ["description"] = "true (with code, outside Play): enter Play and run the check there; the game stays on (paused between checks) so the .cs edits you save next apply in it in about half a second; FlexLab leaves this Play when your request ends — no need to turn it off. " +
                             "\"on\" | \"off\" | \"restart\" without code: enter, leave or restart Play; answers once the first frames have run (or the editor is back, scripts recompiled), with the console errors on the way; restart is a fresh start, the game's state is not kept. \"restart\" with code: restart, then run the check on the fresh game" },
                         ["recheck"] = new JObject { ["type"] = "boolean", ["description"] = "rerun the checks kept by name (all, or `names`) against the current code, each as it was run; one table of their Hot.Expect rows, marking rows that changed since the previous run" },
@@ -443,7 +568,11 @@ namespace FlexLab.Live
                 return await await Main(() => AgentPlay.StartRun(a, c0, id0, "FlexLab restarted Play first — the last edit can't apply to the running game: " + why, state: "restart"));
             }
             await oneCheck.WaitAsync();
-            try { return AgentCompile.WithNote(AgentCompile.WithNote(await RunCheck(code, (bool?)a["fresh"] ?? false, (string)a["name"]), note), postponed); } finally { oneCheck.Release(); }
+            // what the run changes in files and open scenes belongs to its request (RequestChanges, for Rewind)
+            var chatId = c0?.Request.QueryString["chat"];
+            var scope = await Main(() => { var (rc, rq, rt) = LiveAgent.RequestOf(null, chatId); return RequestChanges.BeginRun(rq, rc, rt); });
+            try { return AgentCompile.WithNote(AgentCompile.WithNote(await RunCheck(code, (bool?)a["fresh"] ?? false, (string)a["name"]), note), postponed); }
+            finally { if (scope != null) await Main(() => { RequestChanges.EndRun(scope); return true; }); oneCheck.Release(); }
         }
 
         // run {recheck:true}: the kept checks again, resumed and paused like a run
@@ -496,16 +625,74 @@ namespace FlexLab.Live
                 { EditorApplication.isPaused = true; SessionState.SetBool(PausedKey, true); }
                 return true;
             });
+            check += await Main(() => HelperCards(code, check));
             var text = edit + check.TrimEnd() + (string.IsNullOrWhiteSpace(checkName) ? ""
                                                                               : $"\nkept as '{checkName.Trim()}' — `run {{recheck:true}}` reruns it");
             // every row passes: say so plainly, and what counts as proof
             var all = System.Text.RegularExpressions.Regex.Match(check, @"Checks: (\d+)/(\d+) pass");
             if (all.Success && all.Groups[1].Value == all.Groups[2].Value && all.Groups[1].Value != "0")
-                text += $"\nall {all.Groups[1].Value} requirements pass — values the request named, read back, are the proof; a look check is only for requests about the look.";
+                text = Passing(text) + $"\nall {all.Groups[1].Value} requirements pass — values the request named, read back, are the proof; a look check is only for requests about the look.";
             var result = Text(text, Kind(check) == "ERROR");
             var images = await Main(() => Pictures(text));
             foreach (var img in images) ((JArray)result["content"]).Add(new JObject { ["type"] = "image", ["data"] = img, ["mimeType"] = "image/jpeg" });
             return result;
+        }
+
+        /// A check's compile error CS1061 (no such member) or CS1503 (wrong argument) on a line that calls Hot.*: the real signatures of
+        /// the helpers on that line (what they take and give back), so the fix needs no lookup.
+        static string HelperCards(string code, string result)
+        {
+            try
+            {
+                var lines = code.Replace("\r", "").Split('\n');
+                var names = new System.Collections.Generic.List<string>();
+                foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(result, @"run\.cs\((\d+),\d+\): error CS(1061|1503)"))
+                {
+                    int l = int.Parse(m.Groups[1].Value) - 1;
+                    if (l < 0 || l >= lines.Length) continue;
+                    foreach (System.Text.RegularExpressions.Match h in System.Text.RegularExpressions.Regex.Matches(lines[l], @"\bHot\.(\w+)"))
+                        if (!names.Contains(h.Groups[1].Value)) names.Add(h.Groups[1].Value);
+                }
+                if (names.Count == 0) return "";
+                string T(Type t) => t == typeof(void) ? "void" : t == typeof(object) ? "object" : t == typeof(float) ? "float" : t == typeof(int) ? "int" : t == typeof(bool) ? "bool" : t == typeof(string) ? "string"
+                    : t.IsGenericType ? t.Name.Split('`')[0] + "<" + string.Join(", ", t.GetGenericArguments().Select(T)) + ">" : t.Name;
+                var sigs = names.Take(4).SelectMany(n => typeof(global::Hot).GetMembers(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static).Where(x => x.Name == n).Select(x =>
+                    x is System.Reflection.MethodInfo mi ? $"{T(mi.ReturnType)} Hot.{mi.Name}{(mi.IsGenericMethod ? "<" + string.Join(", ", mi.GetGenericArguments().Select(T)) + ">" : "")}(" +
+                        string.Join(", ", mi.GetParameters().Select(p => T(p.ParameterType) + " " + p.Name + (p.HasDefaultValue ? " = " + (p.DefaultValue ?? "null") : ""))) + ")" +
+                        (mi.ReturnType == typeof(object) && n != "Var" ? "  — a wait: `yield return` it" : "")
+                    : x is System.Reflection.PropertyInfo pi ? $"{T(pi.PropertyType)} Hot.{pi.Name}" : x is System.Reflection.FieldInfo fi ? $"{T(fi.FieldType)} Hot.{fi.Name}" : null)
+                    .Where(x => x != null)).Distinct().Take(10).ToList();
+                return sigs.Count == 0 ? "" : "\nthe helpers on that line:\n  " + string.Join("\n  ", sigs) + "\n";
+            }
+            catch { return ""; }
+        }
+
+        /// A result whose Hot.Expect rows all pass: the "world during the check" block becomes one line and a `say:` line said again and
+        /// again is given once with its count (both stay in full when a row fails — then they are the clues).
+        internal static string Passing(string text)
+        {
+            var lines = text.Split('\n');
+            var res = new System.Collections.Generic.List<string>();
+            var says = new System.Collections.Generic.Dictionary<string, int>();
+            for (int i = 0; i < lines.Length; i++)
+            {
+                var l = lines[i];
+                if (l.StartsWith("world during the check (") && l.TrimEnd().EndsWith(":"))
+                {
+                    int n = 0; while (i + 1 < lines.Length && lines[i + 1].StartsWith("  ")) { i++; n++; }
+                    var frames = System.Text.RegularExpressions.Regex.Match(l, @"\((\d+) frames").Groups[1].Value;
+                    res.Add($"world during the check ({frames} frames): {n} line(s) of events — given in full when a row fails");
+                    continue;
+                }
+                if (l.StartsWith("say: "))
+                {
+                    if (says.TryGetValue(l, out var c)) { says[l] = c + 1; continue; }
+                    says[l] = 1;
+                }
+                res.Add(l);
+            }
+            for (int i = 0; i < res.Count; i++) if (says.TryGetValue(res[i], out var c) && c > 1) res[i] += $"  (×{c})";
+            return string.Join("\n", res);
         }
 
         const string PausedKey = "FlexLab.Live.PausedBetweenChecks";

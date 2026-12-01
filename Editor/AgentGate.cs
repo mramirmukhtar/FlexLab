@@ -5,7 +5,6 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
-using FlexLab.Live.Hot;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEditor.Compilation;
@@ -15,33 +14,64 @@ using Debug = UnityEngine.Debug;
 
 namespace FlexLab.Live
 {
-    /// The script gate: outside Play, a .cs the agent writes (Write, Edit, MultiEdit) reaches the disk only if it compiles — so a
-    /// broken edit never starts Unity's compile and script reload. The PreToolUse hook asks it before the write; it compiles the
-    /// file's new text in memory with Unity's Roslyn (Compiler~/GateCompiler.cs) together with the other files of its assembly as
-    /// they are on disk. Errors from names nobody has written yet are left out (a multi-file edit writes them next). On a timeout
-    /// (~1.5 s) or any failure of its own it lets the write through. In Play it stays out: hot reload reports errors there.
+    /// The script gate: outside Play, the agent's .cs writes (Write, Edit, or a shell command — found by file time) always reach the
+    /// disk; after each one the whole assembly of the changed files is compiled in memory with Unity's Roslyn (Compiler~/GateCompiler.cs).
+    /// While it doesn't compile, Unity's auto refresh is held (AssetDatabase.DisallowAutoRefresh), so a change written one file at a
+    /// time (a signature and then its callers) never starts a compile and a script reload half-way; the errors go back with the write
+    /// (PostToolUse) and `run` refuses until the project compiles. The hold is let go as soon as it compiles, and on a script reload,
+    /// Play, quitting and the end of the agent's request. On a timeout or any failure of its own it holds nothing (fails open).
+    /// In Play it stays out: hot reload reports errors there.
     [InitializeOnLoad]
     static class AgentGate
     {
-        const int BudgetMs = 1500, MaxErrors = 6;
+        const int BudgetMs = 3500, MaxErrors = 8, AllErrors = 400;
         const string UsedKey = "FlexLab.AgentGate.Used";
-        static MethodInfo check;
+        static MethodInfo project;
         static Task warming;
         static CAssembly[] assemblies;    // the project's script assemblies; read again after each compile
         static string root;
+        static bool holding;                                      // Unity's auto refresh held by the gate (balanced: one Disallow, one Allow)
+        static readonly HashSet<string> broken = new();           // assemblies that didn't compile at the last look
+        static readonly Dictionary<string, DateTime> shells = new();   // a shell command's start, by tool call: .cs files written since are its
+        // errors this in-memory compile reports for code Unity compiled fine (generated code, a compiler difference): per assembly, the
+        // error lines without their position, taken when its scripts were as Unity last compiled them; never counted
+        static readonly System.Collections.Concurrent.ConcurrentDictionary<string, List<string>> baseline = new();
+
+        /// Unity's auto refresh is held now because the project doesn't compile.
+        public static bool Holding => holding;
 
         static AgentGate()
         {
             CompilationPipeline.compilationFinished += _ => assemblies = null;
+            AssemblyReloadEvents.beforeAssemblyReload += Release;
+            EditorApplication.playModeStateChanged += s => { if (s == PlayModeStateChange.ExitingEditMode) Release(); };
+            EditorApplication.quitting += Release;
             // after a script reload an agent that is working gets a warm gate again
             if (SessionState.GetBool(UsedKey, false)) EditorApplication.delayCall += WarmUp;
+        }
+
+        /// Let Unity refresh again (main thread).
+        public static void Release()
+        {
+            broken.Clear();
+            if (!holding) return;
+            holding = false;
+            try { AssetDatabase.AllowAutoRefresh(); } catch (Exception e) { Debug.LogWarning("[live] FlexLab AI script check: " + e.Message); }
+            Log("auto refresh released");
+        }
+
+        static void Hold()
+        {
+            if (holding) return;
+            try { AssetDatabase.DisallowAutoRefresh(); holding = true; Log("auto refresh held until the project compiles"); }
+            catch (Exception e) { Debug.LogWarning("[live] FlexLab AI script check: couldn't hold auto refresh: " + e.Message); }
         }
 
         /// Load the compiler and parse the main assembly in the background, so the agent's first write is checked in time.
         public static void WarmUp()
         {
             SessionState.SetBool(UsedKey, true);
-            if (warming != null && !(warming.IsCompleted && check == null)) return;   // warm, warming, or try again after a failure
+            if (warming != null && !(warming.IsCompleted && project == null)) return;   // warm, warming, or try again after a failure
             try
             {
                 RoslynC.Load();
@@ -49,14 +79,16 @@ namespace FlexLab.Live
                 var src = Path.Combine(pkg != null ? pkg.resolvedPath : Path.GetFullPath("Packages/com.flexlab.live"), "Editor", "Hot", "Compiler~", "GateCompiler.cs");
                 root = Path.GetFullPath(".").Replace('\\', '/').TrimEnd('/') + "/";
                 var refs = RoslynC.With(References());
-                var first = Project().FirstOrDefault(a => a.name == "Assembly-CSharp") ?? Project().FirstOrDefault();
-                var job = first == null ? null : JobFor(first, first.sourceFiles.FirstOrDefault());
+                // the project's own assemblies as Unity last compiled them (no script saved since, and that compile passed): their baseline
+                var stale = new HashSet<string>(AgentCompile.ScriptsSince(AgentCompile.LastCompile).Select(Owner).Where(n => n != null));
+                var jobs = EditorUtility.scriptCompilationFailed ? new List<Job>()
+                    : Ordered(Project().Where(a => a.sourceFiles.Length > 0 && a.sourceFiles[0].StartsWith("Assets/") && !stale.Contains(a.name)).Select(JobFor).ToList());
                 warming = Task.Run(() =>
                 {
                     try
                     {
                         Load(src, refs);
-                        if (job != null) Run(job, File.ReadAllText(job.target), 60000);
+                        foreach (var j in jobs) baseline[j.name] = Sigs(Run(j, new string[0], AllErrors, 60000));
                     }
                     catch (Exception e) { Debug.LogWarning("[live] FlexLab AI script check: couldn't start: " + e.Message); }
                 });
@@ -64,102 +96,155 @@ namespace FlexLab.Live
             catch (Exception e) { Debug.LogWarning("[live] FlexLab AI script check: couldn't start: " + e.Message); }
         }
 
-        /// The PreToolUse hook's question for an edit tool: null — let it through; otherwise the hook's deny JSON with the errors.
-        public static async Task<string> Check(JObject ev)
+        /// PreToolUse: a shell command's start time, so the .cs files it writes are found after it. Never refuses anything.
+        public static void Before(JObject ev)
+        {
+            if ((string)ev["tool_name"] != "Bash") return;
+            lock (shells) shells[Key(ev)] = DateTime.UtcNow;
+        }
+
+        static string Key(JObject ev) => (string)ev["tool_use_id"] ?? (string)ev["session_id"] ?? "";
+
+        /// PostToolUse after a write outside Play: compile the changed files' assemblies; hold or release Unity's auto refresh and give
+        /// the errors back as the hook's additional context. "" when there is nothing to say (or the check couldn't answer in time).
+        public static async Task<string> After(JObject ev)
         {
             var sw = Stopwatch.StartNew();
             try
             {
                 var tool = (string)ev["tool_name"];
-                var input = ev["tool_input"] as JObject;
-                var fp = (string)input?["file_path"];
-                if (input == null || fp == null || !fp.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) || tool != "Write" && tool != "Edit" && tool != "MultiEdit") return null;
-                var full = Path.GetFullPath(fp).Replace('\\', '/');
-                var main = AgentMcp.OnMain(() =>
+                var files = new List<string>();
+                if (tool == "Bash")
                 {
-                    if (EditorApplication.isPlayingOrWillChangePlaymode) return (Job)null;
-                    WarmUp();
-                    root ??= Path.GetFullPath(".").Replace('\\', '/').TrimEnd('/') + "/";
-                    if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return null;
-                    var rel = full.Substring(root.Length);
-                    var name = CompilationPipeline.GetAssemblyNameFromScriptPath(rel);
-                    if (string.IsNullOrEmpty(name)) return null;
-                    name = Path.GetFileNameWithoutExtension(name);
-                    var asm = Project().FirstOrDefault(a => a.name == name);
-                    return asm == null ? null : JobFor(asm, full);
-                });
-                if (await Task.WhenAny(main, Task.Delay(BudgetMs)) != main || main.Result == null) return null;
-                var job = main.Result;
-                var text = NewText(tool, input, full);
-                if (text == null) return null;
-                var left = BudgetMs - (int)sw.ElapsedMilliseconds;
-                if (left <= 50) return null;
-                var run = Task.Run(() =>
-                {
-                    if (warming != null && !warming.Wait(left)) throw new TimeoutException("still warming up");
-                    if (check == null) throw new Exception("the gate compiler isn't loaded");
-                    return Run(job, text, Math.Max(1, BudgetMs - (int)sw.ElapsedMilliseconds));
-                });
-                if (await Task.WhenAny(run, Task.Delay(left)) != run) { Log($"{Path.GetFileName(full)}: no answer in {BudgetMs} ms, allowed"); return null; }
-                if (run.IsFaulted) { Log($"{Path.GetFileName(full)}: {run.Exception?.GetBaseException().Message}, allowed"); return null; }
-                var errors = run.Result;
-                if (string.IsNullOrEmpty(errors)) { Log($"{Path.GetFileName(full)} compiles ({sw.ElapsedMilliseconds} ms), allowed"); return null; }
-                var lines = errors.Split('\n').Select(l => l.Replace(root, "")).ToList();
-                Debug.Log($"[live] gate refused {Path.GetFileName(full)} ({sw.ElapsedMilliseconds} ms): {lines.FirstOrDefault(l => l.Trim().Length > 0)}\n" + string.Join("\n", lines));
-                return new JObject
-                {
-                    ["hookSpecificOutput"] = new JObject
-                    {
-                        ["hookEventName"] = "PreToolUse", ["permissionDecision"] = "deny",
-                        ["permissionDecisionReason"] = $"FlexLab: not written — with this change {Path.GetFileName(full)} doesn't compile, and a broken script " +
-                            "would stop Unity's next compile. Fix these and write it again (the file on disk is unchanged):\n" + string.Join("\n", lines) +
-                            "\n(Names that no project file declares yet are not counted, so files of one change can be written in any order.)",
-                    },
-                }.ToString(Newtonsoft.Json.Formatting.None);
+                    DateTime since;
+                    lock (shells) { if (!shells.TryGetValue(Key(ev), out since)) return ""; shells.Remove(Key(ev)); }
+                    files.AddRange(await AgentMcp.OnMain(() => EditorApplication.isPlayingOrWillChangePlaymode ? new List<string>() : AgentCompile.ScriptsSince(since.AddSeconds(-0.5))));
+                }
+                else if ((string)ev["tool_input"]?["file_path"] is string fp && fp.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)) files.Add(fp);
+                if (files.Count == 0) return "";
+                var errors = await Errors(files, BudgetMs);
+                if (errors == null) return "";   // no answer: nothing held
+                if (errors.Length == 0) { AgentMcp.CompileSoon(); return ""; }
+                Debug.Log($"[live] FlexLab AI script check ({sw.ElapsedMilliseconds} ms): the project doesn't compile yet, Unity waits\n{errors}");
+                return new JObject { ["hookSpecificOutput"] = new JObject { ["hookEventName"] = "PostToolUse",
+                    ["additionalContext"] = "FlexLab: the project doesn't compile yet:\n" + errors +
+                        "\n— Unity waits until it does (no compile or script reload starts meanwhile), and run refuses until then. " +
+                        "If the rest of this change (another file, the callers of a changed signature) fixes these, write it; otherwise fix them." } }
+                    .ToString(Newtonsoft.Json.Formatting.None);
             }
-            catch (Exception e) { Log("couldn't check, allowed: " + e.Message); return null; }
+            catch (Exception e) { Log("couldn't check, nothing held: " + e.Message); await AgentMcp.OnMain(() => { Release(); return true; }); return ""; }
+        }
+
+        /// The project's compile errors now (the assemblies of `files` and those broken at the last look): "" when it compiles, the
+        /// error lines otherwise, null when there is no answer within `budgetMs` (then nothing is held). Holds or releases auto refresh.
+        public static async Task<string> Errors(IEnumerable<string> files, int budgetMs)
+        {
+            var paths = files.Select(f => { try { return Path.GetFullPath(f).Replace('\\', '/'); } catch { return null; } }).Where(f => f != null).ToList();
+            var jobs = await AgentMcp.OnMain(() =>
+            {
+                if (EditorApplication.isPlayingOrWillChangePlaymode) return null;
+                WarmUp();
+                root ??= Path.GetFullPath(".").Replace('\\', '/').TrimEnd('/') + "/";
+                var names = new HashSet<string>(broken);
+                foreach (var full in paths) if (Owner(full) is string n) names.Add(n);
+                // assemblies with scripts saved since Unity's last compile are referenced from memory, and checked too; the project's own
+                // assemblies that reference a changed one are checked with it (a changed signature breaks its callers there)
+                var saved = AgentCompile.ScriptsSince(AgentCompile.LastCompile).Select(f => Path.GetFullPath(f).Replace('\\', '/')).Concat(paths).Distinct().ToList();
+                var stale = new HashSet<string>(saved.Select(Owner).Where(n => n != null));
+                names.UnionWith(stale);
+                foreach (var a in Project())
+                    if (a.sourceFiles.Length > 0 && a.sourceFiles[0].StartsWith("Assets/") && a.assemblyReferences.Any(r => names.Contains(r.name))) names.Add(a.name);
+                var list = Ordered(Project().Where(a => names.Contains(a.name)).Select(JobFor).ToList());
+                foreach (var j in list)
+                {
+                    j.live = stale.ToArray();
+                    // a new script Unity hasn't imported yet isn't in its assembly's list: add it
+                    j.files = j.files.Concat(saved.Where(p => p.EndsWith(".cs") && File.Exists(p) && !j.files.Contains(p) && Owner(p) == j.name)).ToArray();
+                }
+                return list;
+            });
+            if (jobs == null || jobs.Count == 0) return null;
+            var run = Task.Run(() =>
+            {
+                if (warming != null && !warming.Wait(budgetMs)) throw new TimeoutException("still warming up");
+                if (project == null) throw new Exception("the gate compiler isn't loaded");
+                return jobs.Select(j => (j.name, err: Count(j.name, Run(j, j.live, AllErrors, budgetMs)))).ToList();
+            });
+            if (await Task.WhenAny(run, Task.Delay(budgetMs)) != run) { Log($"no answer in {budgetMs} ms, nothing held"); await AgentMcp.OnMain(() => { Release(); return true; }); return null; }
+            if (run.IsFaulted) { Log($"{run.Exception?.GetBaseException().Message}, nothing held"); await AgentMcp.OnMain(() => { Release(); return true; }); return null; }
+            var res = run.Result;
+            return await AgentMcp.OnMain(() =>
+            {
+                foreach (var r in res) { if (r.err == null) broken.Remove(r.name); else broken.Add(r.name); }
+                if (broken.Count == 0) { Release(); return ""; }
+                Hold();
+                return string.Join("\n", res.Where(r => r.err != null).Select(r => r.err)).Replace(root, "");
+            });
+        }
+
+        // the assembly a script belongs to (Unity knows it by its folder, also before importing it)
+        static string Owner(string path)
+        {
+            try
+            {
+                root ??= Path.GetFullPath(".").Replace('\\', '/').TrimEnd('/') + "/";
+                var full = Path.GetFullPath(path).Replace('\\', '/');
+                if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return null;
+                var n = CompilationPipeline.GetAssemblyNameFromScriptPath(full.Substring(root.Length));
+                return string.IsNullOrEmpty(n) ? null : Path.GetFileNameWithoutExtension(n);
+            }
+            catch { return null; }
+        }
+
+        // an error line without its position: "file: error CSxxxx: message"
+        static string Sig(string line) => System.Text.RegularExpressions.Regex.Replace(line, @"^(.*?)\(\d+,\d+\)", "$1");
+        static List<string> Sigs(string errors) => errors == null ? new List<string>() : errors.Split('\n').Where(l => l.Contains(": error CS")).Select(Sig).ToList();
+
+        // the errors that count: those not in the assembly's baseline (each baseline line takes away one like it); null when none
+        static string Count(string asm, string errors)
+        {
+            if (errors == null) return null;
+            var known = baseline.TryGetValue(asm, out var b) ? new List<string>(b) : new List<string>();
+            var left = new List<string>();
+            foreach (var l in errors.Split('\n').Where(l => l.Contains(": error CS")))
+            {
+                int i = known.IndexOf(Sig(l));
+                if (i >= 0) known.RemoveAt(i); else left.Add(l);
+            }
+            if (left.Count == 0) return null;
+            return string.Join("\n", left.Take(MaxErrors)) + (left.Count > MaxErrors ? $"\n… {left.Count - MaxErrors} more" : "");
+        }
+
+        // referenced assemblies before the ones that reference them
+        static List<Job> Ordered(List<Job> jobs)
+        {
+            var res = new List<Job>(); var left = new List<Job>(jobs);
+            while (left.Count > 0)
+            {
+                var next = left.FirstOrDefault(j => !j.deps.Any(d => left.Any(o => o.name == d))) ?? left[0];
+                res.Add(next); left.Remove(next);
+            }
+            return res;
         }
 
         static void Log(string s) => Debug.Log("[live] FlexLab AI script check: " + s);
 
-        // the file's text after the edit; null when the edit can't be applied (the tool itself will say so)
-        static string NewText(string tool, JObject input, string full)
-        {
-            if (tool == "Write") return (string)input["content"];
-            if (!File.Exists(full)) return null;
-            var text = File.ReadAllText(full);
-            var edits = tool == "Edit" ? new[] { input } : (input["edits"] as JArray)?.OfType<JObject>().ToArray();
-            if (edits == null) return null;
-            foreach (var e in edits)
-            {
-                var from = (string)e["old_string"]; var to = (string)e["new_string"] ?? "";
-                if (string.IsNullOrEmpty(from)) { if (text.Length == 0) { text = to; continue; } return null; }
-                int at = text.IndexOf(from, StringComparison.Ordinal);
-                if (at < 0) return null;
-                text = (bool?)e["replace_all"] == true ? text.Replace(from, to) : text.Substring(0, at) + to + text.Substring(at + from.Length);
-            }
-            return text;
-        }
+        // what a check needs from Unity, read on the main thread: the assembly, its source files, references, defines
+        sealed class Job { public string name; public string[] files, refs, defines, deps, live = new string[0]; public bool unsafeCode; }
 
-        // what a check needs from Unity, read on the main thread: the assembly, its source files, references, defines, the written file
-        sealed class Job { public string name, target; public string[] files, refs, defines; public bool unsafeCode; }
+        static Job JobFor(CAssembly a)
+            => new Job { name = a.name, files = a.sourceFiles.Select(f => Path.GetFullPath(f).Replace('\\', '/')).ToArray(), refs = a.allReferences.Select(Path.GetFullPath).ToArray(),
+                defines = a.defines, unsafeCode = a.compilerOptions.AllowUnsafeCode, deps = a.assemblyReferences.Select(r => r.name).ToArray() };
 
-        static Job JobFor(CAssembly a, string target)
-        {
-            if (target == null) return null;
-            return new Job { name = a.name, files = a.sourceFiles.Select(f => Path.GetFullPath(f).Replace('\\', '/')).ToArray(), refs = a.allReferences.Select(Path.GetFullPath).ToArray(),
-                defines = a.defines, unsafeCode = a.compilerOptions.AllowUnsafeCode, target = Path.GetFullPath(target).Replace('\\', '/') };
-        }
-
-        static string Run(Job j, string text, int waitMs)
-            => (string)check.Invoke(null, new object[] { j.name, j.files, j.refs, j.defines, j.unsafeCode, j.target, text, MaxErrors, waitMs });
+        static string Run(Job j, string[] live, int max, int waitMs)
+            => (string)project.Invoke(null, new object[] { j.name, j.files, j.refs, j.defines, j.unsafeCode, live, max, waitMs });
 
         static CAssembly[] Project() => assemblies ??= CompilationPipeline.GetAssemblies(AssembliesType.Editor);
 
         // the gate compiler, built once per version of its source and cached in Library/FlexLabLive
         static void Load(string srcPath, string[] refs)
         {
-            if (check != null) return;
+            if (project != null) return;
             var src = File.ReadAllText(srcPath);
             var dir = Path.Combine("Library", "FlexLabLive");
             Directory.CreateDirectory(dir);
@@ -172,7 +257,7 @@ namespace FlexLab.Live
                 var err = RoslynC.Build(src, refs, dll, "FlexLabGateCompiler");
                 if (err != null) throw new Exception("the gate compiler did not compile:\n" + err);
             }
-            check = System.Reflection.Assembly.Load(File.ReadAllBytes(dll)).GetType("FlexLab.Live.GateCompiler.Gate").GetMethod("Check");
+            project = System.Reflection.Assembly.Load(File.ReadAllBytes(dll)).GetType("FlexLab.Live.GateCompiler.Gate").GetMethod("Project");
         }
 
         static List<string> References()

@@ -38,7 +38,15 @@ namespace FlexLab.Live
             var sb = new StringBuilder();
             var assetPath = target.Replace('\\', '/');
             var asset = assetPath.StartsWith("Assets/") || assetPath.StartsWith("Packages/") ? AssetDatabase.LoadMainAssetAtPath(assetPath) : null;
-            if (asset != null) Asset(asset, assetPath, depth, fields, sb);
+            if (asset != null)
+            {
+                Asset(asset, assetPath, depth, fields, sb);
+                // who uses it: the project files that reference its GUID (scenes, prefabs, materials, other assets)
+                List<string> users; try { users = AssetUsers.Of(assetPath); } catch { users = null; }
+                if (users != null)
+                    sb.AppendLine(users.Count == 0 ? "used by: no other project file references it" :
+                        $"used by {users.Count} file(s): " + string.Join(", ", users.Take(25)) + (users.Count > 25 ? $", +{users.Count - 25} more" : ""));
+            }
             else
             {
                 var go = global::Hot.Find(target);

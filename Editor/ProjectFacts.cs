@@ -34,10 +34,10 @@ namespace FlexLab.Live
                 var project = new Lazy<AgentApi.Project>(() => { AgentApi.ClearDecls(); return AgentApi.Load(); });
                 sb.Append(Conventions());
                 var rules = RuleFiles();
-                var docs = rules.Where(f => !AutoLoaded.Contains(f)).ToList();
-                if (docs.Count > 0 && RulesSize(docs) > RulesInlineMax)
-                    sb.Append("- the project's rules: " + (docs.Count < rules.Count ? InContext(rules) + "; the docs it points to: " : "") + string.Join(", ", docs) + "\n");
-                else if (docs.Count == 0 && rules.Count > 0) sb.Append("- the project's rules: " + InContext(rules) + "\n");
+                // CLAUDE.md is in the context already; the other rule docs come whole below (RulesInline) as far as they fit, the rest by path
+                if (rules.Any(AutoLoaded.Contains)) sb.Append("- the project's rules: " + InContext(rules) + (rules.Count(AutoLoaded.Contains) > 1 ? " — don't read them again\n" : " — don't read it again\n"));
+                var rest = Docs(rules).rest;
+                if (rest.Count > 0) sb.Append("- the project's other rule docs (too big to inline here; read one when the work needs it): " + string.Join(", ", rest) + "\n");
                 var cam = Camera.main;
                 if (cam) sb.Append($"- main camera: {(global::Hot.PathOf(cam.gameObject))} at {V(cam.transform.position)} looking {V(cam.transform.forward)}\n");
 
@@ -91,6 +91,7 @@ namespace FlexLab.Live
                 foreach (var f in builders.Take(4)) sb.Append("  " + Outline(f) + "\n");
             }
             sb.Append(WhoBuilds(project));
+            sb.Append(EntryPoints());
 
             // space each top-level object takes: renderers and colliders under it together
             var area = new Dictionary<Transform, Bounds>();
@@ -172,18 +173,29 @@ namespace FlexLab.Live
 
         static long RulesSize(List<string> files) => files.Sum(f => { try { return new System.IO.FileInfo(f).Length; } catch { return 0L; } });
 
+        // the rule docs Claude Code doesn't load by itself, in order (AGENTS.md first, then the docs the rules name): those that fit in
+        // 14 KB together are inlined, the rest listed by path
+        static (List<string> inline, List<string> rest) Docs(List<string> rules)
+        {
+            var inline = new List<string>(); var rest = new List<string>(); long size = 0;
+            foreach (var f in rules.Where(f => !AutoLoaded.Contains(f)))
+            {
+                var n = RulesSize(new List<string> { f });
+                if (size + n <= RulesInlineMax) { inline.Add(f); size += n; } else rest.Add(f);
+            }
+            return (inline, rest);
+        }
+
         /// The project's rule docs that Claude Code doesn't load by itself (AGENTS.md and the .md files CLAUDE.md / AGENTS.md name) whole,
-        /// when together they are at most 14 KB — for the first message of a chat; "" when there are none or they are bigger (then the
-        /// facts list their paths).
+        /// as many as fit in 14 KB together (AGENTS.md first) — for the first message of a chat; "" when there are none (the facts list
+        /// the ones that didn't fit by path).
         public static string RulesInline()
         {
             try
             {
-                var rules = RuleFiles();
-                var files = rules.Where(f => !AutoLoaded.Contains(f)).ToList();
-                if (files.Count == 0 || RulesSize(files) > RulesInlineMax) return "";
-                var sb = new StringBuilder($"The project's rule docs, whole, as they are on disk now: {string.Join(", ", files)}" +
-                                           (files.Count < rules.Count ? " (" + InContext(rules) + ")" : "") + ":\n");
+                var files = Docs(RuleFiles()).inline;
+                if (files.Count == 0) return "";
+                var sb = new StringBuilder($"The project's rule docs, whole, as they are on disk now (no need to read them): {string.Join(", ", files)}:\n");
                 foreach (var f in files) sb.Append($"===== {f} =====\n{System.IO.File.ReadAllText(f).TrimEnd()}\n");
                 return sb.Append("===== end of the project's rules =====\n\n").ToString();
             }
@@ -352,6 +364,38 @@ namespace FlexLab.Live
             foreach (Match c in ClassDecl.Matches(clean))
                 if (c.Index < at && c.Index > best && CsSource.DeclEnd(clean, c.Index) > at) { best = c.Index; name = c.Groups[1].Value; }
             return name;
+        }
+
+        static string entryKey, entryText;
+        static readonly Regex MenuAttr = new(@"\[MenuItem\(\s*""([^""]+)""");
+
+        /// The project's editor entry points: each [MenuItem] with its method, file:line and the scenes (.unity) that file names —
+        /// which builder makes which scene, so it isn't searched for. About 1 KB at most.
+        static string EntryPoints()
+        {
+            var files = EditorFiles();
+            var key = files.Count + "@" + files.Select(f => { try { return System.IO.File.GetLastWriteTimeUtc(f).Ticks; } catch { return 0L; } }).DefaultIfEmpty().Max();
+            if (key == entryKey) return entryText;
+            entryKey = key;
+            var items = new List<string>();
+            foreach (var f in files)
+            {
+                string[] lines; try { lines = System.IO.File.ReadAllLines(f); } catch { continue; }
+                var scenes = lines.SelectMany(l => Regex.Matches(l, @"[\w./-]+\.unity\b").Cast<Match>().Select(m => System.IO.Path.GetFileName(m.Value))).Distinct().Take(3).ToList();
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    var m = MenuAttr.Match(lines[i]);
+                    if (!m.Success || m.Groups[1].Value.Contains("validate", StringComparison.OrdinalIgnoreCase)) continue;
+                    int d = i; while (d < lines.Length && d < i + 4 && !MethodDecl.IsMatch(lines[d])) d++;
+                    var method = d < lines.Length ? MethodDecl.Match(lines[d]) : Match.Empty;
+                    if (!method.Success) continue;
+                    var cls = ClassAt(f, d) ?? System.IO.Path.GetFileNameWithoutExtension(f);
+                    items.Add($"  \"{m.Groups[1].Value}\" → {cls}.{method.Groups[1].Value}() {f}:{d + 1}" + (scenes.Count > 0 ? " · names " + string.Join(", ", scenes) : ""));
+                }
+            }
+            entryText = items.Count == 0 ? "" : "- editor entry points of the project (menu → method; the scenes its file names):\n" + string.Join("\n", items.Take(14)) +
+                (items.Count > 14 ? $"\n  … {items.Count - 14} more" : "") + "\n";
+            return entryText;
         }
 
         // the project's own editor scripts

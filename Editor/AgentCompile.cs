@@ -45,6 +45,8 @@ namespace FlexLab.Live
         static readonly List<string> errors = new();
 
         static double Now => (DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds;
+        /// The start of the last finished compile: scripts written after it aren't in the loaded code.
+        internal static DateTime LastCompile => stamp;
 
         static AgentCompile()
         {
@@ -65,6 +67,33 @@ namespace FlexLab.Live
             EditorApplication.update += Tick;
             var saved = SessionState.GetString(OpKey, "");
             if (saved.Length > 0) { try { op = JObject.Parse(saved); op["phase"] = "reloaded"; op["phaseAt"] = Now; } catch { op = null; } SessionState.EraseString(OpKey); }
+        }
+
+        /// Project scripts written after `since` (Assets/, embedded and local packages) — a shell command's .cs writes.
+        internal static List<string> ScriptsSince(DateTime since)
+        {
+            var res = new List<string>();
+            foreach (var r in Roots())
+                foreach (var f in Directory.EnumerateFiles(r, "*.cs", SearchOption.AllDirectories))
+                {
+                    var rel = f.Replace('\\', '/');
+                    if (rel.Contains("~/") || rel.Contains("/.")) continue;
+                    try { if (File.GetLastWriteTimeUtc(f) > since) res.Add(Path.GetFullPath(f)); } catch { }
+                }
+            return res;
+        }
+
+        static IEnumerable<string> Roots()
+        {
+            var roots = new List<string> { "Assets" };
+            try
+            {
+                roots.AddRange(UnityEditor.PackageManager.PackageInfo.GetAllRegisteredPackages()
+                    .Where(p => p.source == UnityEditor.PackageManager.PackageSource.Local || p.source == UnityEditor.PackageManager.PackageSource.Embedded)
+                    .Select(p => p.resolvedPath));
+            }
+            catch { }
+            return roots.Distinct().Where(Directory.Exists);
         }
 
         /// Project scripts written after the last compile started (Assets/, embedded and local packages).
@@ -102,6 +131,13 @@ namespace FlexLab.Live
         /// (reply, _): answer this instead (compile errors, or "still compiling" when the request couldn't be carried).
         public static async Task<(JObject early, string note)> BeforeRun(HttpListenerContext ctx, JToken id, JObject args)
         {
+            // the script gate holds Unity's refresh while the project doesn't compile: look again (a fix may be in), refuse while it doesn't
+            if (await AgentMcp.OnMain(() => AgentGate.Holding && !EditorApplication.isPlayingOrWillChangePlaymode))
+            {
+                var errs = await AgentGate.Errors(new string[0], 15000);
+                if (!string.IsNullOrEmpty(errs))
+                    return (new JObject { ["content"] = new JArray { new JObject { ["type"] = "text", ["text"] = "the project doesn't compile yet — the check didn't run (Unity waits until it does):\n" + errs } }, ["isError"] = true }, null);
+            }
             var (waiting, note) = await AgentMcp.OnMain<(Task<(string text, bool error, bool run)> wait, string note)>(() =>
             {
                 var n = SessionState.GetString(NoteKey, "");
@@ -113,10 +149,11 @@ namespace FlexLab.Live
                     return EditorUtility.scriptCompilationFailed
                         ? (Task.FromResult(("scripts don't compile — the check didn't run:\n" + CompileErrorsFromStatus(), true, false)), null)
                         : (null, null);
-                op = new JObject { ["args"] = args, ["id"] = id?.ToString(Newtonsoft.Json.Formatting.None), ["fd"] = -1L, ["started"] = Now, ["phase"] = "compiling", ["phaseAt"] = Now, ["files"] = changed.Count };
+                bool joined = EditorApplication.isCompiling;   // a compile already running (the background one): wait for it, then for what came after
+                op = new JObject { ["args"] = args, ["id"] = id?.ToString(Newtonsoft.Json.Formatting.None), ["fd"] = -1L, ["started"] = Now, ["phase"] = "compiling", ["phaseAt"] = Now, ["files"] = changed.Count, ["joined"] = joined };
                 live = new TaskCompletionSource<(string, bool, bool)>(); liveCtx = ctx;
                 refreshAt = DateTime.UtcNow;
-                if (changed.Count > 0) AssetDatabase.Refresh();
+                if (changed.Count > 0 && !joined) AssetDatabase.Refresh();
                 return (live.Task, null);
             });
             if (waiting == null) return (null, note);
@@ -146,6 +183,7 @@ namespace FlexLab.Live
             {
                 // no reload came after the compile (it failed, or nothing needed one): answer here
                 if (since < 1.0) return;
+                if (Again()) return;
                 if (EditorUtility.scriptCompilationFailed || errors.Count > 0)
                     Done($"scripts don't compile ({total:0.0} s) — the check didn't run:\n" + (errors.Count > 0 ? string.Join("\n", errors.Distinct().Take(10)) : CompileErrorsFromStatus()) + MemberCards(errors), true, false);
                 else
@@ -158,6 +196,7 @@ namespace FlexLab.Live
             }
             // reloaded: run the check on the new code and answer the carried request
             if (since < 0.3) return;
+            if (Again()) return;
             var o = op; op = null;
             var note = $"scripts compiled ({total:0.0} s)";
             long fd = (long)o["fd"];
@@ -173,6 +212,17 @@ namespace FlexLab.Live
                 catch (Exception e) { res = new JObject { ["content"] = new JArray { new JObject { ["type"] = "text", ["text"] = note + "\nthe check failed: " + e.Message } }, ["isError"] = true }; }
                 Send(fd, id, res);
             });
+        }
+
+        // a run that joined a compile already running: scripts saved while it ran aren't in it — compile them too, once
+        static bool Again()
+        {
+            if ((bool?)op["joined"] != true) return false;
+            op["joined"] = false;
+            if (EditorUtility.scriptCompilationFailed || errors.Count > 0 || Changed().Count == 0) return false;
+            op["phase"] = "compiling"; op["phaseAt"] = Now; refreshAt = DateTime.UtcNow;
+            AssetDatabase.Refresh();
+            return true;
         }
 
         static string CompileErrorsFromStatus()

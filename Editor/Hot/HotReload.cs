@@ -808,7 +808,7 @@ namespace FlexLab.Live.Hot
             var back = global::Hot.PutBack();   // after the fall check: where the test left them is what counts there
             if (back.Length > 0) sb.AppendLine(back);
             var moved = MovedSince();
-            if (moved.Length > 0) sb.AppendLine("moved since the checks began (put them back if that was only for a test): " + moved);
+            if (moved.Length > 0) sb.AppendLine("moved since the checks began (" + (global::Hot.HasSave ? "if only a test moved them, rerun with `fresh:true` to put them back — no Play restart needed" : "if only a test moved them: a test that disturbs things runs with `fresh:true` — its first run takes a savepoint, each later one puts the scene back to it") + "): " + moved);
             sb.Append(global::Hot.World.End());
             foreach (var l in runLog.Take(100)) sb.AppendLine(l);
             if (text.Length > 0) sb.AppendLine(text);

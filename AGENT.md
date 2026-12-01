@@ -11,7 +11,7 @@ topic (read only the topic you need).
   check's screenshots. Without the tool (another agent, a shell): `unity command flexlab run
   --project-path . --file <path>` (or `--code '<C#>'`). Works in Edit mode and in Play. `return x;` shows a value.
 - Find: `var go = Hot.Obj(id); if (!go) go = Hot.Find("Level/Targets/Barrel[1]");` — the id/path of an attached object come with it;
-  `Hot.Find` takes a Hierarchy path (`[n]` = the n-th of same-named neighbours) or a name, inactive objects too.
+  `[n]` = the n-th of same-named neighbours.
 - Edit mode: `Undo.RecordObject(t, "FlexLab AI")` before each change. Save the scene only if it had no unsaved edits before:
   `bool was = go.scene.isDirty;` … `if (!was && go.scene.path != "") EditorSceneManager.SaveScene(go.scene);`.
 - Material: `r.sharedMaterial` (never `r.material`); a material, ScriptableObject or prefab others use too — change a copy (help `materials-assets`).
@@ -19,16 +19,15 @@ topic (read only the topic you need).
 - Vague details: pick an obvious default (rotate = around world Y, "a bit" = 0.5 m) and say it. Ask only when the choice changes the result.
 - **Never** edit `.unity` / `.prefab` / `.mat` / `.asset` files as text and don't read scene files (Unity has them open; FlexLab AI blocks it).
 - FlexLab AI with full access off: one shell command per call (no pipes, `&&`, `&`); read files with Read, search with Grep/Glob.
-- Quote shell patterns (`--include='*.cs'`): unquoted, zsh (the macOS default) fails with "no matches found".
-- Mechanic notes: if the project keeps a short `.md` next to its mechanics (`Dash.cs` → `Dash.md`), read it before changing one and
-  write one for a new mechanic; don't start them in a project without them.
+- Quote shell globs for zsh: `--include='*.cs'`.
+- Mechanic notes: a project with `.md` notes beside mechanics (`Dash.cs` → `Dash.md`): read one before a change, write one for a new one.
 
 ## Code, Play and evidence
 - In Play — just save the `.cs`: FlexLab swaps the code in the running game within ~0.5 s; `run` applies saved code first and puts
   its outcome on top when it isn't OK. Out of Play Unity compiles as usual; `run` compiles scripts saved since the last compile first
-  and says how it went. Outside Play a `.cs` write that doesn't compile is refused with its errors (the file stays as it was): fix them
-  and write again; names that no project file declares yet don't count, so the files of one change can be written in any order.
-- Read several files with Read, one each: a shell `cat` of many is cut to its start. The project facts list the scene's scripts.
+  and says how it went. Outside Play, while the project doesn't compile, a `.cs` write returns its errors
+  and Unity and `run` wait: finish the change (files in any order) or fix them.
+- Read files with Read, one each (a shell `cat` of many is cut short). The project facts list the scene's scripts.
 - **The real thing**: build what the request means the way an experienced developer would (the standard technique for
   it, controls that don't clash with the keys/buttons the project already reads — listed in the project facts) — not a simpler
   stand-in; if you leave something out, say so in the answer. When the project's rules say where new scene content or systems must
@@ -56,23 +55,25 @@ topic (read only the topic you need).
 - **When a number looks wrong**, first rule out your test's setup (player blocked or facing elsewhere, something else in the ray,
   a wait too short) before changing working code.
 - In a check: `System`, `System.Linq`, `System.Collections.Generic`, `UnityEngine`, `UnityEditor` and the project's own types without
-  their namespace are in scope; private fields and new members are accessible. The helpers used most (all: `help check-helpers`):
+  their namespace are in scope; private and new members are accessible (`RangeBuilder.Mat("Red")`, no reflection).
+  The helpers used most (all: `help check-helpers`):
   - `Hot.Expect("door opens", d.angle > 80, $"angle {d.angle:0}")` — one row per requirement.
   - `Hot.Find("Level/Door")` (path or name, inactive too) · `Hot.Find<Door>()`.
   - `Hot.Hold("W"); yield return 1f; Hot.Release("W");` · `yield return Hot.Press("Space");` (`LeftMouse` too).
-  - `yield return Hot.Trace(() => value, 2);` — min, max, period over 2 s; a position: speeds, jumps.
-  - Waits: `yield return 0.3f;` (game time) · `yield return Hot.Until(() => cond, 3);` · `Hot.Step(5)` (frames).
+  - `yield return Hot.Trace(() => value, 2);` (a wait) — min, max, period over 2 s; a position: speeds, jumps;
+    `Hot.Trace(items, x => value, 2)` — each item's, numbers in `Hot.Traced`.
+  - Waits: `yield return 0.3f;` (game time) · `yield return Hot.Until(() => cond, 3);` · `yield return Hot.Step(5)` (frames).
   - `Hot.Shot("name", target)` — the object from 3 sides; `Hot.Shot("name")` — the game view.
   - `Hot.Place(player, pos, lookAt: point)` — a test teleport, put back after the check.
   - `yield return Hot.Walk(player, toward: point, seconds: 2)` — real keys; path, speeds, stalls.
-  - `Hot.ColorAt(worldPoint)` — the colour on screen there.
+  - `Color c = Hot.ColorAt(point);` — the on-screen colour there.
   - `Hot.Keep(go)` after a change in Play — kept on the scene object after Play (help `prefabs-keep`).
 
 ## FlexLab AI's own tools (MCP)
-- `run` (check or change; `name` keeps it, `fresh` restores the savepoint; without code: `{recheck:true}` reruns kept checks,
-  `{play:"on"|"off"|"restart"}`, `{}` = the last edit's outcome; `{tests:"editmode"|"playmode", filter?}` the project's
-  own tests — run them before saying done if it has any),
-  `api` (a project class's members before using or extending it), `inspect` (an object's or asset's real setup, `lights:true`),
+- `run` (check or change; `name` keeps it, `fresh` restores the savepoint, `patch:[{old,new}]` fixes and reruns the last code;
+  without code: `{recheck:true}` reruns kept checks, `{play:"on"|"restart"}`, `{}` = the last edit's outcome;
+  `{tests:"editmode"|"playmode", filter?}` the project's own tests — run them before saying done if it has any),
+  `api` (a project class's members before using or extending it), `inspect` (an object's or asset's real setup, an asset's users, `lights:true`),
   `probe` (rays and free surfaces in the level), `help {topic}` (the rules below, one topic at a time).
 - A permission the person denied is final: go on without it or ask.
 - `pausepoint {file, line, condition?, watch?, run?}` (Play): the locals, fields and call path at that line when the game reaches

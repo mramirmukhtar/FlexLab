@@ -117,11 +117,12 @@ namespace FlexLab.Live
         public const string AgentRef = "refs/flexlab/agent";
 
         /// The whole project right now (unsaved scenes as copies), as a commit under reff. Null if the project isn't in git.
-        public static string Checkpoint(string reff, string reason)
+        /// scenes: false — files on disk only (no copies of unsaved scenes, no saving of assets).
+        public static string Checkpoint(string reff, string reason, bool scenes = true)
         {
             if (!FindRepo()) return null;
             if (running != null && !running.IsCompleted) running.Wait(30000);
-            var copies = SceneCopies();
+            var copies = scenes ? SceneCopies() : new List<(string, string)>();
             try { Make(reason, LiveSession.Name, reff, copies); } catch (Exception e) { Debug.LogWarning("[flexlab] checkpoint: " + e.Message); return null; }
             var c = Git(root, null, "rev-parse -q --verify " + reff).outp.Trim();
             return c.Length >= 40 ? c : null;
@@ -210,7 +211,7 @@ namespace FlexLab.Live
             psi.EnvironmentVariables["PATH"] = path;
         }
 
-        static byte[] GitBytes(string args)
+        internal static byte[] GitBytes(string args)
         {
             var psi = new ProcessStartInfo("git", args) { WorkingDirectory = root, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
             AddPath(psi);
