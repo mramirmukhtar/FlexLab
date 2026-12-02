@@ -2226,10 +2226,9 @@ namespace FlexLab.Live
                     case B.Permit:
                         PermitCard(new Rect(full.x, y, cw, b.h), asks[b.a]); break;
                     case B.Busy:
-                    {   // like Claude Code's status line: a turning spark, what it does, for how long, how much it wrote
+                    {   // like Claude Code's status line: FlexLab's flask pulsing, what it does, for how long, how much it wrote
                         float t = (float)EditorApplication.timeSinceStartup;
-                        var sp = new GUIStyle(sGlyph) { fontSize = 15, alignment = TextAnchor.MiddleCenter };
-                        GUI.Label(new Rect(full.x - 3, y, 18, 20), Spark[(int)(t * 8) % Spark.Length], sp);
+                        IconTube(new Rect(full.x - 2, y + 1, 18, 18), new Color(accent.r, accent.g, accent.b, 0.45f + 0.55f * Mathf.Abs(Mathf.Sin(t * 2.2f))));
                         var now = LiveAgent.NowIn(chat) ?? "thinking";
                         var verb = !string.IsNullOrWhiteSpace(partial) ? "Writing" : now.StartsWith("think") ? "Thinking" : now.Contains("helper") ? char.ToUpperInvariant(now[0]) + now.Substring(1) : "Working";
                         int tok = LiveAgent.TokensIn(chat);
@@ -2926,10 +2925,30 @@ namespace FlexLab.Live
                 if (GUI.GetNameOfFocusedControl() == "agentInput" || EditorGUIUtility.editingTextField) { GUIUtility.keyboardControl = 0; EditorGUIUtility.editingTextField = false; }
                 if (!FlexDictation.Active) focusInput = true;
             }
-            GUI.SetNextControlName("agentInput");
             bool clickIn = e.type == EventType.MouseDown && e.button == 0 && textR.Contains(e.mousePosition);
-            var typed = EditorGUI.TextArea(textR, input, sInput);
+            // a long text scrolls inside the box like in Claude: the wheel moves it, and it follows what you type or dictate
+            // (the end while the text grows at its end, else the cursor)
+            string typed;
+            float fullH = sInput.CalcHeight(new GUIContent(input + " "), textR.width);
+            if (fullH <= textR.height + 1) { GUI.SetNextControlName("agentInput"); typed = EditorGUI.TextArea(textR, input, sInput); inputScroll = Vector2.zero; }
+            else
+            {
+                float iw = textR.width - 12; fullH = sInput.CalcHeight(new GUIContent(input + " "), iw);
+                var te = focused ? FieldEditor() : null;
+                if (input.Length != inputLenSeen && (te == null || te.cursorIndex >= te.text.Length - 1)) inputScroll.y = fullH;
+                else if (te != null && e.type == EventType.KeyDown)
+                {   // keep the cursor in sight (arrows, typing in the middle)
+                    float cy = te.graphicalCursorPos.y, lh = sInput.lineHeight;
+                    if (cy < inputScroll.y) inputScroll.y = cy;
+                    else if (cy + lh + 4 > inputScroll.y + textR.height) inputScroll.y = cy + lh + 4 - textR.height;
+                }
+                inputScroll = GUI.BeginScrollView(textR, inputScroll, new Rect(0, 0, iw, fullH), false, false, GUIStyle.none, GUI.skin.verticalScrollbar);
+                GUI.SetNextControlName("agentInput");
+                typed = EditorGUI.TextArea(new Rect(0, 0, iw, fullH), input, sInput);
+                GUI.EndScrollView();
+            }
             if (typed != input) input = typed;
+            inputLenSeen = input.Length;
             if (clickIn) SelectAllOnClick(false);   // Unity selects all the text on the first click into a field — not in a chat
             inputRect = textR;
             if (caretToEnd && GUI.GetNameOfFocusedControl() == "agentInput")
@@ -2954,6 +2973,7 @@ namespace FlexLab.Live
 
         /// What dictation hears goes into the input as you speak (after what was already typed).
         string dictBase = ""; bool releaseInput, caretToEnd, enterSeen, tabSeen; Rect inputRect;
+        Vector2 inputScroll; int inputLenSeen;
         const System.Reflection.BindingFlags Internal = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
         /// The text editor behind Unity's editor text fields (the one in focus).
         static TextEditor FieldEditor() => (typeof(EditorGUI).GetField("s_RecycledEditorInternal", Internal) ?? typeof(EditorGUI).GetField("s_RecycledEditor", Internal))?.GetValue(null) as TextEditor;

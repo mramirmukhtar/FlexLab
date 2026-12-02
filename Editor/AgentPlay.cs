@@ -51,6 +51,8 @@ namespace FlexLab.Live
 
         /// Set when FlexLab AI entered Play itself (not the person): its Play is left when its request ends.
         public const string AgentPlayKey = "FlexLab.Live.AgentEnteredPlay";
+        /// FlexLab AI is entering, restarting or leaving Play right now.
+        public static bool Busy => op != null;
         // "Play stays on" is said once per Unity session
         static bool StaysNoted { get => SessionState.GetBool("FlexLab.Live.PlayStaysNoted", false); set => SessionState.SetBool("FlexLab.Live.PlayStaysNoted", value); }
 

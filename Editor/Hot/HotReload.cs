@@ -295,6 +295,8 @@ namespace FlexLab.Live.Hot
 
         public static string StatusText() { try { return File.Exists(StatusFile) ? File.ReadAllText(StatusFile) : "no result yet"; } catch { return ""; } }
         /// Nothing is waiting to be applied (for "wait until the edit is applied").
+        /// A check is running (it may wait on game time: the game must not be paused under it).
+        public static bool CheckRunning => running != null;
         public static bool Idle => queue.IsEmpty && pending.Count == 0 && assetsChanged.Count == 0 && running == null;
 
         /// A file changed (saved, or arrived from a teammate) — pick it up. Works without the file watcher too.

@@ -695,7 +695,9 @@ namespace FlexLab.Live
             return string.Join("\n", res);
         }
 
-        const string PausedKey = "FlexLab.Live.PausedBetweenChecks";
+        internal const string PausedKey = "FlexLab.Live.PausedBetweenChecks";
+        /// A check is waiting for its turn or running.
+        internal static bool CheckBusy => oneCheck.CurrentCount == 0;
 
         // the check's pictures for the reply: the sheet of all its shots if there is one, else up to three shots
         static string[] Pictures(string text)
