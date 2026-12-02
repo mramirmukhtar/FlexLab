@@ -2251,7 +2251,9 @@ namespace FlexLab.Live
             if (ImageExt.Contains(ext))
             {
                 if (previewFor != previewPath) { previewFor = previewPath; previewTex = new Texture2D(2, 2); try { previewTex.LoadImage(File.ReadAllBytes(previewPath)); } catch { } }
-                if (previewTex) GUI.DrawTexture(new Rect(body.x + 12, body.y + 12, body.width - 24, body.height - 24), previewTex, ScaleMode.ScaleToFit);
+                var ir = new Rect(body.x + 12, body.y + 12, body.width - 24, body.height - 24);
+                if (previewTex) GUI.DrawTexture(ir, previewTex, ScaleMode.ScaleToFit);
+                Picture(ir, previewPath);   // drag it out, right click to copy
                 return;
             }
             // the text, read again when the file changes on disk (the agent edits it while you look)
@@ -2446,7 +2448,8 @@ namespace FlexLab.Live
                                 var ir = new Rect(tile.x + 4, tile.y + 4, 18, 18); if (LiveAgent.IsObjectRef(f)) IconObject(ir, accent); else if (Directory.Exists(f)) IconFolder(ir, muted); else IconFile(ir, muted);
                                 GUI.Label(new Rect(tile.x + 6, tile.y + 26, w - 10, 18), Fit(nm, sChip, w - 10), sChip);
                             }
-                            if (GUI.Button(tile, GUIContent.none, GUIStyle.none)) Reveal(f);
+                            if (tex != null) Picture(tile, f);
+                            else if (GUI.Button(tile, GUIContent.none, GUIStyle.none)) Reveal(f);
                             fx += w + 6;
                         }
                         if (th > 0) ChatText.Draw(new Rect(r.x + 12, r.y + 9 + fh, bw - 24, th), l.text, true);
@@ -3113,12 +3116,71 @@ namespace FlexLab.Live
                 if (tile.xMax > r.xMax && px > r.x) break;
                 tile.width = Mathf.Min(tile.width, r.xMax - px);
                 if (Paint) { GUI.DrawTexture(tile, tex, ScaleMode.ScaleAndCrop, true, 0, Color.white, 0, 8); Frame(tile, line, 8); }
-                EditorGUIUtility.AddCursorRect(tile, MouseCursor.Link);
-                if (GUI.Button(tile, new GUIContent("", "Open the picture"), GUIStyle.none)) EditorUtility.OpenWithDefaultApp(f);   // not "file://" + a Windows path
+                Picture(tile, f);
                 px += tile.width + 6;
             }
             return h;
         }
+        /// A picture in the chat: click — it opens beside the chat (fits the panel, grows with it); drag — the file goes where it's dropped
+        /// (Project window, the input, other windows); right click — open, copy the picture, copy its path, show it in the folder.
+        static Vector2 picDown; static string picPressed;
+        void Picture(Rect tile, string f)
+        {
+            var e = Event.current;
+            EditorGUIUtility.AddCursorRect(tile, MouseCursor.Link);
+            if (Over(tile) && Paint) GUI.Label(tile, new GUIContent("", "Click to open · drag · right click to copy"));
+            switch (e.type)
+            {
+                case EventType.MouseDown when e.button == 0 && Over(tile): picDown = e.mousePosition; picPressed = f; e.Use(); break;
+                case EventType.MouseDrag when picPressed == f && (e.mousePosition - picDown).sqrMagnitude > 36:
+                {
+                    picPressed = null;
+                    DragAndDrop.PrepareStartDrag();
+                    DragAndDrop.paths = new[] { f };
+                    var root = Path.GetFullPath(".") + Path.DirectorySeparatorChar;
+                    var asset = f.StartsWith(root) ? AssetDatabase.LoadMainAssetAtPath(f.Substring(root.Length).Replace('\\', '/')) : null;
+                    DragAndDrop.objectReferences = asset ? new[] { asset } : new UnityEngine.Object[0];
+                    DragAndDrop.StartDrag(Path.GetFileName(f)); e.Use(); break;
+                }
+                case EventType.MouseUp when e.button == 0 && picPressed == f:
+                    picPressed = null; if (Over(tile) && !ShowPreview(f, 0)) EditorUtility.OpenWithDefaultApp(f); e.Use(); break;
+                case EventType.ContextClick when Over(tile):
+                case EventType.MouseDown when e.button == 1 && Over(tile):
+                {
+                    var m = new GenericMenu();
+                    m.AddItem(new GUIContent("Open beside the chat"), false, () => ShowPreview(f, 0));
+                    m.AddItem(new GUIContent("Open in its app"), false, () => EditorUtility.OpenWithDefaultApp(f));
+                    m.AddSeparator("");
+                    m.AddItem(new GUIContent("Copy picture"), false, () => CopyPicture(f));
+                    m.AddItem(new GUIContent("Copy path"), false, () => EditorGUIUtility.systemCopyBuffer = f);
+                    m.AddItem(new GUIContent(Application.platform == RuntimePlatform.OSXEditor ? "Show in Finder" : "Show in Explorer"), false, () => EditorUtility.RevealInFinder(f));
+                    m.ShowAsContext(); e.Use(); break;
+                }
+            }
+        }
+        /// The picture itself onto the clipboard (paste it into a chat, Telegram, an image editor) — Unity has no call for it, so the OS does it.
+        static void CopyPicture(string f)
+        {
+            try
+            {
+                var full = Path.GetFullPath(f);
+                System.Diagnostics.ProcessStartInfo psi;
+                if (Application.platform == RuntimePlatform.OSXEditor)
+                {
+                    var kind = Path.GetExtension(full).ToLowerInvariant() is ".jpg" or ".jpeg" ? "JPEG picture" : "«class PNGf»";
+                    var script = "set the clipboard to (read (POSIX file \"" + full.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\") as " + kind + ")";
+                    psi = new System.Diagnostics.ProcessStartInfo("osascript", "-e " + QuoteArg(script));
+                }
+                else if (Application.platform == RuntimePlatform.WindowsEditor)
+                    psi = new System.Diagnostics.ProcessStartInfo("powershell", "-NoProfile -STA -Command \"Add-Type -AssemblyName System.Windows.Forms,System.Drawing; " +
+                        $"[System.Windows.Forms.Clipboard]::SetImage([System.Drawing.Image]::FromFile('{full.Replace("'", "''")}'))\"");
+                else psi = new System.Diagnostics.ProcessStartInfo("sh", $"-c \"xclip -selection clipboard -t image/png -i '{full.Replace("'", "")}'\"");
+                psi.UseShellExecute = false; psi.CreateNoWindow = true;
+                System.Diagnostics.Process.Start(psi);
+            }
+            catch (Exception ex) { Debug.LogWarning("[live] couldn't copy the picture: " + ex.Message); }
+        }
+        static string QuoteArg(string a) => "\"" + a.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
         static Color CodeBg => EditorGUIUtility.isProSkin ? Hex("#212121") : Hex("#F1EFE8");
 
         // ── the latest Console error, above the input: "Fix this" sends it (with its stack) to FlexLab AI; ✕ hides it ──

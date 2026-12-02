@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.39 — 2026-12-02
+- Pictures in the chat: a click opens one beside the chat, sized to the panel; drag it out as a file (into the Project window, the input…); right click to copy the picture itself, copy its path or show it in the folder.
+
 ## 0.6.38 — 2026-12-02
 - Windows: code in the chat shows properly (Consolas / Cascadia Mono), with no flood of "Unable to load font face for [Menlo]" warnings in the console.
 
