@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.34 — 2026-12-02
+- Easier on the eyes: the chat's text is a size larger and its background a little lighter, closer to Unity's panels.
+
 ## 0.6.33 — 2026-12-02
 - The commit menu suggests several commits — one per thing done, its name the message — and one button makes them all. No explanations, no message field.
 - Project settings are listed apart and left unticked; FlexLab installed only for you (its line in manifest.json) and Unity's leftovers are never offered.

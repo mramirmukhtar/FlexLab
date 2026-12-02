@@ -26,25 +26,25 @@ namespace FlexLab.Live
         {
             if (inited && dark == EditorGUIUtility.isProSkin) return;
             inited = true; bool d = dark = EditorGUIUtility.isProSkin;
-            // dark: the Claude app's neutral greys (page #181818, your message #262626, input #303030)
-            bg = d ? Hex("#181818") : Hex("#FAF9F5");
-            side = d ? Hex("#1F1F1F") : Hex("#F0EEE6");
-            line = d ? Hex("#2E2E2E") : Hex("#E0DDD3");
+            // dark: neutral greys a little lighter than the Claude app's, closer to Unity's panels (less contrast, easier on the eyes)
+            bg = d ? Hex("#202020") : Hex("#FAF9F5");
+            side = d ? Hex("#262626") : Hex("#F0EEE6");
+            line = d ? Hex("#363636") : Hex("#E0DDD3");
             text = d ? Hex("#D6D5D2") : Hex("#1F1E1D");   // softer than white on the dark page: easier on the eyes
             muted = d ? Hex("#8F8E8A") : Hex("#6F6C65");
             faint = d ? Hex("#6B6B6B") : Hex("#A7A399");
-            bubble = d ? Hex("#262626") : Hex("#EAE7DD");
-            field = d ? Hex("#303030") : Hex("#FFFFFF");
-            hover = d ? Hex("#232323") : Hex("#E7E4DA");
-            sel = d ? Hex("#2E2E2E") : Hex("#DFDBCF");
+            bubble = d ? Hex("#2D2D2D") : Hex("#EAE7DD");
+            field = d ? Hex("#363636") : Hex("#FFFFFF");
+            hover = d ? Hex("#2A2A2A") : Hex("#E7E4DA");
+            sel = d ? Hex("#363636") : Hex("#DFDBCF");
             accent = Hex("#D97757");
             errBg = d ? new Color(0.55f, 0.2f, 0.15f, 0.28f) : new Color(0.93f, 0.55f, 0.45f, 0.2f);
             errText = d ? Hex("#F0A090") : Hex("#A63A22");
             green = Hex("#6CC27A"); warn = Hex("#E8A33D"); bad = Hex("#E5685A");   // status colours: OK, needs attention, error
             sText = S(13, text); sTitle = S(13, text, false, FontStyle.Bold, TextAnchor.MiddleLeft);
             sSideTitle = S(12, text, false); sSideSub = S(10, muted, false);
-            sStep = S(11, muted, false, FontStyle.Normal, TextAnchor.MiddleLeft); sMuted = S(11, muted, true);
-            sErr = S(12, errText); sInput = S(14, text); sHint = S(14, faint, false);
+            sStep = S(12, muted, false, FontStyle.Normal, TextAnchor.MiddleLeft); sMuted = S(12, muted, true);
+            sErr = S(12, errText); sInput = S(15, text); sHint = S(15, faint, false);
             sChip = S(11, muted, false, FontStyle.Normal, TextAnchor.MiddleLeft);
             sGlyph = S(14, accent, false, FontStyle.Bold, TextAnchor.UpperLeft);
             sArrow = S(15, Color.white, false, FontStyle.Bold, TextAnchor.MiddleCenter);
