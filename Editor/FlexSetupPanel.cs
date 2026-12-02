@@ -44,7 +44,6 @@ namespace FlexLab.Live
             var req = Required();
             GUI.Label(new Rect(x, y, w - 110, 20), req.Count > 0 ? "Get FlexLab ready" : "FlexLab setup", new GUIStyle(sSideTitle) { fontSize = 14 });
             GUI.Label(new Rect(x, y + 20, w - 110, 16), Fit(req.Count > 0 ? "missing on this computer:" : "everything FlexLab needs is here", sSideSub, w - 110), sSideSub);
-            if (req.Count > 0 && FlexSetup.CanInstall && Pill(new Rect(x + w - 100, y + 2, 100, 30), "Install", true)) FlexSetup.InstallAll();
             y += 44;
             foreach (var row in req) { var h = RowHeight(row, w); DrawRow(new Rect(x, y, w, h), row); y += h; }
             var opt = Optional();

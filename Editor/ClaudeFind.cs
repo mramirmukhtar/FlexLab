@@ -51,8 +51,44 @@ namespace FlexLab.Live
             EditorApplication.update += Tick;
         }
 
+        // ── connected by the person's own Claude Code: it writes its path into ~/.flexlab/claude-code.json (ConnectPrompt says how) ──
+        const string HintSeenKey = "FlexLab.Live.ClaudeHintSeen";
+        public static string HintFile => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".flexlab", "claude-code.json");
+        /// What the person pastes into their Claude Code (VS Code, the Claude app, a terminal) to connect it to FlexLab.
+        public static string ConnectPrompt =>
+            "Connect FlexLab to you. FlexLab is a Unity package that runs your Claude Code from inside Unity; it needs the path of your Claude Code program.\n" +
+            "1. Find the full path of the Claude Code program you are running in right now (whatever app hosts you: a terminal, the Claude app, " +
+            "VS Code, Cursor, Windsurf, Antigravity, JetBrains…): the environment variable CLAUDE_CODE_EXECPATH if it is set; otherwise the executable " +
+            "of your own running process (walk up your parent processes to the one named claude / claude.exe: `ps -o pid=,ppid=,comm=` on macOS, " +
+            "Get-CimInstance Win32_Process … ExecutablePath on Windows); last, `which claude` / `where claude` (claude.exe or claude.cmd).\n" +
+            "2. Check it: run it with --version — it must print \"(Claude Code)\".\n" +
+            "3. Write {\"path\": \"<that full path>\"} into " + (win ? "%USERPROFILE%\\.flexlab\\claude-code.json" : "~/.flexlab/claude-code.json") +
+            " (create the folder; valid JSON, backslashes escaped).\n" +
+            "4. Answer \"FlexLab connected\" — Unity picks it up by itself in a few seconds.";
+        static double hintAt;
+        static void Hint()
+        {
+            if (EditorApplication.timeSinceStartup < hintAt) return;
+            hintAt = EditorApplication.timeSinceStartup + 2;
+            try
+            {
+                if (!File.Exists(HintFile)) return;
+                var t = File.GetLastWriteTimeUtc(HintFile).Ticks.ToString();
+                if (EditorPrefs.GetString(HintSeenKey, "") == t) return;
+                EditorPrefs.SetString(HintSeenKey, t);
+                var m = Regex.Match(File.ReadAllText(HintFile), @"""path""\s*:\s*""((?:[^""\\]|\\.)*)""");
+                if (!m.Success) { Debug.LogWarning("[live] " + HintFile + " has no \"path\""); return; }
+                var path = Regex.Unescape(m.Groups[1].Value).Trim();
+                if (path == chosen && File.Exists(path)) return;
+                Debug.Log("[live] your Claude Code connected FlexLab: " + path);
+                Use(path);   // checked with --version, then remembered like a chosen file
+            }
+            catch (Exception e) { Debug.LogWarning("[live] couldn't read " + HintFile + ": " + e.Message); }
+        }
+
         static void Tick()
         {
+            Hint();
             if (deepTask == null || !deepTask.IsCompleted) return;
             deep = deepTask.IsFaulted ? null : deepTask.Result; deepTask = null;
             if (deep != null) Log(deep);
@@ -185,7 +221,10 @@ namespace FlexLab.Live
         /// The editors' extension folders: <editor>/extensions/anthropic.claude-code-<version>-<platform>/resources/native-binary/claude.
         static bool Extensions(Result r, Func<string, string, bool> hit, string home, string exe)
         {
-            var editors = new[] { ".vscode", ".vscode-insiders", ".vscode-oss", ".cursor", ".windsurf", ".kiro", ".trae", ".positron" };
+            // every editor built on VS Code keeps its extensions in ~/.<editor>/extensions (VS Code, Cursor, Windsurf, Antigravity, Kiro, Trae…):
+            // all of them are looked at, not a fixed list
+            var editors = new[] { ".vscode", ".vscode-insiders", ".vscode-oss", ".cursor", ".windsurf", ".antigravity", ".kiro", ".trae", ".positron" }
+                .Concat(Subdirs(home, ".*").Where(d => Directory.Exists(Path.Combine(d, "extensions"))).Select(Path.GetFileName)).Distinct();
             var exts = editors.SelectMany(e => Subdirs(Path.Combine(home, e, "extensions"), "anthropic.claude-code-*")).OrderByDescending(VersionOf).ToList();
             foreach (var d in exts)
                 if (hit(Path.Combine(d, "resources", "native-binary", exe), EditorOf(d) + " extension")) { r.Add(r.via + " — found", r.path); return true; }

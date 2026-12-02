@@ -12,10 +12,11 @@ using Debug = UnityEngine.Debug;
 
 namespace FlexLab.Live
 {
-    /// Errors and feedback go to the FlexLab team as GitHub issues (the FlexLab repository, where everyone who uses it has read access), with the person's own GitHub
-    /// login (`gh`) — no keys in the code. Every Console error/exception and every FlexLab AI failure is collected (the same one
-    /// is counted, not repeated) and sent every 10 minutes into ONE issue per person per day (as comments). Not signed in to
-    /// GitHub — kept on disk and sent later.
+    /// Errors and feedback go to the FlexLab team as GitHub issues in the FlexLab repository, which is PUBLIC. So only FlexLab's own
+    /// errors go (its code in the stack, its "[live]" lines, FlexLab AI failures) — never the game's own errors — and without the
+    /// project's name, the person's name or file paths: home folders become "~", the project's files "Assets/…". Collected (the same
+    /// one is counted, not repeated) and sent every 10 minutes into ONE issue per editor per day (as comments), marked with an
+    /// anonymous id. Not sent yet — kept on disk and sent later.
     [InitializeOnLoad]
     public static class FlexReport
     {
@@ -47,11 +48,40 @@ namespace FlexLab.Live
         {
             if (type != LogType.Error && type != LogType.Exception && type != LogType.Assert) return;
             if (text != null && text.StartsWith("[flexlab-report]")) return;   // our own messages
-            incoming.Enqueue(new Entry { kind = type.ToString(), text = Short(text, 600), stack = Short(stack, 1500) });
+            if (!Ours(text, stack)) return;   // the game's own errors are the team's business, not FlexLab's — they never leave
+            incoming.Enqueue(new Entry { kind = type.ToString(), text = Short(text, 600), stack = Short(stack, 1500) });   // cleaned on the main thread (Tick)
         }
 
         /// A FlexLab AI failure (Claude Code error, stopped, didn't answer).
         public static void Agent(string text) => incoming.Enqueue(new Entry { kind = "FlexLab AI", text = Short(text, 600), stack = "" });
+
+        /// A FlexLab error: FlexLab's code in the stack or its own "[live]" line.
+        static bool Ours(string text, string stack) =>
+            (text ?? "").Contains("[live]") || (stack ?? "").Contains("FlexLab.Live") || (stack ?? "").Contains("com.flexlab.live");
+
+        static readonly System.Text.RegularExpressions.Regex HomeRx = new(@"(/Users/|/home/|[A-Za-z]:[\\/]Users[\\/])[^/\\\s""']+", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        static readonly System.Text.RegularExpressions.Regex AssetsRx = new(@"\bAssets[\\/][^\s""':,()\]\[]+");
+        /// No names or the game's file paths in a public issue: home folders → "~", the project's files → "Assets/…".
+        public static string Scrub(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return s ?? "";
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (home.Length > 1) s = s.Replace(home, "~").Replace(home.Replace('\\', '/'), "~");
+            s = HomeRx.Replace(s, "~");
+            s = AssetsRx.Replace(s, "Assets/…");
+            var user = Environment.UserName; if (user.Length > 2) s = s.Replace(user, "~user");
+            var name = LiveSession.Name; if (!string.IsNullOrEmpty(name) && name.Length > 2) s = s.Replace(name, "~user");
+            var project = Application.productName; if (!string.IsNullOrEmpty(project) && project.Length > 2) s = s.Replace(project, "~project");
+            return s;
+        }
+
+        /// The same short id for the same person and project every day, which tells nobody who or which game it is.
+        static string AnonId()
+        {
+            using var h = System.Security.Cryptography.SHA256.Create();
+            var b = h.ComputeHash(Encoding.UTF8.GetBytes(Environment.UserName + "|" + SystemInfo.deviceUniqueIdentifier + "|" + Path.GetFullPath(".")));
+            return BitConverter.ToString(b, 0, 4).Replace("-", "").ToLowerInvariant();
+        }
 
         static void Tick()
         {
@@ -61,6 +91,7 @@ namespace FlexLab.Live
                 lock (gate)
                     while (incoming.TryDequeue(out var e))
                     {
+                        e.text = Scrub(e.text); e.stack = Scrub(e.stack);
                         e.key = e.kind + "|" + e.text + "|" + FirstLines(e.stack, 3);
                         var now = DateTime.Now.ToString("HH:mm:ss");
                         var have = store.pending.FirstOrDefault(x => x.key == e.key);
@@ -87,9 +118,11 @@ namespace FlexLab.Live
         {
             if (sending != null) return;
             Load();
+            // what an older FlexLab kept (the game's errors too) never goes: only FlexLab's own, cleaned
+            lock (gate) store.pending.RemoveAll(x => x.kind != "FlexLab AI" && !Ours(x.text, x.stack));
             List<Entry> batch; Dictionary<string, int> counts; lock (gate) { batch = store.pending.ToList(); counts = batch.ToDictionary(x => x.key, x => x.count); }
             if (batch.Count == 0) return;
-            var head = Header(); var who = LiveSession.Name; var project = Application.productName; var day = DateTime.Now.ToString("yyyy-MM-dd");
+            var head = Header(); var day = DateTime.Now.ToString("yyyy-MM-dd");
             int issue; string issueDay; lock (gate) { issue = store.issue; issueDay = store.issueDay; }
             var body = new StringBuilder(head).Append("\n\n");
             var sent = new HashSet<string>();
@@ -97,8 +130,8 @@ namespace FlexLab.Live
             {
                 if (body.Length > 55000) break;   // GitHub takes up to 65536 characters; the rest goes next time
                 sent.Add(e.key);
-                body.Append($"**{e.kind}** ×{counts[e.key]} ({e.first}–{e.last})\n```\n{e.text}\n");
-                if (!string.IsNullOrWhiteSpace(e.stack)) body.Append(FirstLines(e.stack, 8)).Append('\n');
+                body.Append($"**{e.kind}** ×{counts[e.key]} ({e.first}–{e.last})\n```\n{Scrub(e.text)}\n");
+                if (!string.IsNullOrWhiteSpace(e.stack)) body.Append(FirstLines(Scrub(e.stack), 8)).Append('\n');
                 body.Append("```\n");
             }
             var gh = Gh(); var repo = Repo; var cwd = Path.GetFullPath(".");
@@ -113,7 +146,7 @@ namespace FlexLab.Live
                 }
                 else
                 {
-                    var (num, err) = NewIssue(gh, cwd, repo, $"[FlexLab errors] {Clean(project)} · {Clean(who)} · {day}", body.ToString());
+                    var (num, err) = NewIssue(gh, cwd, repo, $"[FlexLab errors] {AnonId()} · {day}", body.ToString());
                     if (err != null) return "not sent yet: " + err + " — kept, will try again";
                     issue = num;
                     lock (gate) { store.issue = issue; store.issueDay = day; }
@@ -139,8 +172,8 @@ namespace FlexLab.Live
             if (withErrors)
                 lock (gate)
                     foreach (var e in store.pending.OrderByDescending(x => x.count).Take(15))
-                        body.Append($"\n**{e.kind}** ×{e.count}\n```\n{e.text}\n{FirstLines(e.stack, 5)}\n```");
-            var title = "[FlexLab feedback] " + Clean(Short(text.Trim().Split('\n')[0], 70)) + " · " + Clean(who);
+                        body.Append($"\n**{e.kind}** ×{e.count}\n```\n{Scrub(e.text)}\n{FirstLines(Scrub(e.stack), 5)}\n```");
+            var title = "[FlexLab feedback] " + Clean(Short(text.Trim().Split('\n')[0], 70)) + " · " + AnonId();
             return Task.Run(() =>
             {
                 var (num, err) = NewIssue(gh, cwd, repo, title, body.ToString());
@@ -153,7 +186,7 @@ namespace FlexLab.Live
         static string Header()
         {
             var pkg = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(FlexReport).Assembly);
-            return $"From **{LiveSession.Name}** · project **{Application.productName}** · Unity {Application.unityVersion} · {SystemInfo.operatingSystem} · " +
+            return $"From **{AnonId()}** · Unity {Application.unityVersion} · {SystemInfo.operatingSystem} · " +
                    $"FlexLab {pkg?.version ?? "?"} · {(EditorApplication.isPlaying ? "in Play" : "Edit mode")}{(LiveSession.Active ? " · in a room" : "")}";
         }
 

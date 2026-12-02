@@ -355,7 +355,7 @@ namespace FlexLab.Live
             {
                 try
                 {
-                    var psi = new ProcessStartInfo("git", args) { WorkingDirectory = Path.GetFullPath("."), RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+                    var psi = new ProcessStartInfo(FlexSetup.Git, args) { WorkingDirectory = Path.GetFullPath("."), RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
                     foreach (var p in new[] { "/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git" }) if (File.Exists(p)) { psi.FileName = p; break; }
                     using var proc = Process.Start(psi);
                     var o = proc.StandardOutput.ReadToEnd().Trim();

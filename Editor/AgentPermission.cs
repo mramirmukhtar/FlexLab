@@ -96,7 +96,8 @@ namespace FlexLab.Live
             if (choice == Choice.AllowChat) Remember(ask.chat, ask.tool, ask.pattern);
             // a rule just added may let other waiting cards of this chat through too
             var also = choice == Choice.AllowChat ? For(ask.chat).Where(o => o.id != id && Allowed(o.chat, o.tool, JObject.Parse(o.input))).ToList() : new List<Ask>();
-            Finish(ask, choice == Choice.Deny ? Deny("The person denied this. Don't try another way around it; ask them or go on without it.") : Allow(JObject.Parse(ask.input)));
+            Finish(ask, choice == Choice.Deny ? Deny(ask.tool == "ExitPlanMode" ? "The person wants to change the plan. Ask in one line what to change and wait for their answer; don't start the work."
+                : "The person denied this. Don't try another way around it; ask them or go on without it.") : Allow(JObject.Parse(ask.input)));
             foreach (var o in also) Finish(o, Allow(JObject.Parse(o.input)));
             Debug.Log($"[live] FlexLab AI permission {ask.tool}: {choice}");
         }
@@ -160,6 +161,7 @@ namespace FlexLab.Live
             "Read" => "Read a file",
             "WebFetch" => "Open a web page",
             "WebSearch" => "Search the web",
+            "ExitPlanMode" => "Start working on this plan?",
             _ when tool.StartsWith("mcp__") => "Use " + string.Join(" › ", tool.Substring(5).Split(new[] { "__" }, StringSplitOptions.None)),
             _ => "Use " + tool,
         };
@@ -173,10 +175,12 @@ namespace FlexLab.Live
                 "NotebookEdit" => (string)input["notebook_path"],
                 "WebFetch" => (string)input["url"],
                 "WebSearch" => (string)input["query"],
+                "ExitPlanMode" => (string)input["plan"],
                 _ => null,
             } ?? input.ToString(Formatting.None);
             s = s.Trim();
-            return s.Length > 400 ? s.Substring(0, 400) + "…" : s;
+            int max = tool == "ExitPlanMode" ? 4000 : 400;   // the plan is what the person decides on: shown whole
+            return s.Length > max ? s.Substring(0, max) + "…" : s;
         }
 
         // ── "Allow for this chat": the tool plus a pattern ──

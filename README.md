@@ -5,23 +5,24 @@ at once, with no commits or pulls in the middle of work. Editor only: the game, 
 
 
 ## Install (once, ~2 minutes)
-You need Unity 6000.3+ and the Claude Code you already use (VS Code extension, the Claude app or a terminal), signed in.
+You need Unity 6000.3+ and the Claude Code you already use (VS Code, Cursor, Antigravity, the Claude app or a terminal), signed in.
 The repository is public — no GitHub login needed.
-1. **Windows: install Git first** (`winget install --id Git.Git -e`, or https://git-scm.com/downloads/win), then restart Unity
-   Hub. Unity needs git to download FlexLab. On a Mac, git comes with Apple's Command Line Tools (`xcode-select --install`).
-2. Unity → Window → Package Manager → **+** → *Add package from git URL* → `https://github.com/mramirmukhtar/FlexLab.git` → Add.
-   The **FlexLab** menu appears.
-3. The FlexLab window shows what is still missing on this computer (git, Claude Code not found, not signed in) with a button
-   for each: **Install git**, **Look again**, **Sign in**. When everything is there, the checklist disappears. It is always
-   in **FlexLab → Setup**, with the optional parts under *Optional*:
+
+**The easy way**: open your Claude Code in the game project's folder and tell it:
+*"Install FlexLab from https://github.com/mramirmukhtar/FlexLab into this Unity project and connect yourself to it."*
+It adds the package, connects itself to FlexLab AI and checks that everything works ([INSTALL.md](INSTALL.md) is what it follows).
+Keep the Unity window in front while it installs.
+
+**By hand**:
+1. Unity → Window → Package Manager → **+** → *Add package from git URL* → `https://github.com/mramirmukhtar/FlexLab.git` → Add.
+   The **FlexLab** menu appears. (Unity downloads it with git: on Windows git must be installed — it usually is.)
+2. If FlexLab AI isn't connected to your Claude Code yet, the FlexLab window says so: **Copy the prompt**, paste it into your
+   Claude Code — it connects itself. Then **Sign in** if needed. The rest is in **FlexLab → Setup**, optional parts under *Optional*:
    - **FlexLab tools in your other Claude Code** → **Connect**: Claude Code in a terminal, VS Code or the Claude app gets FlexLab's
      tools (`run`, …) in this project, and the rules for agents go into `CLAUDE.local.md` (kept out of git). **Disconnect**
      removes both. The address stays the same when Unity restarts.
    - **Unity CLI + com.unity.pipeline** → **Install**: lets the agent change the open scene through Unity's own command line.
-4. FlexLab checks itself once after install; to run it again: FlexLab → **FlexLab** → *Check that everything works* (~15 s).
-
-Or ask your Claude Code, in the game project: *"Install FlexLab from https://github.com/mramirmukhtar/FlexLab into this
-project"* — it follows [INSTALL.md](INSTALL.md).
+3. FlexLab checks itself once after install; to run it again: FlexLab → **FlexLab** → *Check that everything works* (~15 s).
 
 **Updates**: when a new version is out, the FlexLab window shows **Update FlexLab** with what changed — click it; Unity downloads
 it and reloads scripts, then shows "Updated to … — what's new" once (all versions: [CHANGELOG.md](CHANGELOG.md)).
@@ -74,9 +75,10 @@ works ("editing Health.cs", "checking in the game"), then the answer.
   a separate Chrome with its own profile runs hidden in the background (your Chrome isn't touched) and closes with Unity. Click the mic,
   speak — the words appear in the input as you go; click again to finish, or just press send (Enter) — it sends at once and dictation stops. Language: Russian by default (if the system has it),
   right-click the mic to change. Needs the internet; macOS may ask once to let Chrome use the microphone.
-- **Full access** (on by default; the model menu or FlexLab → Settings): FlexLab AI works like your own Claude Code — your MCP
-  servers (Blender, Maya, audio tools…), skills and plugins, any program and command on this computer (e.g. it makes a model in
-  Blender in the background, imports it and places it in the scene). Off: only the project, Unity and a few safe commands.
+- **Mode** (the chip next to the model, as in the Claude app): **Auto** (recommended) — Claude handles permission decisions and
+  asks on a card only before a risky step; it works like your own Claude Code (your MCP servers — Blender, Maya, audio tools…,
+  skills, plugins, any program); **Manual** — always asks before making changes; **Accept edits** — file edits go, commands and
+  other programs ask; **Plan** — creates a plan before making changes, a card starts the work; **Bypass permissions** — never asks.
 - **Skills** — the same as in your Claude Code (terminal and the desktop app share `~/.claude`: skills, plugins, agents); the agent
   picks them by itself, or type `/name what to do` (typing `/` shows the matching skills above the input).
 - **Commit** — the ⊸ button at the top of FlexLab AI: it lists what was done, point by point, all ticked, with a commit message;

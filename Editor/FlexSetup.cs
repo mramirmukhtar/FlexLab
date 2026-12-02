@@ -125,14 +125,32 @@ namespace FlexLab.Live
 
         /// git that works: on a Mac /usr/bin/git only once the Command Line Tools are there (otherwise it opens Apple's dialog).
         public static string GitExe { get; private set; }
+        /// git to run: the one found (Unity's own PATH can be older than the install, or miss Homebrew), else "git" from PATH.
+        public static string Git => GitExe ?? "git";
         static string FindGit()
         {
             if (Fake("git")) return null;
             var names = win ? new[] { "git.exe" } : new[] { "git" };
-            var dirs = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator).Where(d => d.Length > 0 && (win || d != "/usr/bin"))
+            var dirs = ((Environment.GetEnvironmentVariable("PATH") ?? "") + Path.PathSeparator + (win ? ShellPath() : "")).Split(Path.PathSeparator).Where(d => d.Length > 0 && (win || d != "/usr/bin"))
                 .Concat(win ? new[] { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Git", "cmd"), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Git", "cmd") }
                             : new[] { "/opt/homebrew/bin", "/usr/local/bin" });
             foreach (var d in dirs) foreach (var n in names) { try { var p = Path.Combine(d.Trim('"'), n); if (File.Exists(p)) return p; } catch { } }
+            if (win)
+            {   // the git that comes inside GitHub Desktop, Fork or SourceTree (Unity may not see it on PATH)
+                var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                var inside = new List<string>();
+                try { if (Directory.Exists(Path.Combine(local, "GitHubDesktop"))) inside.AddRange(Directory.GetDirectories(Path.Combine(local, "GitHubDesktop"), "app-*").OrderByDescending(x => x).Select(x => Path.Combine(x, "resources", "app", "git", "cmd", "git.exe"))); } catch { }
+                inside.Add(Path.Combine(local, "Fork", "gitInstance")); inside.Add(Path.Combine(local, "Atlassian", "SourceTree", "git_local", "bin", "git.exe"));
+                foreach (var f in inside)
+                {
+                    try
+                    {
+                        if (File.Exists(f)) return f;
+                        if (Directory.Exists(f)) { var g = Directory.GetFiles(f, "git.exe", SearchOption.AllDirectories).FirstOrDefault(x => x.Replace('\\', '/').Contains("/cmd/")); if (g != null) return g; }
+                    }
+                    catch { }
+                }
+            }
             if (!win && File.Exists("/usr/bin/git") && Exec("/usr/bin/xcode-select", new[] { "-p" }, 5000).code == 0) return "/usr/bin/git";
             return null;
         }
@@ -170,24 +188,11 @@ namespace FlexLab.Live
 
         public static IEnumerable<Row> Rows()
         {
-            var git = R("git"); git.title = "git"; git.required = true; git.known = gitProbe == null ? true : (bool?)null; git.ok = GitExe != null;
-            git.what = "Unity downloads FlexLab with it, and FlexLab saves your work with it.";
-            if (!git.ok && !git.busy)
-            {
-                if (win)
-                {
-                    bool winget = WhereOnPath("winget.exe") != null;
-                    git.detail = winget ? "Installs Git for Windows (Windows asks for permission)." : "Download Git for Windows, install it, then restart Unity.";
-                    git.button = winget ? "Install git" : "Download"; git.command = "winget install --id Git.Git -e";
-                    git.click = winget ? () => { OpenTerminal("git", null, "winget install --id Git.Git -e"); Poll("git"); } : () => Application.OpenURL("https://git-scm.com/downloads/win");
-                }
-                else
-                {
-                    git.detail = "Apple's own window installs it (Command Line Tools, a few minutes)."; git.command = "xcode-select --install";
-                    git.button = "Install git"; git.click = () => { Exec("/usr/bin/xcode-select", new[] { "--install" }, 10000); Poll("git"); };
-                }
-            }
-            else if (git.ok) { git.detail = GitExe; git.button = null; }
+            // git is already there for everyone (Unity downloaded FlexLab with it): nothing to install here, only where it is
+            var git = R("git"); git.title = "git"; git.required = false; git.known = gitProbe == null ? true : (bool?)null; git.ok = GitExe != null;
+            git.what = "FlexLab saves your work with it (commits).";
+            git.button = null; git.command = null;
+            git.detail = git.ok ? GitExe : "not found by FlexLab — commits from FlexLab won't work until it is on PATH (restart Unity after installing a git client).";
             yield return git;
 
             // Claude Code is never installed from here: teammates already have it (VS Code, the Claude app or a terminal)
@@ -195,13 +200,13 @@ namespace FlexLab.Live
             cc.what = "FlexLab AI uses the Claude Code you already have (VS Code, the Claude app or a terminal) — open it once and sign in.";
             if (!cc.ok)
             {   // the main row stays short: what's wrong, one sentence, Look again, Choose claude…; the details are folded
-                cc.title = "Claude Code not found";
-                cc.what = "FlexLab AI uses the Claude Code you already have (VS Code, the Claude app or a terminal).";
+                cc.title = "Claude Code not connected";
+                cc.what = "Copy the prompt and paste it into your Claude Code (VS Code, the Claude app or a terminal): it connects itself.";
             }
             cc.detail = cc.ok ? LiveAgent.ClaudePath : ClaudeFind.Searching ? "looking in your shell…" : "";
-            cc.button = cc.ok ? null : "Look again"; cc.click = () => { LiveAgent.LookAgain(); Refresh(); };
-            // not found: the person points at it themselves, and can see (and send) where FlexLab looked
-            cc.button2 = cc.ok ? null : ClaudeFind.Choosing ? "Checking…" : "Choose claude…"; cc.click2 = ClaudeFind.Choosing ? null : ClaudeFind.Choose;
+            cc.button = cc.ok ? null : "Copy the prompt"; cc.click = () => EditorGUIUtility.systemCopyBuffer = ClaudeFind.ConnectPrompt;
+            // or FlexLab looks once more, and the person can see (and send) where it looked
+            cc.button2 = cc.ok ? null : "Look again"; cc.click2 = () => { LiveAgent.LookAgain(); Refresh(); };
             cc.note2 = cc.ok ? null : ClaudeFind.ChooseNote;
             cc.foldLines = cc.ok ? null : ClaudeFind.Places; cc.foldTitle = "Where FlexLab looked"; cc.foldCopy = ClaudeFind.Report;
             yield return cc;
@@ -211,7 +216,7 @@ namespace FlexLab.Live
             li.detail = signedIn == null ? "checking…" : signedWhy;
             li.button = cc.ok && signedIn == false ? (pollWhat == "login" ? "Waiting…" : "Sign in") : null;
             // a terminal with the Claude Code found above: it shows Anthropic's sign-in; FlexLab looks again every few seconds
-            li.click = () => { OpenTerminal("login", Q(LiveAgent.ClaudePath), Q(LiveAgent.ClaudePath)); Poll("login"); };
+            li.click = () => { OpenTerminal("login", Q(LiveAgent.ClaudePath) + " auth login", Q(LiveAgent.ClaudePath) + " auth login"); Poll("login"); };
             li.busy = pollWhat == "login";
             yield return li;
 
@@ -236,8 +241,6 @@ namespace FlexLab.Live
         /// Something required is missing (the FlexLab window shows the checklist).
         public static bool NeedsSetup => Rows().Any(r => r.required && r.known == true && !r.ok) || rows.Values.Any(r => r.busy && r.required);
         /// The one Install button: git is the only required thing FlexLab can start installing (Claude Code is never installed from here).
-        public static bool CanInstall => gitProbe == null && GitExe == null && pollWhat != "git";
-        public static void InstallAll() { var g = Rows().First(r => r.id == "git"); if (!g.ok) g.click?.Invoke(); }
 
         static void Tick()
         {
@@ -391,16 +394,20 @@ namespace FlexLab.Live
             psi.WorkingDirectory = Path.GetFullPath(".");
             psi.EnvironmentVariables["PATH"] = ShellPath();
             // Claude Code on the subscription only, as FlexLab AI runs it (LiveAgent.SubscriptionOnly)
-            foreach (var name in new[] { "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY" })
-                psi.EnvironmentVariables.Remove(name);
+            foreach (var name in NotPassed) psi.EnvironmentVariables.Remove(name);
         }
+        /// Variables that would send Claude Code to a paid API key or another provider instead of the person's subscription.
+        static readonly string[] NotPassed = { "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY" };
 
         /// Run a program in the project folder and wait: (exit code, stdout+stderr). -1 when it couldn't start or timed out.
         public static (int code, string output) Exec(string file, string[] args, int timeoutMs, string cwd = null, Dictionary<string, string> env = null)
         {
             try
             {
-                var psi = new ProcessStartInfo(file, string.Join(" ", args.Select(Q)));
+                var line = string.Join(" ", args.Select(Q));
+                // a .cmd (npm's claude.cmd) runs through cmd.exe, as the agent itself starts it
+                var psi = win && (file.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || file.EndsWith(".bat", StringComparison.OrdinalIgnoreCase))
+                    ? new ProcessStartInfo("cmd.exe", "/c \"" + Q(file) + " " + line + "\"") : new ProcessStartInfo(file, line);
                 Prepare(psi);
                 if (cwd != null) psi.WorkingDirectory = cwd;
                 if (env != null) foreach (var kv in env) psi.EnvironmentVariables[kv.Key] = kv.Value;
@@ -424,13 +431,16 @@ namespace FlexLab.Live
                 if (win)
                 {
                     var f = Path.Combine(dir, "setup-" + name + ".cmd");
-                    File.WriteAllText(f, "@echo off\r\ncd /d \"" + proj + "\"\r\n" + windows + "\r\n");
-                    Process.Start(new ProcessStartInfo("cmd.exe", "/c start \"FlexLab\" cmd /k \"" + f + "\"") { UseShellExecute = false, CreateNoWindow = true });
+                    // UTF-8 for non-Latin folder names; no API key variables (FlexLab runs Claude Code on the subscription only, the
+                    // sign-in must too); the same PATH FlexLab uses
+                    File.WriteAllText(f, "@echo off\r\nchcp 65001 >nul\r\n" + string.Concat(NotPassed.Select(v => "set " + v + "=\r\n")) +
+                        "set \"PATH=" + ShellPath() + "\"\r\ncd /d \"" + proj + "\"\r\n" + windows + "\r\n", new System.Text.UTF8Encoding(false));
+                    Process.Start(new ProcessStartInfo("cmd.exe", "/c start \"FlexLab\" cmd /k \"\"" + f + "\"\"") { UseShellExecute = false, CreateNoWindow = true });
                 }
                 else
                 {
                     var f = Path.Combine(dir, "setup-" + name + ".command");
-                    File.WriteAllText(f, "#!/bin/bash\ncd " + Q(proj) + "\nexport PATH=" + Q(ShellPath()) + "\n" + mac + "\n");
+                    File.WriteAllText(f, "#!/bin/bash\ncd " + Q(proj) + "\nexport PATH=" + Q(ShellPath()) + "\nunset " + string.Join(" ", NotPassed) + "\n" + mac + "\n");
                     Exec("/bin/chmod", new[] { "755", f }, 5000);
                     Process.Start(new ProcessStartInfo("/usr/bin/open", "-a Terminal " + Q(f)) { UseShellExecute = false });
                 }

@@ -1,5 +1,16 @@
 # What's new in FlexLab
 
+## 0.6.42 — 2026-12-02
+- **Mode** in the chat, next to the model, as in the Claude app: **Auto** (recommended), **Manual**, **Accept edits**, **Plan** (a card with the plan: Start, or tell it what to change), **Bypass permissions**.
+- Dictation: what it is hearing shows grey in the input and turns white when you stop or send.
+- Error reports to the FlexLab team now carry only FlexLab's own errors — never your game's — and no project name, names or file paths.
+
+## 0.6.41 — 2026-12-02
+- Install with one sentence to your own Claude Code (VS Code, Cursor, Antigravity, the Claude app, a terminal): "Install FlexLab from https://github.com/mramirmukhtar/FlexLab into this Unity project and connect yourself to it" — it installs FlexLab and connects itself.
+- Not connected yet? The FlexLab window has **Copy the prompt**: paste it into your Claude Code and it connects itself; Unity picks it up in a few seconds.
+- FlexLab never downloads git: it finds the one you have, also inside GitHub Desktop, Fork or SourceTree.
+- Sign in works with non-Latin folder names and brackets in paths on Windows, and ignores an API key set on the computer (FlexLab runs on your subscription).
+
 ## 0.6.40 — 2026-12-02
 - A picture's right-click menu is simply Copy image and Save image.
 

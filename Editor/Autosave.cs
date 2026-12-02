@@ -193,7 +193,7 @@ namespace FlexLab.Live
         // ── git ──
         public static (int code, string outp, string err) Git(string dir, Dictionary<string, string> env, string args, byte[] stdoutBytes = null)
         {
-            var psi = new ProcessStartInfo("git", args) { WorkingDirectory = dir, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true, StandardOutputEncoding = Encoding.UTF8 };
+            var psi = new ProcessStartInfo(FlexSetup.Git, args) { WorkingDirectory = dir, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true, StandardOutputEncoding = Encoding.UTF8 };
             if (env != null) foreach (var kv in env) psi.EnvironmentVariables[kv.Key] = kv.Value;
             AddPath(psi);
             using var p = Process.Start(psi);
@@ -213,7 +213,7 @@ namespace FlexLab.Live
 
         internal static byte[] GitBytes(string args)
         {
-            var psi = new ProcessStartInfo("git", args) { WorkingDirectory = root, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+            var psi = new ProcessStartInfo(FlexSetup.Git, args) { WorkingDirectory = root, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
             AddPath(psi);
             using var p = Process.Start(psi);
             var err = p.StandardError.ReadToEndAsync();   // read, or a long error output blocks git

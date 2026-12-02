@@ -54,7 +54,31 @@ namespace FlexLab.Live
         public static string Effort { get => EditorPrefs.GetString("FlexLab.Live.AgentEffort", "high"); set => EditorPrefs.SetString("FlexLab.Live.AgentEffort", value); }
         /// Full access: like the person's own Claude Code — their MCP servers (Blender, Maya, audio tools…), skills, plugins, any
         /// command and program on this computer. Off: only the project, Unity and a few safe commands.
-        public static bool FullAccess { get => EditorPrefs.GetBool("FlexLab.Live.AgentFull", true); set => EditorPrefs.SetBool("FlexLab.Live.AgentFull", value); }
+        public static bool FullAccess => Access == "bypass" || Access == "auto";
+        /// Permission mode, as in the Claude app (Claude Code --permission-mode). Auto: Claude Code's own check lets safe steps go
+        /// and asks on a card only before a risky one. Manual: a card before every change. Accept edits: file edits go, commands
+        /// and other programs ask. Plan: reads and plans, a card starts the work. Bypass permissions: anything, never asks.
+        public static readonly string[] Accesses = { "auto", "manual", "edits", "plan", "bypass" };
+        public static readonly string[] AccessTitles = { "Auto", "Manual", "Accept edits", "Plan", "Bypass permissions" };
+        public static readonly string[] AccessTips =
+        {
+            "Claude handles permission decisions",
+            "Always ask before making changes",
+            "Automatically accept all file edits",
+            "Create a plan before making changes",
+            "Accepts all permissions",
+        };
+        public static string Access
+        {
+            get
+            {
+                var v = EditorPrefs.GetString("FlexLab.Live.AgentAccess", "");
+                if (v == "ask") return "edits"; if (v == "full") return "bypass";   // names of 0.6.42
+                if (Array.IndexOf(Accesses, v) >= 0) return v;
+                return EditorPrefs.HasKey("FlexLab.Live.AgentFull") && !EditorPrefs.GetBool("FlexLab.Live.AgentFull", true) ? "edits" : "auto";   // the old on/off switch
+            }
+            set => EditorPrefs.SetString("FlexLab.Live.AgentAccess", value);
+        }
         /// Big new mechanics are split into parts that helper agents build at the same time — faster, costs more tokens.
         public static bool BigHelpers { get => EditorPrefs.GetBool("FlexLab.Live.BigHelpers", false); set => EditorPrefs.SetBool("FlexLab.Live.BigHelpers", value); }
 
@@ -841,7 +865,7 @@ namespace FlexLab.Live
             Directory.CreateDirectory(Dir);
             var root = Path.GetFullPath(".");
             var model = Model == "auto" ? "opus" : Model;   // Auto = the strongest model: a short ask is often a new mechanic too
-            var setup = model + "|" + Effort + "|" + FullAccess + (AgentSuggest.Flag ? "|suggest" : "");
+            var setup = model + "|" + Effort + "|" + Access + (AgentSuggest.Flag ? "|suggest" : "");
             var run = RunOf(chat);
             if (run != null && Alive(run) && run.setup == setup)
             {   // its process is still there (the chat was used a moment ago): the request goes straight into it
@@ -863,17 +887,20 @@ namespace FlexLab.Live
             // JSON options go as files, not in the command line: no quoting trouble in cmd.exe on Windows
             string Cfg(string name, string json) { var f = Path.GetFullPath(Path.Combine(Dir, $"cfg-{stamp}-{name}.json")); File.WriteAllText(f, json, new UTF8Encoding(false)); return f; }
             var flexMcp = Cfg("mcp", "{\"mcpServers\":{" + (AgentPermission.Entry(AgentMcp.ConfigEntry(), chat.id) ?? "") + "}}");
-            if (FullAccess)
-            {   // like the person's own Claude Code: their MCP servers, skills and plugins load as usual; every command and program is allowed
-                args.AddRange(new[] { "--permission-mode", "bypassPermissions", "--mcp-config", flexMcp });
+            var access = Access;
+            if (access == "bypass" || access == "auto")
+            {   // like the person's own Claude Code: their MCP servers, skills and plugins load as usual. Full: every command and
+                // program is allowed. Auto: Claude Code's own check lets safe steps go; a risky one asks on a card in the chat.
+                args.AddRange(new[] { "--permission-mode", access == "bypass" ? "bypassPermissions" : "auto", "--mcp-config", flexMcp });
+                if (access == "auto") args.AddRange(new[] { "--permission-prompt-tool", AgentPermission.ToolName, "--allowedTools", "mcp__flexlab" });
                 // benchmarks: the same tools for every contender — none of the person's own MCP servers
                 if (Environment.GetEnvironmentVariable("FLEXLAB_AGENT_NO_MCP") == "1") args.Add("--strict-mcp-config");
             }
             else
-                args.AddRange(new[] { "--permission-mode", "acceptEdits",
+                args.AddRange(new[] { "--permission-mode", access == "plan" ? "plan" : access == "manual" ? "manual" : "acceptEdits",   // plan: the card for ExitPlanMode starts the work
                     "--strict-mcp-config", "--mcp-config", flexMcp,
                     "--permission-prompt-tool", AgentPermission.ToolName,   // anything else: a card in the chat (Allow / Allow for this chat / Deny)
-                    "--allowedTools", "Read,Edit,Write,Glob,Grep,TodoWrite,Task,WebSearch,WebFetch,Skill,mcp__flexlab,Bash(unity:*),Bash(sleep:*),Bash(ls:*),Bash(touch:*),Bash(grep:*),Bash(mkdir:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*)" });
+                    "--allowedTools", access == "manual" ? "Read,Glob,Grep,TodoWrite,Task,WebSearch,WebFetch,Skill,mcp__flexlab,Bash(ls:*),Bash(grep:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*)" : "Read,Edit,Write,Glob,Grep,TodoWrite,Task,WebSearch,WebFetch,Skill,mcp__flexlab,Bash(unity:*),Bash(sleep:*),Bash(ls:*),Bash(touch:*),Bash(grep:*),Bash(mkdir:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*)" });
             // scene/asset files are never edited as text (Unity has them open) — blocked, not only asked; scene files aren't read either
             args.Add("--disallowedTools"); args.Add(string.Join(",", new[] { "unity", "prefab", "mat", "asset", "controller", "anim" }.SelectMany(x => new[] { $"Edit(**/*.{x})", $"Write(**/*.{x})" }).Concat(new[] { "Read(**/*.unity)", "Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh repo sync:*)" })
                 .Concat(new[] { "CronCreate", "CronDelete", "CronList", "RemoteTrigger", "ScheduleWakeup", "Artifact", "ArtifactComments", "ArtifactData", "DesignSync", "PushNotification", "Workflow", "EnterWorktree", "ExitWorktree", "NotebookEdit" })));
@@ -2763,12 +2790,14 @@ namespace FlexLab.Live
             EditorGUI.SelectableLabel(new Rect(r.x + 20, y + 8, r.width - 40, sh), a.summary, Mono);
             y += sh + 16 + 6;
             var left = Mathf.Max(0, (int)(AgentPermission.TimeoutSeconds - ((DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds - a.created)));
-            GUI.Label(new Rect(r.x + 12, y, r.width - 24, 18), Fit($"{a.tool} · “for this chat”: {a.patternText} · denied by itself in {left / 60}:{left % 60:00}", sStep, r.width - 24), sStep);
+            bool plan = a.tool == "ExitPlanMode";   // the plan: start it, or write what to change
+            GUI.Label(new Rect(r.x + 12, y, r.width - 24, 18), Fit(plan ? $"Or write what to change in the plan · waits {left / 60}:{left % 60:00}"
+                : $"{a.tool} · “for this chat”: {a.patternText} · denied by itself in {left / 60}:{left % 60:00}", sStep, r.width - 24), sStep);
             y += 18 + 8;
-            var labels = new[] { "Allow", "Allow for this chat", "Deny" };
-            var choices = new[] { AgentPermission.Choice.Allow, AgentPermission.Choice.AllowChat, AgentPermission.Choice.Deny };
+            var labels = plan ? new[] { "Start", "Change the plan" } : new[] { "Allow", "Allow for this chat", "Deny" };
+            var choices = plan ? new[] { AgentPermission.Choice.Allow, AgentPermission.Choice.Deny } : new[] { AgentPermission.Choice.Allow, AgentPermission.Choice.AllowChat, AgentPermission.Choice.Deny };
             float bx = r.x + 8;
-            for (int i = 0; i < 3; i++)
+            for (int i = 0; i < labels.Length; i++)
             {
                 var os = new GUIStyle(sChip) { fontSize = 12, alignment = TextAnchor.MiddleCenter };
                 var b = new Rect(bx, y, os.CalcSize(new GUIContent(labels[i])).x + 28, 28);
@@ -2776,7 +2805,7 @@ namespace FlexLab.Live
                 Box(b, hov ? sel : i == 0 ? new Color(accent.r, accent.g, accent.b, 0.14f) : hover, 8);
                 os.normal.textColor = i == 0 && !hov ? accent : text;
                 GUI.Label(b, labels[i], os);
-                if (GUI.Button(b, new GUIContent("", i == 1 ? "Allow now and, in this chat, " + a.patternText : ""), GUIStyle.none)) { AgentPermission.Answer(a.id, choices[i]); GUIUtility.ExitGUI(); }
+                if (GUI.Button(b, new GUIContent("", i == 1 && !plan ? "Allow now and, in this chat, " + a.patternText : ""), GUIStyle.none)) { AgentPermission.Answer(a.id, choices[i]); GUIUtility.ExitGUI(); }
                 bx = b.xMax + 8;
             }
         }
@@ -3226,6 +3255,8 @@ namespace FlexLab.Live
             if (Chip(ref cx, rowY, LiveAgent.ModelTitle(LiveAgent.Model), "Model", out var mr)) ModelMenu(mr);
             var eff = Array.IndexOf(LiveAgent.Efforts, LiveAgent.Effort); if (eff < 0) eff = 2;
             if (Chip(ref cx, rowY, LiveAgent.EffortTitles[eff], "Effort: how long it thinks", out var er)) EffortMenu(er);
+            var acc = Array.IndexOf(LiveAgent.Accesses, LiveAgent.Access);
+            if (Chip(ref cx, rowY, LiveAgent.AccessTitles[acc], "What FlexLab AI may do without asking", out var ar)) AccessMenu(ar);
             if (ScenePins.Marks.Count > 0 || ScenePins.Now != ScenePins.Mode.None)
             {   // pins/sketches go with the next requests; ✕ clears them
                 var n = ScenePins.Marks.Count;
@@ -3356,8 +3387,11 @@ namespace FlexLab.Live
             // a long text scrolls inside the box like in Claude: the wheel moves it, and it follows what you type or dictate
             // (the end while the text grows at its end, else the cursor)
             string typed;
+            // while dictation is on, what it hears is grey and turns white when it stops or the message goes (like the app)
+            bool grey = FlexDictation.Active && dictWindow == this && input.Length > dictBase.Length && input.StartsWith(dictBase);
+            var ist = grey ? InputClear : sInput;
             float fullH = sInput.CalcHeight(new GUIContent(input + " "), textR.width);
-            if (fullH <= textR.height + 1) { GUI.SetNextControlName("agentInput"); typed = EditorGUI.TextArea(textR, input, sInput); inputScroll = Vector2.zero; }
+            if (fullH <= textR.height + 1) { GUI.SetNextControlName("agentInput"); typed = EditorGUI.TextArea(textR, input, ist); if (grey) DictText(textR); inputScroll = Vector2.zero; }
             else
             {
                 float iw = textR.width - 12; fullH = sInput.CalcHeight(new GUIContent(input + " "), iw);
@@ -3371,7 +3405,8 @@ namespace FlexLab.Live
                 }
                 inputScroll = GUI.BeginScrollView(textR, inputScroll, new Rect(0, 0, iw, fullH), false, false, GUIStyle.none, GUI.skin.verticalScrollbar);
                 GUI.SetNextControlName("agentInput");
-                typed = EditorGUI.TextArea(new Rect(0, 0, iw, fullH), input, sInput);
+                typed = EditorGUI.TextArea(new Rect(0, 0, iw, fullH), input, ist);
+                if (grey) DictText(new Rect(0, 0, iw, fullH));
                 GUI.EndScrollView();
             }
             if (typed != input) input = typed;
@@ -3386,6 +3421,30 @@ namespace FlexLab.Live
             if (focusInput && e.type == EventType.Repaint) { focusInput = false; EditorGUI.FocusTextInControl("agentInput"); caretToEnd = true; Repaint(); }
             // a click on an empty spot of the box focuses the input
             if (e.type == EventType.MouseDown && box.Contains(e.mousePosition)) { EditorGUI.FocusTextInControl("agentInput"); caretToEnd = true; e.Use(); }
+        }
+
+        static GUIStyle inputClear;
+        static GUIStyle InputClear
+        {
+            get
+            {
+                if (inputClear == null || inputClear.fontSize != sInput.fontSize)
+                {
+                    inputClear = new GUIStyle(sInput);
+                    foreach (var st in new[] { inputClear.normal, inputClear.hover, inputClear.focused, inputClear.active, inputClear.onNormal, inputClear.onFocused })
+                        st.textColor = Color.clear;
+                }
+                return inputClear;
+            }
+        }
+        /// The input's text drawn over the field: what was there before dictation white, what it is hearing now grey.
+        void DictText(Rect r)
+        {
+            if (!Paint) return;
+            static string Esc(string t) => t.Replace("<", "<\u200B");   // no rich-text tags from what was said
+            string Hex(Color c) => ColorUtility.ToHtmlStringRGB(c);
+            var st = new GUIStyle(sInput) { richText = true };
+            GUI.Label(r, $"<color=#{Hex(text)}>{Esc(dictBase)}</color><color=#{Hex(muted)}>{Esc(input.Substring(dictBase.Length))}</color>", st);
         }
 
         /// Cmd/Ctrl+V: things copied in Unity (Cmd+C in Hierarchy, Scene, Project), files copied in Finder/Explorer or
@@ -3781,7 +3840,6 @@ namespace FlexLab.Live
             var m = new GenericMenu();
             foreach (var v in LiveAgent.Models) m.AddItem(new GUIContent(LiveAgent.ModelTitle(v)), LiveAgent.Model == v, () => LiveAgent.Model = v);
             m.AddSeparator("");
-            m.AddItem(new GUIContent("Full access — your apps, MCP servers, any command"), LiveAgent.FullAccess, () => LiveAgent.FullAccess = !LiveAgent.FullAccess);
             m.AddItem(new GUIContent("Big tasks with helpers — faster, costs more"), LiveAgent.BigHelpers, () => LiveAgent.BigHelpers = !LiveAgent.BigHelpers);
             m.AddItem(new GUIContent("Suggest the next step (Tab) — a small cost each, shown with it"), AgentSuggest.On, () => AgentSuggest.On = !AgentSuggest.On);
             var older = LiveAgent.OlderModels();
@@ -3789,6 +3847,7 @@ namespace FlexLab.Live
             foreach (var v in older) m.AddItem(new GUIContent("More models/" + LiveAgent.ModelTitle(v)), LiveAgent.Model == v, () => LiveAgent.Model = v);
             m.DropDown(r);
         }
+        static void AccessMenu(Rect r) => PopupWindow.Show(r, new AccessPopup());
         static void EffortMenu(Rect r)
         {
             var m = new GenericMenu();
@@ -3814,15 +3873,18 @@ namespace FlexLab.Live
             var mono = new GUIStyle(sMuted) { fontSize = 11, wordWrap = true };
             float full = places.Sum(p => mono.CalcHeight(new GUIContent(p), w - 30)) + 8;
             float listH = showSearched ? Mathf.Min(full, Mathf.Max(60, r.height - 380)) : 0;
-            var card = new Rect(r.center.x - w / 2, Mathf.Max(24, r.center.y - 150 - listH / 2), w, 300 + listH);
+            var card = new Rect(r.center.x - w / 2, Mathf.Max(24, r.center.y - 150 - listH / 2), w, 336 + listH);
             IconTube(new Rect(card.x, card.y, w, 50), accent, 44);
             GUI.Label(new Rect(card.x, card.y + 56, w, 22), "FlexLab AI didn't find Claude Code", new GUIStyle(sTitle) { fontSize = 15, alignment = TextAnchor.MiddleCenter });
             var body = new GUIStyle(sMuted) { fontSize = 12, alignment = TextAnchor.UpperCenter, wordWrap = true };
             GUI.Label(new Rect(card.x, card.y + 84, w, 54), ClaudeFind.Searching ? "Looking in your shell…"
-                : "It uses the Claude Code you already have (VS Code, the Claude app or a terminal).", body);
+                : "Copy the prompt and paste it into your Claude Code (VS Code, the Claude app or a terminal): it connects itself.", body);
             float y = card.y + 142;
-            if (Pill(new Rect(card.x + 20, y, w - 40, 34), "Look again", true)) LiveAgent.LookAgain();
+            if (Pill(new Rect(card.x + 20, y, w - 40, 34), copiedAt > EditorApplication.timeSinceStartup - 3 ? "Copied — paste it into your Claude Code" : "Copy the prompt", true))
+            { EditorGUIUtility.systemCopyBuffer = ClaudeFind.ConnectPrompt; copiedAt = EditorApplication.timeSinceStartup; }
             y += 40;
+            if (Pill(new Rect(card.x + 20, y, w - 40, 30), "Look again", false)) LiveAgent.LookAgain();
+            y += 36;
             if (Pill(new Rect(card.x + 20, y, w - 40, 30), ClaudeFind.Choosing ? "Checking…" : "Choose claude…", false, "Pick the claude file (claude.exe, claude.cmd); FlexLab checks it with --version and remembers it", !ClaudeFind.Choosing)) ClaudeFind.Choose();
             y += 36;
             if (note.Length > 0) { GUI.Label(new Rect(card.x, y, w, 16), Fit(note, sMuted, w), new GUIStyle(sMuted) { fontSize = 11, alignment = TextAnchor.UpperCenter, normal = { textColor = text } }); y += 18; }
@@ -3843,6 +3905,51 @@ namespace FlexLab.Live
             foreach (var p in places) { var lh = mono.CalcHeight(new GUIContent(p), w - 30); GUI.Label(new Rect(6, ly, w - 30, lh), p, mono); ly += lh; }
             GUI.EndScrollView();
         }
-        bool showSearched; Vector2 searchedScroll;
+        bool showSearched; Vector2 searchedScroll; double copiedAt;
+    }
+}
+
+namespace FlexLab.Live
+{
+    /// The permission mode picker of the chat, as in the Claude app: "Mode", each mode with a grey line under it, Auto marked Recommended, keys 1–5.
+    class AccessPopup : PopupWindowContent
+    {
+        const float W = 340, Head = 30, Row = 52, Pad = 6;
+        public override Vector2 GetWindowSize() => new Vector2(W, Head + Row * LiveAgent.Accesses.Length + Pad * 2);
+
+        public override void OnGUI(Rect r)
+        {
+            FlexUI.Init();
+            FlexUI.Box(r, FlexUI.field, 0); FlexUI.Frame(r, FlexUI.line, 0);
+            var e = Event.current;
+            if (e.type == EventType.KeyDown && e.keyCode >= KeyCode.Alpha1 && e.keyCode < KeyCode.Alpha1 + LiveAgent.Accesses.Length) { Pick((int)(e.keyCode - KeyCode.Alpha1)); return; }
+            if (e.type == EventType.KeyDown && e.keyCode == KeyCode.Escape) { editorWindow.Close(); return; }
+            GUI.Label(new Rect(18, Pad + 6, W - 36, 18), "Mode", FlexUI.S(12, FlexUI.muted, false));
+            float y = Pad + Head;
+            for (int i = 0; i < LiveAgent.Accesses.Length; i++, y += Row)
+            {
+                var row = new Rect(Pad, y, W - Pad * 2, Row - 2);
+                bool hov = row.Contains(e.mousePosition), on = LiveAgent.Access == LiveAgent.Accesses[i];
+                if (hov || on) FlexUI.Box(row, new Color(1, 1, 1, on ? 0.09f : 0.05f), 10);   // the chosen one stays lighter, like the app
+                var ts = FlexUI.S(15, FlexUI.text, false);
+                var title = LiveAgent.AccessTitles[i];
+                float tw = ts.CalcSize(new GUIContent(title)).x;
+                GUI.Label(new Rect(row.x + 12, row.y + 6, tw + 4, 20), title, ts);
+                if (i == 0)
+                {   // the recommended one
+                    var bs = FlexUI.S(11, FlexUI.muted, false, FontStyle.Normal, TextAnchor.MiddleCenter);
+                    var b = new Rect(row.x + 12 + tw + 10, row.y + 7, bs.CalcSize(new GUIContent("Recommended")).x + 16, 19);
+                    FlexUI.Box(b, new Color(1, 1, 1, 0.08f), 9.5f); GUI.Label(b, "Recommended", bs);
+                }
+                GUI.Label(new Rect(row.x + 12, row.y + 27, row.width - 70, 18), LiveAgent.AccessTips[i], FlexUI.S(12, FlexUI.muted, false));
+                GUI.Label(new Rect(row.xMax - 22, row.y + 6, 14, 20), (i + 1).ToString(), FlexUI.S(13, FlexUI.muted, false, FontStyle.Normal, TextAnchor.MiddleRight));
+                if (on) GUI.Label(new Rect(row.xMax - 46, row.y + 4, 20, 22), "✓", FlexUI.S(17, FlexUI.Hex("#5B9CF5"), false, FontStyle.Normal, TextAnchor.MiddleCenter));
+                if (GUI.Button(row, GUIContent.none, GUIStyle.none)) Pick(i);
+            }
+            if (e.type == EventType.MouseMove) editorWindow.Repaint();
+        }
+
+        void Pick(int i) { LiveAgent.Access = LiveAgent.Accesses[i]; editorWindow.Close(); GUIUtility.ExitGUI(); }
+        public override void OnOpen() { editorWindow.wantsMouseMove = true; }
     }
 }

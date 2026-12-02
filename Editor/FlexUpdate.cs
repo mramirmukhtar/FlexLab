@@ -195,7 +195,7 @@ namespace FlexLab.Live
 
         static (int, string) Git(string args)
         {
-            var psi = new ProcessStartInfo("git", args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            var psi = new ProcessStartInfo(FlexSetup.Git, args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
             psi.EnvironmentVariables["GIT_TERMINAL_PROMPT"] = "0";   // never hang on a password prompt
             if (mac) psi.EnvironmentVariables["PATH"] = (Environment.GetEnvironmentVariable("PATH") ?? "") + ":/opt/homebrew/bin:/usr/local/bin";
             using var p = Process.Start(psi);
