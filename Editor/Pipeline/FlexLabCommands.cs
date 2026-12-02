@@ -104,7 +104,7 @@ namespace FlexLab.Live.Pipeline
             [CliArg("message", "Commit message (default: a short list of what changed)")] string message = "",
             [CliArg("files", "Only these paths, comma-separated (one task's files; their .meta go along) — default: everything")] string files = "")
         {
-            var only = string.IsNullOrWhiteSpace(files) ? null : files.Split(',').Select(f => f.Trim().Replace('\\', '/')).Where(f => f.Length > 0)
+            var only = string.IsNullOrWhiteSpace(files) || files.Trim() == "all" ? null : files.Split(',').Select(f => f.Trim().Replace('\\', '/')).Where(f => f.Length > 0)
                 .SelectMany(f => f.EndsWith(".meta") || !(File.Exists(f + ".meta") || !File.Exists(f) && f.StartsWith("Assets/")) ? new[] { f } : new[] { f, f + ".meta" }).Distinct().ToList();
             FlexGit.Save(string.IsNullOrWhiteSpace(message) ? null : message, only);
             var t0 = EditorApplication.timeSinceStartup;

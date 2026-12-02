@@ -1176,19 +1176,23 @@ namespace FlexLab.Live
             var others = Runs.Values.Where(r => r.working && r.chat != chat?.id && All.ContainsKey(r.chat)).ToList();
             var team = LiveSession.TeamAgentFiles().ToList();
             if (others.Count == 0 && team.Count == 0) return "";
-            return "Other FlexLab AI agents are working in this project right now — don't change their files; if your task needs one, do the rest first or say so:\n" +
-                string.Join("\n", others.Select(r => $"- chat “{All[r.chat].Title}”: " + (AgentMcp.FilesOf(r.chat) is var f && f.Length > 0 ? "changing " + string.Join(", ", f.Select(x => Path.GetFileName(x))) : "no files changed yet"))
+            return "Other FlexLab AI agents are working in this project right now — don't change their files or scene objects; if your task needs one, do the rest first or say so:\n" +
+                string.Join("\n", others.Select(r => $"- chat “{All[r.chat].Title}”: " + (AgentMcp.FilesOf(r.chat) is var f && f.Length > 0 ? "changing " + string.Join(", ", f.Select(x => Path.GetFileName(x))) : "no files changed yet")
+                    + (AgentMcp.ObjectsOf(r.chat) is var ob && ob.Length > 0 ? "; scene objects " + string.Join(", ", ob) : ""))
                     .Concat(team.GroupBy(t => t.who).Select(g => $"- {g.Key}'s FlexLab AI (teammate in the room): changing " + string.Join(", ", g.Select(t => FlexSystem.FileName(t.file)))))) + "\n\n";
         }
 
         // a chat refused a file another chat holds: it is continued as soon as that chat finishes
         static readonly Dictionary<string, (string holder, string file)> waiting = new();
         public static void WaitFor(string chat, string holder, string file) => waiting[chat] = (holder, file);
+        public static bool Working(string chat) => chat != null && Runs.TryGetValue(chat, out var r) && r.working;
+        public static string TitleOf(string chat) => chat != null && All.TryGetValue(chat, out var c) ? c.Title : "another chat";
 
         static void ResumeIfFree(string chatId)
         {
             if (!waiting.TryGetValue(chatId, out var w) || !All.TryGetValue(chatId, out var chat) || BusyIn(chat)) return;
             if (AgentMcp.FilesOf(w.holder).Contains(w.file)) return;   // the other chat's write on that file isn't done yet: in a moment
+            if (Working(w.holder) && AgentMcp.ObjectsOf(w.holder).Contains(w.file)) return;   // a scene object: free when that chat's request ends
             if (w.holder.StartsWith("team:") && LiveSession.TeamAgentFiles().Any(t => t.file == ProjectPath(w.file))) return;   // a teammate still has it
             waiting.Remove(chatId);
             var holderTitle = All.TryGetValue(w.holder, out var hc) ? hc.Title : w.holder.StartsWith("team:") ? w.holder.Substring(5) + "'s FlexLab AI" : "the other agent";

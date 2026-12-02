@@ -1,5 +1,9 @@
 # What's new in FlexLab
 
+## 0.6.46 — 2026-12-02
+- Several chats at once stay out of each other's way in the scene too: if a chat changes an object another chat is working on, its change is undone, it finishes the rest, and it goes on by itself once that chat is done.
+- A chat's commit takes only the files that chat changed.
+
 ## 0.6.45 — 2026-12-02
 - The agent doesn't commit on its own. If you ask for work and a commit together, it does the work, tells you what to check and asks "Commit now?" first.
 - Commits are one per task, not everything in one.

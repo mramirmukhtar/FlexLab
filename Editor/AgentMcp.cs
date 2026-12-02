@@ -132,7 +132,35 @@ namespace FlexLab.Live
         const double LeaseSeconds = 15;
         static readonly System.Collections.Generic.Dictionary<string, (string chat, DateTime until)> claims = new();   // full path → chat, lease end
         static bool Live((string chat, DateTime until) c) => c.until > DateTime.UtcNow;
-        public static void Release(string chat) { lock (claims) foreach (var k in claims.Where(kv => kv.Value.chat == chat).Select(kv => kv.Key).ToList()) claims.Remove(k); LiveSession.AgentFilesChanged(); }
+        public static void Release(string chat)
+        {
+            lock (claims) foreach (var k in claims.Where(kv => kv.Value.chat == chat).Select(kv => kv.Key).ToList()) claims.Remove(k);
+            lock (objects) foreach (var k in objects.Where(kv => kv.Value.chat == chat).Select(kv => kv.Key).ToList()) objects.Remove(k);
+            SaveObjects(); LiveSession.AgentFilesChanged();
+        }
+
+        // scene objects a chat changed (scene path#GameObject fileID → chat, name): held until its request ends; kept over script reloads
+        static readonly System.Collections.Generic.Dictionary<string, (string chat, string name)> objects = LoadObjects();
+        const string ObjectsKey = "FlexLab.Live.AgentObjects";
+        static System.Collections.Generic.Dictionary<string, (string chat, string name)> LoadObjects()
+        {
+            var d = new System.Collections.Generic.Dictionary<string, (string chat, string name)>();
+            try { if (JObject.Parse(SessionState.GetString(ObjectsKey, "{}")) is JObject o) foreach (var p in o.Properties()) d[p.Name] = ((string)p.Value["c"], (string)p.Value["n"]); } catch { }
+            return d;
+        }
+        static void SaveObjects()
+        {
+            var o = new JObject(); lock (objects) foreach (var kv in objects) o[kv.Key] = new JObject { ["c"] = kv.Value.chat, ["n"] = kv.Value.name };
+            SessionState.SetString(ObjectsKey, o.ToString(Newtonsoft.Json.Formatting.None));
+        }
+        public static void ClaimObject(string key, string name, string chat) { if (chat == null) return; lock (objects) objects[key] = (chat, name); SaveObjects(); }
+        /// The other working chat that holds a scene object, or null.
+        public static string ObjectHolder(string key, string me)
+        {
+            lock (objects) return objects.TryGetValue(key, out var h) && h.chat != me && LiveAgent.Working(h.chat) ? h.chat : null;
+        }
+        /// Scene objects a chat is changing now (names, for the other chats' prompts).
+        public static string[] ObjectsOf(string chat) { lock (objects) return objects.Values.Where(v => v.chat == chat).Select(v => v.name).Distinct().ToArray(); }
         /// Files this editor's FlexLab AI chats are changing, as project paths (Assets/…) — what the room is told.
         public static string[] ProjectFiles()
         {
@@ -361,6 +389,20 @@ namespace FlexLab.Live
                 await Answer(c, await AfterWrite(ev)); return;
             }
             string reply = "";   // nothing: the call goes ahead
+            // a commit takes only this chat's files: without --files, the agent is given them (one commit per task — the person checks each)
+            if ((string)ev["tool_input"]?["command"] is string cc && System.Text.RegularExpressions.Regex.IsMatch(cc, @"flexlab\s+commit\b") && !cc.Contains("--files"))
+            {
+                var mine = await Main(() => { var (me0, _, _) = LiveAgent.Owners(session, ""); return me0 == null ? null : RequestChanges.FilesOfChat(me0); });
+                if (mine != null)
+                {
+                    await Answer(c, new JObject { ["hookSpecificOutput"] = new JObject { ["hookEventName"] = "PreToolUse", ["permissionDecision"] = "deny",
+                        ["permissionDecisionReason"] = "FlexLab: commit only this chat's own files, one commit per task: add --files '<paths, comma-separated>'. " +
+                            (mine.Count > 0 ? "Files this chat changed: " + string.Join(",", mine) + ". " : "This chat changed no files. ") +
+                            "Other chats' work stays out. Only if the person asked to commit everything in the project, use --files all." } }
+                        .ToString(Newtonsoft.Json.Formatting.None));
+                    return;
+                }
+            }
             // searching scene, prefab or material files as text for an asset's GUID: inspect says who uses an asset, without reading them
             if ((string)ev["tool_input"]?["command"] is string gc && System.Text.RegularExpressions.Regex.IsMatch(gc, @"(^|[\s;&|(])(e?grep|rg|ag|ack|git\s+grep)\s")
                 && System.Text.RegularExpressions.Regex.IsMatch(gc, @"\.(unity|prefab|mat)\b"))
@@ -596,8 +638,10 @@ namespace FlexLab.Live
             // what the run changes in files and open scenes belongs to its request (RequestChanges, for Rewind)
             var chatId = c0?.Request.QueryString["chat"];
             var scope = await Main(() => { var (rc, rq, rt) = LiveAgent.RequestOf(null, chatId); return RequestChanges.BeginRun(rq, rc, rt); });
-            try { return AgentCompile.WithNote(AgentCompile.WithNote(await RunCheck(code, (bool?)a["fresh"] ?? false, (string)a["name"]), note), postponed); }
-            finally { if (scope != null) await Main(() => { RequestChanges.EndRun(scope); return true; }); oneCheck.Release(); }
+            JObject res = null; string busy = null;
+            try { res = AgentCompile.WithNote(AgentCompile.WithNote(await RunCheck(code, (bool?)a["fresh"] ?? false, (string)a["name"]), note), postponed); }
+            finally { if (scope != null) busy = await Main(() => RequestChanges.EndRun(scope)); oneCheck.Release(); }
+            return busy == null ? res : AgentCompile.WithNote(res, busy);
         }
 
         // run {recheck:true}: the kept checks again, resumed and paused like a run

@@ -152,7 +152,7 @@ namespace FlexLab.Live
         }
 
         // ── `run` calls ──
-        public sealed class RunScope { public long req; public string before; public DateTime at; public Dictionary<string, string> scenes, scenesPre; }
+        public sealed class RunScope { public long req; public string chat, before; public DateTime at; public Dictionary<string, string> scenes, scenesPre; }
         const string RunRef = "refs/flexlab/agent-run";
 
         /// Before a `run` call of a request (main thread): a snapshot of the project and copies of the open scenes.
@@ -164,19 +164,45 @@ namespace FlexLab.Live
             {
                 Open(req, chat, title);
                 if (scenes && !EditorApplication.isPlayingOrWillChangePlaymode) AssetDatabase.SaveAssets();   // assets changed in memory are on disk in both snapshots
-                return new RunScope { req = req, at = DateTime.UtcNow, before = Autosave.Checkpoint(RunRef, "before a FlexLab AI step", scenes: false), scenes = scenes ? SceneTexts() : null, scenesPre = scenes ? ScenesBefore() : null };
+                return new RunScope { req = req, chat = chat, at = DateTime.UtcNow, before = Autosave.Checkpoint(RunRef, "before a FlexLab AI step", scenes: false), scenes = scenes ? SceneTexts() : null, scenesPre = scenes ? ScenesBefore() : null };
             }
             catch (Exception e) { Debug.LogWarning("[flexlab] request changes: " + e.Message); return null; }
         }
 
         /// After the call: what it changed — files on disk (snapshot against snapshot) and the open scenes in memory.
-        public static void EndRun(RunScope s)
+        /// Returns a note for the agent when it changed scene objects another working chat is editing (its scene changes are undone then).
+        public static string EndRun(RunScope s)
         {
-            if (s == null || Of(s.req) is not Log l) return;
+            if (s == null || Of(s.req) is not Log l) return null;
+            string busy = null;
             try
             {
                 if (s.scenes != null && !EditorApplication.isPlayingOrWillChangePlaymode) AssetDatabase.SaveAssets();
                 var scenesAfter = s.scenes != null ? SceneTexts() : new Dictionary<string, string>();
+                // scene objects: two chats never change one object at once — the objects this run changed are this chat's until its request ends
+                var mine = new List<(string key, string name)>(); var theirs = new List<(string name, string holder)>();
+                foreach (var kv in scenesAfter)
+                    if (s.scenes != null && s.scenes.TryGetValue(kv.Key, out var copy0) && copy0 != kv.Value)
+                        foreach (var (id, name) in ChangedObjects(Get(copy0), Get(kv.Value)))
+                        {
+                            var key = kv.Key + "#" + id;
+                            if (AgentMcp.ObjectHolder(key, s.chat) is string h) theirs.Add((name, h)); else mine.Add((key, name));
+                        }
+                if (theirs.Count > 0)
+                {   // undo this run's scene changes when it was one quick call (nothing the person did meanwhile is lost); else only say so
+                    bool undo = (DateTime.UtcNow - s.at).TotalSeconds < 3;
+                    if (undo) foreach (var kv in scenesAfter)
+                        if (s.scenes.TryGetValue(kv.Key, out var copy1) && copy1 != kv.Value && Get(copy1) is byte[] back) { File.WriteAllBytes(project + kv.Key, back); Reload(kv.Key); }
+                    var holder = theirs[0].holder;
+                    busy = $"Another FlexLab AI chat (its task: “{LiveAgent.TitleOf(holder)}”) is changing {string.Join(", ", theirs.Select(t => t.name).Distinct())} in the scene right now. " +
+                        (undo ? "Your run's scene changes were undone (files it wrote stay). " : "Your run changed them anyway — tell the person. ") +
+                        "Don't change those objects now and don't wait or poll: do the other parts of your task, write down the exact change you will make to them, " +
+                        "then end your turn saying what is left. FlexLab continues you automatically when that chat finishes.";
+                    LiveAgent.WaitFor(s.chat, holder, theirs[0].name);
+                    Debug.Log($"[live] FlexLab AI scene objects {string.Join(", ", theirs.Select(t => t.name))}: chat {s.chat} refused (another chat holds them)" + (undo ? ", its scene changes undone" : ""));
+                    if (undo) { scenesAfter = SceneTexts(); mine.Clear(); }
+                }
+                foreach (var m in mine) AgentMcp.ClaimObject(m.key, m.name, s.chat);
                 foreach (var kv in scenesAfter)
                     if (s.scenes != null && s.scenes.TryGetValue(kv.Key, out var copy) && copy != kv.Value)
                     {
@@ -186,7 +212,7 @@ namespace FlexLab.Live
                         var sc = SceneManager.GetSceneByPath(kv.Key); if (sc.IsValid() && !sc.isDirty) EditorSceneManager.MarkSceneDirty(sc);
                     }
                 var after = Autosave.Checkpoint(RunRef, "after a FlexLab AI step", scenes: false);
-                if (s.before == null || after == null || s.before == after) return;
+                if (s.before == null || after == null || s.before == after) return busy;
                 var root = Autosave.Root;
                 var o = Autosave.Git(root, null, $"-c core.quotePath=false diff-tree -r --no-renames {s.before} {after}").outp;
                 foreach (var line in o.Split('\n'))
@@ -201,6 +227,59 @@ namespace FlexLab.Live
                 }
             }
             catch (Exception e) { Debug.LogWarning("[flexlab] request changes: " + e.Message); }
+            return busy;
+        }
+
+        /// The scene objects (GameObject fileID → name) whose YAML differs between two copies of a scene: a component counts for its GameObject.
+        public static Dictionary<string, string> ChangedObjects(byte[] a, byte[] b)
+        {
+            var d = new Dictionary<string, string>();
+            if (a == null || b == null) return d;
+            Dictionary<string, string> Docs(byte[] x)
+            {
+                var r = new Dictionary<string, string>();
+                foreach (var doc in System.Text.Encoding.UTF8.GetString(x).Split("\n--- !u!"))
+                {
+                    var m = System.Text.RegularExpressions.Regex.Match(doc, @"^(\d+) &(-?\d+)"); if (m.Success) r[m.Groups[1].Value + " " + m.Groups[2].Value] = doc;
+                }
+                return r;
+            }
+            var da = Docs(a); var db = Docs(b);
+            string Go(string key, string doc)
+            {   // a GameObject itself, a component's GameObject, or a prefab instance; scene settings (lighting, navmesh) belong to no object
+                var cls = key.Split(' ')[0]; var id = key.Split(' ')[1];
+                if (cls == "1" || cls == "1001") return id;
+                var g = System.Text.RegularExpressions.Regex.Match(doc, @"m_GameObject: \{fileID: (-?\d+)\}");
+                return g.Success && g.Groups[1].Value != "0" ? g.Groups[1].Value : null;
+            }
+            string Name(string id)
+            {
+                foreach (var docs in new[] { db, da })
+                    if (docs.TryGetValue("1 " + id, out var doc) && System.Text.RegularExpressions.Regex.Match(doc, @"\n  m_Name: (.*)") is var n && n.Success) return n.Groups[1].Value.Trim();
+                return da.ContainsKey("1001 " + id) || db.ContainsKey("1001 " + id) ? "a prefab instance" : "object " + id;
+            }
+            foreach (var key in da.Keys.Union(db.Keys))
+            {
+                da.TryGetValue(key, out var x); db.TryGetValue(key, out var y);
+                if (x == y) continue;
+                if (Go(key, y ?? x) is string go && !d.ContainsKey(go)) d[go] = Name(go);
+            }
+            return d;
+        }
+
+        /// Files a chat's requests changed (not rewound) that are still there — what `flexlab commit` takes for that chat.
+        public static List<string> FilesOfChat(string chat)
+        {
+            var set = new HashSet<string>();
+            try
+            {
+                if (Directory.Exists(Dir))
+                    foreach (var f in Directory.GetFiles(Dir, "*.json"))
+                        if (long.TryParse(Path.GetFileNameWithoutExtension(f), out var req) && Of(req) is Log l && l.chat == chat && !l.undone)
+                            foreach (var fl in l.files) if (File.Exists(project + fl.path)) set.Add(fl.path);
+            }
+            catch { }
+            return set.OrderBy(x => x).ToList();
         }
 
         // shell commands that may write: the snapshot taken before each, by Claude Code session (one command at a time per session)
