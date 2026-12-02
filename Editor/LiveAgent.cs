@@ -54,6 +54,18 @@ namespace FlexLab.Live
         public static string Effort { get => EditorPrefs.GetString("FlexLab.Live.AgentEffort", "high"); set => EditorPrefs.SetString("FlexLab.Live.AgentEffort", value); }
         /// Full access: like the person's own Claude Code — their MCP servers (Blender, Maya, audio tools…), skills, plugins, any
         /// command and program on this computer. Off: only the project, Unity and a few safe commands.
+        /// The tasks of this request's list that aren't marked done ("a; b"), or null (no list, or all done). Main thread.
+        public static string UnfinishedTasks(string session)
+        {
+            var chat = All.Values.FirstOrDefault(c => c.session == session);
+            if (chat == null) return null;
+            var lastMe = chat.lines.FindLastIndex(x => x.kind == Kind.Me && !x.queued);
+            var plan = chat.lines.FindLastIndex(x => x.kind == Kind.Plan);
+            if (plan <= lastMe) return null;
+            var left = chat.lines[plan].text.Split('\n').Where(x => x.Length > 0 && !x.StartsWith("completed|")).Select(x => x.Substring(x.IndexOf('|') + 1)).ToList();
+            return left.Count == 0 ? null : string.Join("; ", left);
+        }
+
         public static bool FullAccess => Access == "bypass" || Access == "auto";
         /// Permission mode, as in the Claude app (Claude Code --permission-mode). Auto: Claude Code's own check lets safe steps go
         /// and asks on a card only before a risky one. Manual: a card before every change. Accept edits: file edits go, commands
@@ -933,7 +945,9 @@ namespace FlexLab.Live
                     ["hooks"] = new JArray { new JObject { ["type"] = "command", ["command"] = hook } } } },
                     // in Play a saved .cs is compiled at once: its errors come back with the write, not at the next check
                     ["PostToolUse"] = new JArray { new JObject { ["matcher"] = "Edit|Write|Bash",
-                    ["hooks"] = new JArray { new JObject { ["type"] = "command", ["command"] = hook } } } } };
+                    ["hooks"] = new JArray { new JObject { ["type"] = "command", ["command"] = hook } } } },
+                    // before it finishes: a task list left at "0/7" while the answer says all is done gets brought up to date
+                    ["Stop"] = new JArray { new JObject { ["hooks"] = new JArray { new JObject { ["type"] = "command", ["command"] = hook } } } } };
             args.Add("--settings"); args.Add(Cfg("settings", settings.ToString(Newtonsoft.Json.Formatting.None)));
             if (!string.IsNullOrEmpty(chat.session)) { args.Add("--resume"); args.Add(chat.session); if (chat.fork) { args.Add("--fork-session"); chat.fork = false; } }
             // attached files and folders outside the project: let the agent read them

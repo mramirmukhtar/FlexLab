@@ -340,6 +340,15 @@ namespace FlexLab.Live
             using (var r = new StreamReader(c.Request.InputStream, Encoding.UTF8)) body = await r.ReadToEndAsync();
             var ev = JObject.Parse(body);
             var session = (string)ev["session_id"] ?? "";
+            if ((string)ev["hook_event_name"] == "Stop")
+            {   // the agent is about to finish: its task list above the chat must not be left behind (once — then it may stop)
+                string left = null;
+                if ((bool?)ev["stop_hook_active"] != true) try { left = await Main(() => LiveAgent.UnfinishedTasks(session)); } catch { }
+                await Answer(c, (left == null ? new JObject() : new JObject { ["decision"] = "block", ["reason"] =
+                    "Your task list above the chat still shows these as not done: " + left + ". Call mcp__flexlab__tasks once with the whole list as it " +
+                    "really is now (completed for what you did). Don't redo work and don't repeat your answer; if you are waiting for the person, keep the rest as they are. Write nothing about this list or this note — just stop." }).ToString(Newtonsoft.Json.Formatting.None));
+                return;
+            }
             var files = WrittenFiles(ev);
             if ((string)ev["hook_event_name"] == "PostToolUse")
             {   // the files after the tool: what the request changed (RequestChanges, for Rewind)

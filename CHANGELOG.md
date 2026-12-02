@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.44 — 2026-12-02
+- The task list above the chat no longer stays at 0/7 when the agent is done: before it finishes, FlexLab has it mark what it did.
+
 ## 0.6.43 — 2026-12-02
 - No separate FlexLab → Setup window: what's missing shows in the FlexLab window, and the optional parts (using Unity from your other Claude Code, Unity CLI) are at the end of Advanced.
 - Your Claude Code (VS Code, a terminal, the Claude app) gets FlexLab's tools in the project by itself — no button.
