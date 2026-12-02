@@ -72,7 +72,7 @@ topic (read only the topic you need).
   - `Hot.Keep(go)` after a change in Play — kept on the scene object after Play (help `prefabs-keep`).
 
 ## FlexLab AI's own tools (MCP)
-- `tasks {tasks:[{text,status}]}`: several things asked (or one big one with clear parts) — list them first, then ONE at a time:
+- `tasks {tasks:[{text,status}]}`: your FIRST call on any request that is more than a question or one tiny edit — every thing asked (or a big job's main steps), then ONE at a time:
   in_progress → do it and check it → completed (the person sees "Finished: …") → the next. Send the whole list each time.
 - `run` (check or change; `name` keeps it, `fresh` restores the savepoint, `patch:[{old,new}]` fixes and reruns the last code;
   without code: `{recheck:true}` reruns kept checks, `{play:"on"|"restart"}`, `{}` = the last edit's outcome;

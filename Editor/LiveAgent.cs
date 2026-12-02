@@ -979,6 +979,9 @@ namespace FlexLab.Live
             $"{(scene.path.Length > 0 ? scene.path : "(untitled)")}{(scene.isDirty ? " — it has unsaved edits (save it with yours, then say what git diff shows)" : "")}.\n" +
             facts + ProjectFacts.RulesInline() + around +
             "Scene objects, assets and every check in the game go through the tool mcp__flexlab__run (the rules for it are in your instructions).\n" +
+            "ALWAYS, unless the message is only a question or one tiny edit: your FIRST tool call is mcp__flexlab__tasks — every thing asked " +
+            "(\"fix X, change Y and commit\" = 3 tasks; one big job = its main steps, e.g. look, change, check in Play), in the person's words. " +
+            "The person sees this list above the chat. Then ONE at a time: in_progress → do it and check it → completed, sending the whole list each time.\n" +
             "Work like a normal Claude Code. If something that changes the result is unclear (which object, how a mechanic should behave, a risky or irreversible step), " +
             "ask BEFORE doing it: end your answer with exactly\nQUESTION: <one short question>\n1. <option> (recommended)\n2. <option>\n(2–4 options) — " +
             "the person picks a button or writes their own answer, and you continue. Every question with options uses exactly this format, at the very end " +

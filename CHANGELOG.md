@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.37 — 2026-12-02
+- The task list above the chat shows up on every real job: the agent lists what you asked first (even one big task, as its steps), then ticks them off one by one.
+
 ## 0.6.36 — 2026-12-02
 - A question from the agent always gets its answer buttons, also when it lists the options as (a) / (b) in the middle of its answer.
 
