@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.36 — 2026-12-02
+- A question from the agent always gets its answer buttons, also when it lists the options as (a) / (b) in the middle of its answer.
+
 ## 0.6.35 — 2026-12-02
 - The chat's background is a touch darker again.
 

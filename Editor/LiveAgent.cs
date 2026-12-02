@@ -981,7 +981,8 @@ namespace FlexLab.Live
             "Scene objects, assets and every check in the game go through the tool mcp__flexlab__run (the rules for it are in your instructions).\n" +
             "Work like a normal Claude Code. If something that changes the result is unclear (which object, how a mechanic should behave, a risky or irreversible step), " +
             "ask BEFORE doing it: end your answer with exactly\nQUESTION: <one short question>\n1. <option> (recommended)\n2. <option>\n(2–4 options) — " +
-            "the person picks a button or writes their own answer, and you continue. \n" +
+            "the person picks a button or writes their own answer, and you continue. Every question with options uses exactly this format, at the very end " +
+            "(nothing after it) — never options like (a)/(b) in the text.\n" +
             (FullAccess ? "You have this whole computer like a normal Claude Code: other programs (Blender, Maya, audio tools, ffmpeg…) through their " +
                 "command line (e.g. Blender in the background: `/Applications/Blender.app/Contents/MacOS/Blender -b --python file.py`, export .fbx/.glb " +
                 "into Assets/…, then AssetDatabase.ImportAsset + place it with flexlab run) or through your MCP servers; use subagents for big parallel work.\n" : "") +
@@ -2570,9 +2571,36 @@ namespace FlexLab.Live
         static (string body, string q, List<string> opts) Question(string t)
         {
             var m = QBlock.Match(t ?? "");
-            if (!m.Success) return (t ?? "", null, null);
+            if (!m.Success) return Loose(t ?? "");
             var opts = Regex.Matches(m.Groups[2].Value, @"(?m)^\s*\d+[.)]\s*(.+?)\s*$").Cast<Match>().Select(x => x.Groups[1].Value).Where(x => x.Length > 0).ToList();
             return (t.Substring(0, m.Index).TrimEnd(), m.Groups[1].Value.Trim(), opts);
+        }
+        // the agent asked in plain words instead ("Question: … Options: (a) … (b) …", anywhere in the answer): the lettered options become
+        // buttons too, taken out of the text; the question is the "Question:" sentence, or the line before the options
+        static readonly Regex LooseOpt = new(@"^\s*(?:[-*•]\s*)?(?:\*\*)?\(?([a-dа-г]|[1-4])\)(?:\*\*)?[.:]?\s+(.+?)\s*$");
+        static readonly Regex LooseAsk = new(@"(?i)(вопрос|question|вариант|option|выбери|choose|which one)");
+        static (string body, string q, List<string> opts) Loose(string t)
+        {
+            var lines = t.Split('\n');
+            for (int i = lines.Length - 1; i >= 0; i--)
+            {
+                if (!LooseOpt.IsMatch(lines[i])) continue;
+                int end = i, start = i;
+                while (start > 0 && LooseOpt.IsMatch(lines[start - 1])) start--;
+                int n = end - start + 1;
+                if (n < 2 || n > 5) { i = start; continue; }
+                var before = string.Join("\n", lines.Take(start));
+                if (!LooseAsk.IsMatch(before.Length > 600 ? before.Substring(before.Length - 600) : before)) { i = start; continue; }
+                var opts = lines.Skip(start).Take(n).Select(l => LooseOpt.Match(l).Groups[2].Value.Replace("**", "").Replace("`", "").Trim()).ToList();
+                var qm = Regex.Match(before, @"(?i)(?:\*\*)?(?:вопрос|question)\s*:\s*(.+?)(?:\*\*|[.?!](?:\s|$)|$)");
+                string q = qm.Success ? qm.Groups[1].Value.Replace("**", "").Trim()
+                    : lines.Take(start).LastOrDefault(l => l.Trim().Length > 0)?.Replace("**", "").Trim().TrimEnd(':');
+                if (string.IsNullOrEmpty(q)) q = "Which one?";
+                if (q.Length > 160) q = q.Substring(0, 157) + "…";
+                var body = string.Join("\n", lines.Take(start).Concat(lines.Skip(end + 1))).Trim();
+                return (body, q, opts);
+            }
+            return (t, null, null);
         }
         // like Claude Code's: every option in full (wrapped, not cut), and a last row to type your own answer
         GUIStyle OptStyle => new GUIStyle(sChip) { fontSize = 12, wordWrap = true, alignment = TextAnchor.MiddleLeft };
