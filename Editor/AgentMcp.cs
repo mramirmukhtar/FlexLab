@@ -153,7 +153,7 @@ namespace FlexLab.Live
                 await c.Response.OutputStream.WriteAsync(bytes, 0, bytes.Length);
                 c.Response.Close();
             }
-            catch (Exception e) { if (!open.TryRemove(c, out _) && closing) return; try { c.Response.StatusCode = 500; c.Response.Close(); } catch { } Debug.LogWarning("[live] FlexLab AI tools: " + e.Message); }
+            catch (Exception e) { if (!open.TryRemove(c, out _) && closing) return; try { c.Response.StatusCode = 500; c.Response.Close(); } catch { } if (!(e is System.IO.IOException || e is ObjectDisposedException || e is HttpListenerException)) Debug.LogWarning("[live] FlexLab AI tools: " + e.Message); }   // the caller went away before the answer (a relay's short status poll while Unity was busy): nothing to report
         }
 
         /// The command Claude Code runs before each file edit (a PreToolUse hook): it asks this editor whether another chat is

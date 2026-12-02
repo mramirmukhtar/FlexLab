@@ -1,5 +1,11 @@
 # What's new in FlexLab
 
+## 0.6.49 — 2026-12-03
+- The agent no longer says Play is still on after it finished: FlexLab leaves its Play when the request ends, and the agent knows it.
+- Checks of a number have a tolerance: `Hot.Expect("speed", v, 3)` passes within 2%, so a value off target is no longer reported as passing.
+- Shorter, consistent agent instructions: one rule for Play, repeats removed.
+- No more "socket has been shut down" warnings in the Console.
+
 ## 0.6.48 — 2026-12-02
 - Flight recorder: the last 20 s of Play. "Clip 20 s" opens Replay — mark several problems, each over its own stretch of time, with smooth red paint and a required "what's wrong", then send them all to the chat. The last 20 s stay after you leave Play; a paused game doesn't use them up. On/off in FlexLab → Advanced.
 - A big task list can be split: the main chat opens up to 3 sub-chats that work in parallel and report back.

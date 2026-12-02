@@ -1172,6 +1172,9 @@ public static class Hot
     /// One requirement as a ✓/✗ row: Hot.Expect("door opens", door.angle > 80, $"angle {door.angle:0}"). The result starts with
     /// "Checks: 5/6 pass" and the rows, failed first. Returns ok.
     public static bool Expect(string name, bool ok, string detail = null) { Checks.Add((name, ok, detail)); return ok; }
+    /// A stated number: passes within 2% of it (tolerance 0.05 = 5%); the row shows both. Hot.Expect("speed", rb.velocity.magnitude, 3)
+    public static bool Expect(string name, double value, double expected, double tolerance = 0.02)
+        => Expect(name, System.Math.Abs(value - expected) <= System.Math.Max(System.Math.Abs(expected) * tolerance, 1e-5), $"{value:0.###}, asked {expected:0.###} ±{tolerance * 100:0.##}%");
     internal static string CheckRows()
     {
         if (Checks.Count == 0) return "";

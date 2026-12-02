@@ -20,9 +20,8 @@ FlexLab AI gives one topic with the tool `mcp__flexlab__help {topic:"<name>"}`; 
   with `Checks: 5/6 pass` and the rows, failed first. `Hot.Place(player, pos, lookAt: point)` — teleport a player or body for a test
   (CharacterController and Rigidbody velocity handled); everything placed goes back when the check ends, even if it throws
   (`Hot.KeepPlaces()` leaves it). If a result says a body "fell to y …: below every floor", your test put it inside or behind
-  geometry — fix the test, not the code. `Hot.Keep(x)` says what will be written after Play; the first result after Play starts
-  with `after Play: kept …` (or what failed); `yield return Hot.Film("name", 2);` — frames of
-  play as one image (only when the motion can't be read as numbers). Waits: `yield return 0.3f;` (game time), `yield return Hot.Until(() => cond, 3);`
+  geometry — fix the test, not the code. `Hot.Keep(x)` — keep a Play change (help `prefabs-keep`);
+  `yield return Hot.Film("name", 2);` — frames of play as one image (only when the motion can't be read as numbers). Waits: `yield return 0.3f;` (game time), `yield return Hot.Until(() => cond, 3);`
   (`Hot.Ok` — whether it came true), `yield return Hot.Step(5);` (exactly 5 frames; the game keeps running). Settle 0.2–0.3 s, measure
   over ~0.5 s; wait for an outcome with `Hot.Until`, not a guessed number of frames. Private fields and new members are accessible.
   `a ?? b` on Unity objects doesn't see destroyed/missing ones — use `a ? a : b`. A test walk goes where the facts' "free room"
@@ -60,9 +59,7 @@ FlexLab AI gives one topic with the tool `mcp__flexlab__help {topic:"<name>"}`; 
 - Balance usually lives in data (`.asset`, `.json`) — FlexLab reloads changed data in the game right away; change it through
   `flexlab run`, not as text.
 - After you save a `.shader`, `.hlsl` or `.cginc`, its compile errors come back with the write.
-- `inspect {target:"Assets/…/X.mat"}` lists a material's shader properties; `inspect {target, lights:true}` or `{point:[x,y,z]}` lists the
-  lights that reach it (intensity, colour, attenuation there, shadow, culling), those that don't and why, the ambient light and the
-  post-processing that changes final colours.
+- `inspect {target:"Assets/…/X.mat"}` lists a material's shader properties (`lights:true` — the lights that reach an object: help `tools`).
 
 ## prefabs-keep — keeping Play changes, prefabs, new mechanics in Play
 - Play: after the change `Hot.Keep(go)` — its values go back onto the scene object after Play (objects/components created in Play too).
@@ -79,15 +76,12 @@ FlexLab AI gives one topic with the tool `mcp__flexlab__help {topic:"<name>"}`; 
   Outcome only: `unity command flexlab wait --project-path .` → `kind`: OK / ERROR (fix and save again) / RESTART (part needs a Play restart:
   `flexlab restart`, then `flexlab wait`; if it says the person postponed it, don't restart again) / ROLLBACK (the edit flooded the game
   with errors and was undone — fix and save). Other commands: `flexlab status`, `flexlab undo`, `flexlab shot --name n` (Game view → .png).
-- In Play right away: method bodies, new and removed fields (static too), new methods, properties, classes, components, Unity messages,
-  overrides, interfaces. Only these need RESTART: a changed base class, editing an existing generic class, new fields in a struct,
-  `[Replicate]`/`[Reconcile]`, a Unity/FishNet/.NET interface added to an existing class.
-- In detail, right away: method and property bodies; new and removed fields, a field's type changed (the value starts over from the initializer);
+- In Play right away: method and property bodies; new and removed fields (static too), a field's type changed (the value starts over from the initializer);
   new methods, properties, classes and components (`AddComponent<New>()`); new Unity messages (`Update`, `Awake`, `Start`, `OnEnable`,
   `OnDestroy`, `OnTrigger…`, `OnCollision…`, `OnMouse…`) — also on already created objects (new `Awake`/`Start` run on them once);
   a new `override` / `virtual`; **a new interface** on an existing class (`is`, `as`, `GetComponent<I>()` work); nested, partial,
   internal classes; new generic classes (`Pool<T>`); FishNet RPC logic, `[Server]`/`[Client]`, **new RPCs**.
-- Via `RESTART` (`flexlab restart`, Play restarts in ~5–15 s and the game state comes back): changing the base class; editing an existing
+- Only these need `RESTART` (`flexlab restart`, Play restarts in ~5–15 s and the game state comes back): changing the base class; editing an existing
   generic class; new fields in a `struct`; `[Replicate]`/`[Reconcile]`; Unity/FishNet/.NET interfaces (`IPointerClickHandler`…) on an existing class.
   An edit that can't apply to the running game makes `run` restart Play by itself and check on the fresh game; the result says so.
 - A file that didn't compile (e.g. it uses a method you add a moment later) is compiled again together with your next edit, so
@@ -98,8 +92,9 @@ FlexLab AI gives one topic with the tool `mcp__flexlab__help {topic:"<name>"}`; 
   again before changing more code. If it works after the restart, the code was fine — don't change it further.
 - Coroutines already running finish with the old code. New fields show in the Inspector in the "New in Play" block.
 - New fields in Play aren't serialized: set defaults in code (`float spread = 0.5f;`).
-- **Play mode**: enter Play yourself when you need it (`mcp__flexlab__run {play:"on"}`, `run {play:true}` with code, `EditorApplication.EnterPlaymode()`
-  through `flexlab run`, or `unity command editor.playmode start --project-path .`); in Play, saved code is swapped in without a restart.
+- **Play mode**: with the tool enter Play only with `mcp__flexlab__run {play:"on"}` or `run {play:true}` with code — only that Play is
+  paused between checks and left by FlexLab when your request ends. Without the tool: `EditorApplication.EnterPlaymode()` through
+  `flexlab run`, or `unity command editor.playmode start --project-path .` — that Play stays on like the person's own; in Play, saved code is swapped in without a restart.
 - Safety nets: a loop that spins > 5 s in one frame or recursion deeper than 3000 is stopped with an exception (`GAME_ERROR`); Unity doesn't hang.
 - `Hot.Shot` / `Hot.Film` don't capture in Unity without graphics (`-nographics`) — they return the reason; check with numbers instead.
 
