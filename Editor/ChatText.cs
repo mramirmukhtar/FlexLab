@@ -21,6 +21,13 @@ namespace FlexLab.Live
     {
         /// Tests: what the last click did ("url:…", "file:path:line", "scene:path", "copy:N"); DryRun records without opening.
         public static bool DryRun; public static string LastAction;
+        static int selecting;
+        /// Text is being selected with the mouse now (the chat scrolls when the pointer nears its top or bottom).
+        public static bool Selecting => selecting != 0 && GUIUtility.hotControl == selecting;
+        /// A file link clicked: the chat window may show the file beside the chat (true) instead of opening the code editor.
+        public static Func<string, int, bool> Preview;
+        /// The height of one line in a code block (to scroll a preview to a line).
+        public static float CodeLineH { get { Styles(); return monoLH; } }
         /// Tests: where links and Copy buttons were last drawn, in screen points.
         public static readonly Dictionary<string, Rect> Clickable = new();
 
@@ -85,7 +92,7 @@ namespace FlexLab.Live
             bool d = EditorGUIUtility.isProSkin;
             switch (r)
             {
-                case R.Link: case R.LinkBold: return d ? accent : Hex("#B9532F");
+                case R.Link: case R.LinkBold: return d ? Hex("#7AAEF7") : Hex("#2F6FD6");   // links blue, like in Claude
                 case R.Code: return dim ? muted : text;
                 case R.Kw: return d ? Hex("#CF9BD0") : Hex("#9A2D96");
                 case R.Type: return d ? Hex("#7FC6CF") : Hex("#0B7380");
@@ -688,9 +695,11 @@ namespace FlexLab.Live
                 case EventType.MouseDrag when GUIUtility.hotControl == id && sel == L:
                     if ((e.mousePosition - downAt).sqrMagnitude > 9) moved = true;
                     if (moved) focus = Hit(L, local);
-                    e.Use(); break;
+                    selecting = id; e.Use(); break;
+                case EventType.Repaint when GUIUtility.hotControl == id && sel == L && moved:
+                    focus = Hit(L, local); break;   // the chat scrolls under a still mouse while selecting: the selection follows
                 case EventType.MouseUp when GUIUtility.hotControl == id:
-                    GUIUtility.hotControl = 0;
+                    GUIUtility.hotControl = 0; selecting = 0;
                     if (!moved && e.clickCount <= 1)
                     {
                         int lk = LinkAt(L, local);
@@ -754,8 +763,9 @@ namespace FlexLab.Live
                         Clickable[Key(lk)] = GUIToScreen(sr);
                         bool web = lk.url != null, hov = Over(sr);
                         var ul = new Rect(sr.x, sr.y + sr.height / 2 + st[(int)s.role].lineHeight / 2 - 1, sr.width, 1);
-                        if (hov) Box(ul, web ? Col(R.Link, false, true) : text_, 0);
-                        else if (IsLink(s.role)) { var uc = web ? Col(R.Link, false, true) : muted; Box(ul, new Color(uc.r, uc.g, uc.b, web ? 0.45f : 0.3f), 0); }   // links: a quiet underline
+                        var lc = Col(R.Link, false, true);
+                        if (hov) Box(ul, lc, 0);
+                        else { Box(ul, new Color(lc.r, lc.g, lc.b, IsLink(s.role) ? 0.45f : 0.3f), 0); }   // links: a quiet blue underline (a `path` in code type too)
                     }
                 }
                 if (s.bg)
@@ -764,7 +774,7 @@ namespace FlexLab.Live
                     Box(new Rect(sr.x - 3, sr.y + (sr.height - bh) / 2, sr.width + 6, bh), InlineBg, 4);
                 }
                 var style = st[(int)s.role];
-                style.normal.textColor = s.role == R.Faint ? muted : s.link >= 0 && IsLink(s.role) ? (L.links[s.link].url != null ? Col(R.Link, false, true) : text_) : Col(s.role, s.dim && s.role != R.Code, resolved);
+                style.normal.textColor = s.role == R.Faint ? muted : s.link >= 0 && resolved && (IsLink(s.role) || s.role == R.Code) ? Col(R.Link, false, true) : Col(s.role, s.dim && s.role != R.Code, resolved);
                 tmp.text = s.s;
                 style.Draw(sr, tmp, false, false, false, false);
                 if (s.strike) Box(new Rect(sr.x, sr.y + sr.height / 2, sr.width, 1.2f), style.normal.textColor, 0);   // ~~strike~~
@@ -861,6 +871,7 @@ namespace FlexLab.Live
             {
                 var p = ResolveFile(k.file); LastAction = "file:" + (p ?? k.file) + ":" + k.line;
                 if (DryRun || p == null) return;
+                if (Preview != null && Preview(p, k.line)) return;   // the chat window shows it in its side panel
                 var a = p.StartsWith("Assets/") || p.StartsWith("Packages/") ? AssetDatabase.LoadMainAssetAtPath(p) : null;
                 if (a != null) AssetDatabase.OpenAsset(a, k.line > 0 ? k.line : -1);
                 else InternalEditorUtility.OpenFileAtLineExternal(Path.GetFullPath(p), k.line > 0 ? k.line : -1);

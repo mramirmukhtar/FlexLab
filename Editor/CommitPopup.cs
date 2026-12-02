@@ -23,7 +23,7 @@ namespace FlexLab.Live
         static System.Collections.Generic.List<string> Shown(FlexGit.Item it) => it.files.Where(f => !f.EndsWith(".meta")).ToList();
         float ListHeight() => plan == null ? 0 : plan.items.Sum(it => Row + (open.Contains(it) ? Shown(it).Count * FileRow + 6 : 0));
 
-        const float MaxH = 560;
+        const float MaxH = 760; string seenLast = FlexGit.Last;
         float need = 150, inlineH = 200;   // the popup's height as last drawn; the inline card's
         EditorWindow inlineHost;
         EditorWindow Host => editorWindow ? editorWindow : inlineHost;
@@ -43,6 +43,7 @@ namespace FlexLab.Live
         public override void OnOpen()
         {
             FlexGit.Changed += Repaint; EditorApplication.update += Poll;
+            { var hr = Path.GetFullPath("."); loadingHist = Task.Run(() => LoadHistory(hr)); }
             if (!FlexGit.CanSave) return;
             // read everything Unity-side here, on the main thread
             var root = Path.GetFullPath("."); var claude = LiveAgent.ClaudePath; bool win = Application.platform == RuntimePlatform.WindowsEditor;
@@ -63,6 +64,13 @@ namespace FlexLab.Live
         void Repaint() { if (Host) Host.Repaint(); }
         void Poll()
         {
+            if (loadingHist != null && loadingHist.IsCompleted) { history = loadingHist.IsFaulted ? new List<Hist>() : loadingHist.Result; loadingHist = null; Repaint(); }
+            if (undoing != null && undoing.IsCompleted)
+            {
+                histMsg = undoing.IsFaulted ? "Couldn't undo it." : undoing.Result; undoing = null; histOpen = null;
+                AssetDatabase.Refresh(); var hr = Path.GetFullPath("."); loadingHist = Task.Run(() => LoadHistory(hr));
+            }
+            if (FlexGit.Last != seenLast) { seenLast = FlexGit.Last; var hr = Path.GetFullPath("."); loadingHist = Task.Run(() => LoadHistory(hr)); }   // a new commit: on the timeline
             if (making != null && making.IsCompleted)
             {
                 plan = making.IsFaulted ? new FlexGit.Plan { note = "couldn't read the changes: " + making.Exception?.InnerException?.Message } : making.Result;
@@ -89,8 +97,119 @@ namespace FlexLab.Live
             if (Paint && Mathf.Abs(h - need) > 0.5f) { need = h; Repaint(); }
         }
 
-        /// The content from (x, y), w wide; the list scrolls only past maxH in all. Returns the bottom.
+        /// The content: what to commit now, then the commits made before (a timeline, newest on top).
         float Body(float x, float y, float w, float maxH)
+        {
+            y = Changes(x, y, w, maxH - HistoryH(w));
+            return History(x, y + 6, w);
+        }
+
+        // ── the history: the latest commits as a timeline; one opens to its files, and can be undone (git revert: a new commit
+        // that takes its changes back; later commits stay) ──
+        class Hist { public string sha, subject, when; public int plus, minus; public List<(int a, int d, string path)> files = new(); }
+        List<Hist> history; Task<List<Hist>> loadingHist; string histOpen, histMsg; bool histMore; Task<string> undoing;
+        const float HistRow = 38, HistFile = 18;
+        static List<Hist> LoadHistory(string root)
+        {
+            var list = new List<Hist>();
+            var (code, o, _) = Autosave.Git(root, null, "log -n 20 --format=%x1e%h%x1f%s%x1f%ar --numstat -- .");
+            if (code != 0) return list;
+            foreach (var block in o.Split('\x1e'))
+            {
+                var lines = block.Split('\n'); var head = lines[0].Split('\x1f'); if (head.Length < 3) continue;
+                var h = new Hist { sha = head[0], subject = head[1], when = head[2] };
+                foreach (var l in lines.Skip(1))
+                {
+                    var p = l.Split('\t'); if (p.Length < 3) continue;
+                    int.TryParse(p[0], out var a); int.TryParse(p[1], out var d);
+                    if (p[2].EndsWith(".meta")) continue;
+                    h.plus += a; h.minus += d; h.files.Add((a, d, p[2]));
+                }
+                list.Add(h);
+            }
+            return list;
+        }
+        int HistCount => history == null ? 0 : Mathf.Min(history.Count, histMore ? 20 : 6);
+        float HistoryH(float w)
+        {
+            if (history == null) return 40;
+            float h = 34 + HistCount * HistRow + (history.Count > 6 ? 24 : 0) + (histMsg != null ? 22 : 0);
+            var o = history.Take(HistCount).FirstOrDefault(x => x.sha == histOpen);
+            if (o != null) h += Mathf.Min(o.files.Count, 12) * HistFile + 40;
+            return h;
+        }
+        float History(float x, float y, float w)
+        {
+            var e = Event.current;
+            Box(new Rect(x, y, w, 1), line, 0); y += 10;
+            GUI.Label(new Rect(x, y, w, 18), "History", new GUIStyle(sSideSub) { fontSize = 11, fontStyle = FontStyle.Bold });
+            GUI.Label(new Rect(x, y, w, 18), "newest on top", new GUIStyle(sSideSub) { fontSize = 11, alignment = TextAnchor.UpperRight, normal = { textColor = faint } });
+            y += 24;
+            if (history == null) { GUI.Label(new Rect(x, y, w, 18), "Reading the commits…", new GUIStyle(sSideSub) { fontSize = 11 }); return y + 20; }
+            if (history.Count == 0) { GUI.Label(new Rect(x, y, w, 18), "No commits yet.", new GUIStyle(sSideSub) { fontSize = 11 }); return y + 20; }
+            int n = HistCount; float lineX = x + 7;
+            for (int i = 0; i < n; i++)
+            {
+                var h = history[i]; bool isOpen = histOpen == h.sha;
+                var row = new Rect(x - 4, y, w + 8, HistRow - 2);
+                bool hov = Over(row);
+                if (hov || isOpen) Box(row, hover, 7);
+                // the timeline: a line through the dots, the latest commit's dot in the accent colour
+                if (i < n - 1 || isOpen) Box(new Rect(lineX, y + 14, 1.5f, HistRow + (isOpen ? Mathf.Min(h.files.Count, 12) * HistFile + 40 : 0) - 10), new Color(muted.r, muted.g, muted.b, 0.45f), 0);
+                if (i > 0) Box(new Rect(lineX, y - 2, 1.5f, 10), new Color(muted.r, muted.g, muted.b, 0.45f), 0);
+                Box(new Rect(lineX - 4, y + 9, 9.5f, 9.5f), i == 0 ? accent : muted, 4.75f);
+                float tx = x + 22, tw = w - 22;
+                GUI.Label(new Rect(tx, y + 3, tw, 18), new GUIContent(Fit(h.subject, sText, tw), h.subject), new GUIStyle(sText) { wordWrap = false });
+                var sub = new GUIStyle(sSideSub) { fontSize = 11 };
+                var meta = h.when + " · " + h.sha; float mw = sub.CalcSize(new GUIContent(meta)).x;
+                GUI.Label(new Rect(tx, y + 20, mw, 16), meta, sub);
+                var ps = new GUIStyle(sub) { normal = { textColor = green } }; float px = tx + mw + 6;
+                if (h.plus > 0) { var t = "+" + h.plus; float pw = ps.CalcSize(new GUIContent(t)).x; GUI.Label(new Rect(px, y + 20, pw, 16), t, ps); px += pw + 4; }
+                if (h.minus > 0) { ps.normal.textColor = bad; var t = "−" + h.minus; GUI.Label(new Rect(px, y + 20, 60, 16), t, ps); }
+                EditorGUIUtility.AddCursorRect(row, MouseCursor.Link);
+                if (e.type == EventType.MouseDown && e.button == 0 && hov) { histOpen = isOpen ? null : h.sha; e.Use(); Repaint(); }
+                y += HistRow;
+                if (isOpen)
+                {
+                    var fs = new GUIStyle(sSideTitle) { fontSize = 11 }; var ds = new GUIStyle(sub);
+                    foreach (var f in h.files.Take(12))
+                    {
+                        var name = FlexSystem.FileName(f.path); var nums = (f.a > 0 ? "+" + f.a + " " : "") + (f.d > 0 ? "−" + f.d : "");
+                        float nw2 = ds.CalcSize(new GUIContent(nums)).x + 4;
+                        GUI.Label(new Rect(tx, y, tw - nw2, HistFile), new GUIContent(Fit(name, fs, tw - nw2), f.path), fs);
+                        GUI.Label(new Rect(x + w - nw2, y, nw2, HistFile), nums, new GUIStyle(ds) { alignment = TextAnchor.UpperRight });
+                        y += HistFile;
+                    }
+                    if (h.files.Count > 12) { GUI.Label(new Rect(tx, y - 2, tw, 14), $"+{h.files.Count - 12} more", ds); }
+                    y += 6;
+                    var undo = new Rect(tx, y, PillWidth("Undo this commit", 24), 26);
+                    if (Pill(undo, undoing != null ? "Undoing…" : "Undo this commit", false, "A new commit takes this one's changes back (git revert). Commits after it stay.", undoing == null && !FlexGit.Busy)
+                        && EditorUtility.DisplayDialog("Undo this commit?", $"“{h.subject}”\n\nA new commit takes its changes back. Commits made after it stay, and nothing is pushed.", "Undo it", "Cancel"))
+                    {
+                        var root = Path.GetFullPath("."); var sha = h.sha;
+                        AssetDatabase.SaveAssets(); UnityEditor.SceneManagement.EditorSceneManager.SaveOpenScenes();
+                        undoing = Task.Run(() => { var r = Autosave.Git(root, null, "revert --no-edit " + sha); return r.code == 0 ? "Undone: a new commit took “" + h.subject + "” back." : "Couldn't undo it: " + (r.err.Trim().Split('\n').FirstOrDefault() ?? "git failed"); });
+                    }
+                    var copy = new Rect(undo.xMax + 6, y, PillWidth("Copy id", 24), 26);
+                    if (Pill(copy, "Copy id", false, "Copy the commit's id (" + h.sha + ")")) EditorGUIUtility.systemCopyBuffer = h.sha;
+                    y += 34;
+                }
+            }
+            if (history.Count > 6)
+            {
+                var more = new Rect(x + 18, y, 160, 20);
+                bool mh = Over(more);
+                GUI.Label(more, histMore ? "Show fewer" : $"Show {Mathf.Min(history.Count, 20) - 6} more", new GUIStyle(sSideSub) { fontSize = 11, normal = { textColor = mh ? text : muted } });
+                EditorGUIUtility.AddCursorRect(more, MouseCursor.Link);
+                if (e.type == EventType.MouseDown && mh) { histMore = !histMore; e.Use(); Repaint(); }
+                y += 24;
+            }
+            if (histMsg != null) { GUI.Label(new Rect(x, y, w, 18), new GUIContent(Fit(histMsg, sSideSub, w), histMsg), new GUIStyle(sSideSub) { fontSize = 11 }); y += 22; }
+            return y;
+        }
+
+        /// What to commit now, from (x, y), w wide; the list scrolls only past maxH. Returns the bottom.
+        float Changes(float x, float y, float w, float maxH)
         {
             float top = y;
             GUI.Label(new Rect(x, y, w, 22), "Commit", new GUIStyle(sTitle) { fontSize = 14 });

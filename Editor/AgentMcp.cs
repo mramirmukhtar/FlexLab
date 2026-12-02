@@ -345,7 +345,7 @@ namespace FlexLab.Live
             {   // the files after the tool: what the request changed (RequestChanges, for Rewind)
                 try
                 {
-                    if ((string)ev["tool_name"] == "Bash") await Main(() => { RequestChanges.AfterShell(session); return true; });
+                    if ((string)ev["tool_name"] == "Bash") await Main(() => { SceneDisk.Check(); RequestChanges.AfterShell(session); return true; });
                     else RequestChanges.AfterTool(session, files);
                 }
                 catch (Exception e) { onMain.Enqueue(() => Debug.LogWarning("[flexlab] request changes: " + e.Message)); }
@@ -449,6 +449,22 @@ namespace FlexLab.Live
                 ["description"] = "Used by Claude Code itself to ask the person for permission; don't call it.",
                 ["inputSchema"] = new JObject { ["type"] = "object", ["properties"] = new JObject { ["tool_name"] = new JObject { ["type"] = "string" }, ["input"] = new JObject { ["type"] = "object" }, ["tool_use_id"] = new JObject { ["type"] = "string" } } },
             },
+            Tool("tasks", "The task list the person sees above the chat, with checkmarks. When the person asks for several things (or one big " +
+                "thing with clear parts), list them here first, then work ONE at a time: mark it in_progress, do it and check it, mark it completed " +
+                "(the chat shows \"Finished: …\"), then start the next. Send the whole list every time; add a task you find on the way. " +
+                "Not for a single small request.",
+                new JObject
+                {
+                    ["tasks"] = new JObject { ["type"] = "array", ["description"] = "every task, in order", ["items"] = new JObject
+                    {
+                        ["type"] = "object", ["required"] = new JArray("text", "status"),
+                        ["properties"] = new JObject
+                        {
+                            ["text"] = new JObject { ["type"] = "string", ["description"] = "the task in the person's words, short (\"Raider no longer falls through the floor\")" },
+                            ["status"] = new JObject { ["type"] = "string", ["enum"] = new JArray("pending", "in_progress", "completed") },
+                        },
+                    } },
+                }),
             Tool("api", "The project's own C# types as cards: namespace, base and interfaces, public and [SerializeField] members with signatures, " +
                 "/// docs and file:line, derived types, scene objects that carry it. Includes classes changed or added in Play. " +
                 "Or `find`: one type's or member's declaration and body. Use it to learn a class's API before using or extending it.",
@@ -604,6 +620,7 @@ namespace FlexLab.Live
             "inspect" => AgentInspect.Run,
             "probe" => AgentProbe.Run,
             "help" => AgentHelp.Run,
+            "tasks" => a => a["tasks"] is JArray t && t.Count > 0 ? "Shown to the person." : "tasks: give the whole list [{text, status}]",
             _ => null,
         };
 

@@ -31,6 +31,9 @@ namespace FlexLab.Live.GateCompiler
         }
 
         static readonly object busy = new object();
+        // Unity is about to reload scripts: stop at once, or the reload waits for this thread forever (Unity hangs)
+        static readonly System.Threading.CancellationTokenSource stop = new System.Threading.CancellationTokenSource();
+        public static void Cancel() { try { stop.Cancel(); } catch { } }
         static readonly Dictionary<string, Asm> asms = new Dictionary<string, Asm>();
         static readonly Dictionary<string, (long stamp, MetadataReference r)> refCache = new Dictionary<string, (long, MetadataReference)>();
 
@@ -73,7 +76,8 @@ namespace FlexLab.Live.GateCompiler
                 var s = Stamp(p);
                 if (s == 0) { if (a.files.TryGetValue(p, out var g)) { a.comp = a.comp.RemoveSyntaxTrees(g.tree); a.files.Remove(p); Changed(); } continue; }   // deleted
                 if (a.files.TryGetValue(p, out var f) && f.stamp == s) continue;
-                var tree = CSharpSyntaxTree.ParseText(File.ReadAllText(p), a.parse, p, Encoding.UTF8);
+                stop.Token.ThrowIfCancellationRequested();
+                var tree = CSharpSyntaxTree.ParseText(File.ReadAllText(p), a.parse, p, Encoding.UTF8, stop.Token);
                 a.comp = f.tree != null ? a.comp.ReplaceSyntaxTree(f.tree, tree) : a.comp.AddSyntaxTrees(tree);
                 a.files[p] = (s, tree);
                 Changed();
@@ -93,12 +97,14 @@ namespace FlexLab.Live.GateCompiler
         /// (checked before this one in the same round).
         public static string Project(string asmName, string[] paths, string[] refPaths, string[] defines, bool allowUnsafe, string[] live, int max, int waitMs)
         {
+            stop.Token.ThrowIfCancellationRequested();
             if (!System.Threading.Monitor.TryEnter(busy, waitMs)) throw new TimeoutException("the gate is busy");
             try
             {
+                stop.Token.ThrowIfCancellationRequested();
                 var a = Sync(asmName, paths, refPaths, defines, allowUnsafe, live ?? new string[0]);
                 if (a.projectAt != null) return a.projectAt.Length == 0 ? null : a.projectAt;
-                var errs = a.comp.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error && d.Location.IsInSource).ToList();
+                var errs = a.comp.GetDiagnostics(stop.Token).Where(d => d.Severity == DiagnosticSeverity.Error && d.Location.IsInSource).ToList();
                 var text = string.Join("\n", errs.OrderBy(d => d.Location.SourceTree?.FilePath).ThenBy(d => d.Location.SourceSpan.Start).Take(max).Select(d =>
                 {
                     var l = d.Location.GetLineSpan();

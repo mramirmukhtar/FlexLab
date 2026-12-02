@@ -44,11 +44,22 @@ namespace FlexLab.Live
         {
             CompilationPipeline.compilationFinished += _ => assemblies = null;
             AssemblyReloadEvents.beforeAssemblyReload += Release;
+            AssemblyReloadEvents.beforeAssemblyReload += StopChecks;
             EditorApplication.playModeStateChanged += s => { if (s == PlayModeStateChange.ExitingEditMode) Release(); };
             EditorApplication.quitting += Release;
             // after a script reload an agent that is working gets a warm gate again
             if (SessionState.GetBool(UsedKey, false)) EditorApplication.delayCall += WarmUp;
         }
+
+        /// Before a script reload: the background check must end now — a thread still compiling makes Unity's reload wait for it
+        /// forever (the editor hangs on "Reloading assemblies"). It stops within a moment when told to; wait at most 3 s.
+        static void StopChecks()
+        {
+            try { project?.DeclaringType?.GetMethod("Cancel")?.Invoke(null, null); } catch { }
+            var t = Task.WhenAll(new[] { warming, running }.Where(x => x != null && !x.IsCompleted));
+            try { t.Wait(3000); } catch { }
+        }
+        static Task running;   // the check of the agent's last write, if it runs
 
         /// Let Unity refresh again (main thread).
         public static void Release()
@@ -170,6 +181,7 @@ namespace FlexLab.Live
                 if (project == null) throw new Exception("the gate compiler isn't loaded");
                 return jobs.Select(j => (j.name, err: Count(j.name, Run(j, j.live, AllErrors, budgetMs)))).ToList();
             });
+            running = run;
             if (await Task.WhenAny(run, Task.Delay(budgetMs)) != run) { Log($"no answer in {budgetMs} ms, nothing held"); await AgentMcp.OnMain(() => { Release(); return true; }); return null; }
             if (run.IsFaulted) { Log($"{run.Exception?.GetBaseException().Message}, nothing held"); await AgentMcp.OnMain(() => { Release(); return true; }); return null; }
             var res = run.Result;

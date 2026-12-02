@@ -74,8 +74,39 @@ namespace FlexLab.Live
             [Newtonsoft.Json.JsonIgnore] public string partial;   // the text being written now (streamed), shown until its message comes whole
         }
         static Dictionary<string, Run> runs;
-        static Dictionary<string, Run> Runs => runs ??= (Newtonsoft.Json.JsonConvert.DeserializeObject<List<Run>>(SessionState.GetString("FlexLab.Live.AgentRuns", "[]")) ?? new List<Run>()).ToDictionary(r => r.chat);
-        static void SaveRuns() => SessionState.SetString("FlexLab.Live.AgentRuns", Newtonsoft.Json.JsonConvert.SerializeObject(Runs.Values.ToList()));
+        static Dictionary<string, Run> Runs => runs ??= LoadRuns();
+        // kept in this Unity session (script reloads) and on disk: after Unity is restarted (it hung, it crashed) the chats go on
+        static string RunsFile => Path.Combine(Dir, "runs.json");
+        static void SaveRuns()
+        {
+            var json = Newtonsoft.Json.JsonConvert.SerializeObject(Runs.Values.ToList());
+            SessionState.SetString("FlexLab.Live.AgentRuns", json);
+            try { Directory.CreateDirectory(Dir); File.WriteAllText(RunsFile, json); } catch { }
+        }
+        static Dictionary<string, Run> LoadRuns()
+        {
+            var json = SessionState.GetString("FlexLab.Live.AgentRuns", "");
+            bool fresh = json.Length == 0;   // a new Unity: what the last one left on disk
+            if (fresh) try { json = File.Exists(RunsFile) ? File.ReadAllText(RunsFile) : "[]"; } catch { json = "[]"; }
+            List<Run> list; try { list = Newtonsoft.Json.JsonConvert.DeserializeObject<List<Run>>(json) ?? new List<Run>(); } catch { list = new List<Run>(); }
+            var d = list.Where(r => r.chat != null).GroupBy(r => r.chat).ToDictionary(g => g.Key, g => g.First());
+            if (fresh && d.Count > 0)
+            {   // the clock starts again with Unity; a request whose agent is gone with the old Unity goes on in a new one
+                float now = (float)EditorApplication.timeSinceStartup;
+                foreach (var r in d.Values.ToList())
+                {
+                    r.startedAt = r.idleSince = now; r.stopping = 0;
+                    if (Alive(r)) continue;
+                    d.Remove(r.chat);
+                    if (r.working) EditorApplication.delayCall += () =>
+                    {
+                        if (All.TryGetValue(r.chat, out var c) && !BusyIn(c))
+                            Ask(c, "Unity stopped and was opened again while you worked on this. Go on from where you stopped: check what is already done before redoing it.");
+                    };
+                }
+            }
+            return d;
+        }
         static Run RunOf(Chat c) => c != null && Runs.TryGetValue(c.id, out var r) ? r : null;
 
         /// Some chat's agent is working (FlexLab Live and the editor keep-awake use this).
@@ -670,7 +701,17 @@ namespace FlexLab.Live
                 catch { }
             if (!Directory.Exists(ChatsDir)) return;
             foreach (var f in Directory.GetFiles(ChatsDir, "*.json"))
-                try { var c = JsonUtility.FromJson<Chat>(File.ReadAllText(f)); if (c != null && !string.IsNullOrEmpty(c.id)) all[c.id] = c; } catch { }
+                try
+                {
+                    var c = JsonUtility.FromJson<Chat>(File.ReadAllText(f)); if (c == null || string.IsNullOrEmpty(c.id)) continue;
+                    all[c.id] = c;
+                    // pictures and files of earlier chats still in temporary folders: kept now, while they are there
+                    bool moved = false;
+                    foreach (var l in c.lines) if (l.files != null) for (int i = 0; i < l.files.Count; i++)
+                        if (!IsObjectRef(l.files[i]) && Keep(l.files[i]) is var k && k != l.files[i]) { l.files[i] = k; moved = true; }
+                    if (moved) Save(c);
+                }
+                catch { }
             TagOldChats();
         }
 
@@ -705,6 +746,7 @@ namespace FlexLab.Live
             if (string.IsNullOrWhiteSpace(text) && files.Count == 0) return;
             chat ??= Current;
             if (Problem != null) { Add(chat, Kind.Error, Problem); return; }
+            files = files.Select(f => IsObjectRef(f) ? f : Keep(f)).ToList();   // what you send stays in the chat (and the agent reads the kept copy)
             Add(chat, Kind.Me, text, files);
             AgentSuggest.NewTurn(chat.id);
             if (BusyIn(chat))
@@ -925,7 +967,7 @@ namespace FlexLab.Live
                 var changed = facts.Split('\n').Except(before.Split('\n')).Where(l => l.Trim().Length > 0).ToList();
                 return "(Same setup and rules as earlier in this conversation.)\n" +
                     $"Unity right now: {(EditorApplication.isPlaying ? "IN PLAY (the game is running)" : "Edit mode (not in Play)")}, open scene " +
-                    $"{(scene.path.Length > 0 ? scene.path : "(untitled)")}{(scene.isDirty ? " — it has unsaved edits of the person" : "")}.\n" +
+                    $"{(scene.path.Length > 0 ? scene.path : "(untitled)")}{(scene.isDirty ? " — it has unsaved edits (save it with yours, then say what git diff shows)" : "")}.\n" +
                     (changed.Count > 0 ? "Project facts that changed since the last request:\n" + string.Join("\n", changed) + "\n\n" : "") +
                     around + Board(chat) + ScenePins.Describe() + request;
             }
@@ -934,7 +976,7 @@ namespace FlexLab.Live
             "New mechanics and systems: follow the project's own rules first, like a teammate (CLAUDE.md and the docs it points to); a new mechanic " +
             "lives in its own files — don't change other systems unless the request names them.\n" +
             $"Unity right now: {(EditorApplication.isPlaying ? "IN PLAY (the game is running)" : "Edit mode (not in Play)")}, open scene " +
-            $"{(scene.path.Length > 0 ? scene.path : "(untitled)")}{(scene.isDirty ? " — it has unsaved edits of the person" : "")}.\n" +
+            $"{(scene.path.Length > 0 ? scene.path : "(untitled)")}{(scene.isDirty ? " — it has unsaved edits (save it with yours, then say what git diff shows)" : "")}.\n" +
             facts + ProjectFacts.RulesInline() + around +
             "Scene objects, assets and every check in the game go through the tool mcp__flexlab__run (the rules for it are in your instructions).\n" +
             "Work like a normal Claude Code. If something that changes the result is unclear (which object, how a mechanic should behave, a risky or irreversible step), " +
@@ -1119,6 +1161,12 @@ namespace FlexLab.Live
             // the Play FlexLab AI entered for its checks ends with its request (the person's own Play stays): no idle game loading the machine
             if (EditorApplication.isPlaying && SessionState.GetBool(AgentPlay.AgentPlayKey, false) && !Runs.Values.Any(r => r.working && r != run))
                 EditorApplication.delayCall += () => { if (EditorApplication.isPlaying && !Busy) EditorApplication.ExitPlaymode(); }; run.now = null; run.idleSince = (float)EditorApplication.timeSinceStartup;
+            // away from Unity: a notice that it finished (a question or a permission has its own notice)
+            if (chat != null && error != "stopped" && !UnityEditorInternal.InternalEditorUtility.isApplicationActive)
+            {
+                var ans = chat.lines.LastOrDefault(x => x.kind == Kind.Ai)?.text ?? "";
+                if (LiveAgentWindow.AsksQuestion(ans) == false) LiveAgentWindow.NotifyText(chat, error != null ? "stopped with an error" : "done — " + ans.Split('\n').FirstOrDefault(x => x.Trim().Length > 0)?.Trim());
+            }
             if (error != null) Add(chat, Kind.Error, error == "stopped" ? "Stopped. What was done before stays (Ctrl+Z or Restore from autosave in FlexLab)." : "Failed: " + error);
             else if (!run.gotResult) Add(chat, Kind.Error, "Claude Code returned nothing. " + Explain(run.lastRaw));
             run.gotResult = false; run.answeredEarly = false; run.lastRaw = null; run.stopping = 0; run.thinkTok = 0; run.partial = null;
@@ -1213,6 +1261,12 @@ namespace FlexLab.Live
                 }
                 return;
             }
+            if ((string)ev["type"] == "system" && (string)ev["subtype"] == "api_retry")
+            {   // Claude's servers don't answer: say so instead of a "thinks" that never moves
+                int at = (int?)ev["attempt"] ?? 1, max = (int?)ev["max_retries"] ?? 10; var st = (string)ev["error_status"];
+                run.now = $"no answer from Claude{(st != null ? " (" + st + ")" : "")} — trying again, {at} of {max}";
+                Changed?.Invoke(); return;
+            }
             if ((string)ev["type"] == "system" && (string)ev["subtype"] == "background_tasks_changed" && ev["tasks"] is JArray bg)
             {
                 run.helpers = bg.Count;
@@ -1247,13 +1301,21 @@ namespace FlexLab.Live
                     }
                     foreach (var b in ev["message"]?["content"] as JArray ?? new JArray())
                     {
-                        if ((string)b["type"] == "tool_use" && (string)b["name"] == "TodoWrite" && b["input"]?["todos"] is JArray todos && chat != null)
-                        {   // the plan, like in Claude Code: one checklist per run, updated in place
-                            var planText = string.Join("\n", todos.Select(t => (string)t["status"] + "|" + ((string)t["status"] == "in_progress" ? (string)t["activeForm"] ?? (string)t["content"] : (string)t["content"])));
+                        if ((string)b["type"] == "tool_use" && chat != null &&
+                            ((string)b["name"] == "TodoWrite" && b["input"]?["todos"] is JArray || (string)b["name"] == "mcp__flexlab__tasks" && b["input"]?["tasks"] is JArray))
+                        {   // the plan, like in Claude Code: one checklist per request, updated in place; pinned above the chat while
+                            // something is left; each task it finishes is said in the chat ("Finished: …")
+                            var todos = (b["input"]["todos"] ?? b["input"]["tasks"]) as JArray;
+                            string Txt(JToken t) => ((string)t["text"] ?? ((string)t["status"] == "in_progress" ? (string)t["activeForm"] ?? (string)t["content"] : (string)t["content"]) ?? "").Replace("\n", " ").Trim();
+                            var planText = string.Join("\n", todos.Select(t => (string)t["status"] + "|" + Txt(t)));
                             var lastMe = chat.lines.FindLastIndex(x => x.kind == Kind.Me && !x.queued);
                             var plan = chat.lines.FindLastIndex(x => x.kind == Kind.Plan);
+                            var before = plan > lastMe ? chat.lines[plan].text.Split('\n').Where(x => x.StartsWith("completed|")).Select(x => x.Substring(10)).ToHashSet() : new HashSet<string>();
                             if (plan > lastMe) { chat.lines[plan].text = planText; Save(chat); Changed?.Invoke(); } else Add(chat, Kind.Plan, planText);
-                            run.now = todos.FirstOrDefault(t => (string)t["status"] == "in_progress")?["activeForm"]?.ToString() ?? "makes a plan";
+                            foreach (var t in todos)
+                                if ((string)t["status"] == "completed" && !before.Contains(Txt(t)) && plan > lastMe) Add(chat, Kind.Done, "Finished: " + Txt(t));
+                            var cur = todos.FirstOrDefault(t => (string)t["status"] == "in_progress");
+                            run.now = cur != null ? Txt(cur) : "makes a plan";
                         }
                         else if ((string)b["type"] == "tool_use")
                         {
@@ -1427,11 +1489,29 @@ namespace FlexLab.Live
             {
                 step.files ??= new List<string>();
                 if (string.IsNullOrEmpty(path) || !FlexSystem.IsImage(path) || !File.Exists(path)) return;
-                var f = Path.GetFullPath(path);
+                var f = Keep(Path.GetFullPath(path));
                 if (f.StartsWith(Path.GetFullPath(AttachDir)) || step.files.Contains(f)) return;
                 step.files.Add(f);
             }
             catch { }   // odd characters in agent text: no picture, no error
+        }
+
+        /// A picture or file the chat shows stays there: one outside the project (the agent's /tmp screenshots, a macOS screenshot
+        /// dragged in from its temporary folder) is copied into Library/FlexLabLive/agent/media first and the chat keeps the copy —
+        /// temporary folders get emptied, and the agent reuses its file names.
+        public static string Keep(string full)
+        {
+            try
+            {
+                var proj = Path.GetFullPath(".") + Path.DirectorySeparatorChar;
+                if (!File.Exists(full) || full.StartsWith(proj) || new FileInfo(full).Length > 50_000_000) return full;
+                var dir = Path.GetFullPath(Path.Combine(Dir, "media", DateTime.Now.ToString("yyyyMMdd")));
+                Directory.CreateDirectory(dir);
+                var copy = Path.Combine(dir, DateTime.Now.ToString("HHmmss-fff") + "-" + Path.GetFileName(full));
+                File.Copy(full, copy, true);
+                return copy;
+            }
+            catch { return full; }
         }
 
         /// An agent step in plain words.
@@ -1571,6 +1651,60 @@ namespace FlexLab.Live
 
     public class LiveAgentWindow : EditorWindow, IHasCustomMenu
     {
+        // ── typing goes on across a Play switch or a script reload: entering Play puts the Game view in front and a reload
+        // drops the cursor, so whoever was typing here lost the input mid-word. Who was typing is noted just before and the
+        // window and cursor are given back just after. ──
+        const string TypingKey = "FlexLabLive.typing";
+        static bool Typing => EditorWindow.focusedWindow is LiveAgentWindow w && w.inputFocusedNow;
+        [InitializeOnLoadMethod] static void KeepTyping()
+        {
+            AssemblyReloadEvents.beforeAssemblyReload += () => { if (Typing) SessionState.SetBool(TypingKey, true); };
+            EditorApplication.playModeStateChanged += s =>
+            {
+                if (s == PlayModeStateChange.ExitingEditMode || s == PlayModeStateChange.ExitingPlayMode) { if (Typing) SessionState.SetBool(TypingKey, true); }
+                else GiveTypingBack();
+            };
+            GiveTypingBack();
+        }
+        static void GiveTypingBack()
+        {
+            if (!SessionState.GetBool(TypingKey, false)) return;
+            EditorApplication.delayCall += () => EditorApplication.delayCall += () =>   // after Unity has put its own window in front
+            {
+                if (EditorApplication.isPlayingOrWillChangePlaymode != EditorApplication.isPlaying) return;   // still switching: the next state change does it
+                SessionState.EraseBool(TypingKey);
+                var w = Resources.FindObjectsOfTypeAll<LiveAgentWindow>().FirstOrDefault(); if (w == null) return;
+                w.Focus(); w.focusInput = true; w.Repaint();
+            };
+        }
+        // ── Cmd/Ctrl+Z in the chat: like any chat app it undoes typing, not the scene. Unity's Edit ▸ Undo is a global shortcut;
+        // one bound to this window wins while the window is in front. Outside the input it is Unity's Undo as usual. ──
+        [SerializeField] List<string> undoText = new(), redoText = new();
+        string prevInput = ""; double lastTypeAt; bool inputFocusedNow;
+        void NoteTyping()
+        {
+            if (input == prevInput) return;
+            var now = EditorApplication.timeSinceStartup;
+            // one step per burst of typing (a pause starts a new one), and always one before a big change (a send, a paste, dictation)
+            if (now - lastTypeAt > 0.8 || Math.Abs(input.Length - prevInput.Length) > 3) { undoText.Add(prevInput); if (undoText.Count > 200) undoText.RemoveAt(0); }
+            redoText.Clear(); lastTypeAt = now; prevInput = input;
+        }
+        void TypingStep(bool undo)
+        {
+            var from = undo ? undoText : redoText; var to = undo ? redoText : undoText;
+            if (from.Count == 0) return;
+            to.Add(input); input = prevInput = from[from.Count - 1]; from.RemoveAt(from.Count - 1);
+            releaseInput = true; caretToEnd = true; Repaint();
+        }
+        [UnityEditor.ShortcutManagement.Shortcut("FlexLab AI/Undo typing", typeof(LiveAgentWindow), KeyCode.Z, UnityEditor.ShortcutManagement.ShortcutModifiers.Action)]
+        static void UndoKey(UnityEditor.ShortcutManagement.ShortcutArguments a)
+        { if (a.context is LiveAgentWindow w && w.inputFocusedNow) w.TypingStep(true); else Undo.PerformUndo(); }
+        [UnityEditor.ShortcutManagement.Shortcut("FlexLab AI/Redo typing", typeof(LiveAgentWindow), KeyCode.Z, UnityEditor.ShortcutManagement.ShortcutModifiers.Action | UnityEditor.ShortcutManagement.ShortcutModifiers.Shift)]
+        static void RedoKey(UnityEditor.ShortcutManagement.ShortcutArguments a)
+        { if (a.context is LiveAgentWindow w && w.inputFocusedNow) w.TypingStep(false); else Undo.PerformRedo(); }
+        [UnityEditor.ShortcutManagement.Shortcut("FlexLab AI/Redo typing (Ctrl+Y)", typeof(LiveAgentWindow), KeyCode.Y, UnityEditor.ShortcutManagement.ShortcutModifiers.Action)]
+        static void RedoKeyY(UnityEditor.ShortcutManagement.ShortcutArguments a) => RedoKey(a);
+
         [SerializeField] string input = ""; Vector2 scroll, sideScroll; bool focusInput, stick = true; string sig = ""; double lastPaint;
         string renaming, renameText = ""; readonly HashSet<string> expanded = new();
         [SerializeField] List<string> attach = new(); bool dragging;   // the draft and its attachments stay over a script reload
@@ -1614,6 +1748,16 @@ namespace FlexLab.Live
         void OnFocus() { lastUsed = this; LiveAgent.SetCurrent(Chat); }
 
         public void AddItemsToMenu(GenericMenu menu) => menu.AddItem(new GUIContent("New window"), false, NewWindow);
+        /// This chat in a FlexLab AI window of its own, beside this one (a window already showing it comes to the front).
+        void OpenInNewWindow(LiveAgent.Chat c)
+        {
+            var have = Resources.FindObjectsOfTypeAll<LiveAgentWindow>().FirstOrDefault(x => x && x != this && x.chatId == c.id);
+            if (have != null) { have.Focus(); return; }
+            var w = CreateWindow<LiveAgentWindow>("FlexLab AI", typeof(LiveAgentWindow));
+            w.extra = true; w.chatId = c.id; w.chatsOpen = false; w.chatsOpenSet = true;
+            w.titleContent = new GUIContent(" " + (c.Title.Length > 24 ? c.Title.Substring(0, 23) + "…" : c.Title), TubeTab); w.minSize = new Vector2(280, 300);
+            w.focusInput = true; w.stick = true; lastUsed = w; w.Repaint();
+        }
         /// One more FlexLab AI window with its own new chat, as a tab beside this one: drag its tab to the top or bottom to see both.
         void NewWindow()
         {
@@ -1623,7 +1767,7 @@ namespace FlexLab.Live
             w.focusInput = true; lastUsed = w; w.Repaint();
         }
         static bool SidebarOn { get => EditorPrefs.GetBool("FlexLab.Live.AgentSidebar", true); set => EditorPrefs.SetBool("FlexLab.Live.AgentSidebar", value); }
-        const float Header = 40, SideW = 210, MaxW = 760, SideMin = 160, ChatMin = 320, SlideTime = 0.16f;
+        const float Header = 40, SideW = 250, MaxW = 760, SideMin = 160, ChatMin = 320, SlideTime = 0.16f;
         // The chat list slides in and out (like the browser FlexLab's list): it keeps its width, and the chat moves aside.
         // sideShown: how far it is in (0..1), sliding from slideFrom to slideTo since slideAt.
         float sideShown = -1, slideFrom, slideTo; double slideAt;
@@ -1805,7 +1949,16 @@ namespace FlexLab.Live
             if (block) e.mousePosition = new Vector2(-100000, -100000);
             float x = narrow ? 0 : p * sw;
             wrapW = !narrow && Sliding ? W - sw : 0;
-            try { Main(new Rect(x, 0, W - x, H), open && !narrow); } finally { wrapW = 0; if (block) e.mousePosition = mouse; }
+            ChatText.Preview = ShowPreview;
+            var mainR = new Rect(x, 0, W - x, H); Rect prevR = default;
+            if (previewPath != null)
+            {   // a file opened from the chat: beside it on a wide window, over it on a narrow one
+                float pw = mainR.width >= 760 ? Mathf.Round(Mathf.Clamp(mainR.width * 0.45f, 340, mainR.width - 420)) : mainR.width;
+                prevR = new Rect(mainR.xMax - pw, 0, pw, H); mainR.width -= pw < mainR.width ? pw : 0;
+            }
+            try { if (previewPath == null || prevR.width < W - x) Main(mainR, open && !narrow); } finally { wrapW = 0; if (block) e.mousePosition = mouse; }
+            if (previewPath != null && !block) PreviewPane(prevR);
+            else if (previewPath != null) { e.mousePosition = new Vector2(-100000, -100000); PreviewPane(prevR); e.mousePosition = mouse; }
             if (outside) { drawer = false; e.Use(); }
             if (p <= 0) return;
             if (narrow) Box(new Rect(0, 0, W, H), new Color(0, 0, 0, 0.35f * p), 0);
@@ -1847,41 +2000,57 @@ namespace FlexLab.Live
                 if (e.type == EventType.MouseDown && e.button == 0 && fh) { feet[k].click(); sideScroll = Vector2.zero; e.Use(); }
             }
             var rows = TreeRows(chats, cur);
-            // like Claude Code's session list: a chat is a full row (title, date); its forks are plain one-line rows indented under it
-            // (a fork of a fork one more step), and the chat has a chevron on the right, next to "···", to fold them
-            float RowH(TreeRow x) => x.depth == 0 ? 48 : 32;
-            float total = 10; foreach (var x in rows) total += RowH(x);
+            // like Claude's list: date sections (Today, Yesterday, This week, Older), one line per chat, forks as a tree under
+            // their chat (a fold arrow on the left, a thin guide line), a pulsing dot while it works, a steady one when it waits for you
+            const float RowH = 30, SecH = 28, Step = 14;
+            string Section(TreeRow x)
+            {
+                var d = new DateTime(x.chat.updated).Date; var today = DateTime.Now.Date;
+                return d == today ? "Today" : d == today.AddDays(-1) ? "Yesterday" : d > today.AddDays(-7) ? "This week" : "Older";
+            }
+            var secs = new string[rows.Count]; string lastSec = null;
+            for (int i = 0; i < rows.Count; i++) if (rows[i].depth == 0) { var sx = Section(rows[i]); if (sx != lastSec) secs[i] = lastSec = sx; }
+            float total = 8; for (int i = 0; i < rows.Count; i++) total += RowH + (secs[i] != null ? SecH : 0);
             float vw = area.width - (total > area.height ? 16 : 0);
             sideScroll = GUI.BeginScrollView(area, sideScroll, new Rect(0, 0, vw, total), false, false, GUIStyle.none, GUI.skin.verticalScrollbar);
-            float ry = 4;
+            float ry = 2;
             for (int i = 0; i < rows.Count; i++)
             {
-                var c = rows[i].chat; bool child = rows[i].depth > 0;
-                float rh = RowH(rows[i]);
-                var row = new Rect(6 + rows[i].depth * Indent, ry, vw - 12 - rows[i].depth * Indent, rh - 4); ry += rh;
+                if (secs[i] != null)
+                {
+                    GUI.Label(new Rect(16, ry + 8, vw - 24, 16), secs[i], new GUIStyle(sSideSub) { fontSize = 11, fontStyle = FontStyle.Bold, normal = { textColor = faint } });
+                    ry += SecH;
+                }
+                var c = rows[i].chat; int depth = rows[i].depth; bool child = depth > 0;
+                var row = new Rect(6, ry, vw - 12, RowH - 2); ry += RowH;
                 bool hov = Over(row), selected = c == cur && !showArchived && !showOther, running = LiveAgent.BusyIn(c);
-                Box(row, selected ? sel : hov ? hover : Color.clear, 8);
-                float right = (running || NeedsYou(c) && !hov ? 20 : hov ? 30 : 6) + (rows[i].kids ? 24 : 0);
+                Box(row, selected ? sel : hov ? hover : Color.clear, 7);
+                float tx = row.x + 10 + depth * Step;
+                // the tree: a guide line for each level, the fold arrow left of a chat that has forks
+                for (int d = 1; d <= depth; d++) Box(new Rect(row.x + 10 + (d - 1) * Step + 6, row.y - 2, 1, RowH), new Color(line.r, line.g, line.b, 1), 0);
                 if (rows[i].kids)
-                {   // fold / unfold its forks
-                    var chev = new Rect(row.xMax - (running || hov ? 54 : 30), row.y + (child ? 4 : 9), 22, 22);
-                    bool ch = Over(chev); if (ch) Box(chev, sel, 6);
-                    IconChevron(chev, ch ? text : muted, rows[i].open);
+                {
+                    var chev = new Rect(tx - 4, row.y + 4, 20, 20);
+                    bool ch = Over(chev); if (ch) Box(chev, sel, 5);
+                    IconChevron(new Rect(chev.x + 1, chev.y + 1, 18, 18), ch || selected ? text : muted, rows[i].open);
                     if (e.type == EventType.MouseDown && e.button == 0 && ch)
                     {
                         if (!collapsed.Remove(c.id)) collapsed.Add(c.id);
                         EditorPrefs.SetString("FlexLab.Live.AgentCollapsed", string.Join(",", collapsed)); e.Use();
                     }
                 }
+                tx += rows[i].kids || child ? 18 : 0;
+                float right = running || NeedsYou(c) && !hov ? 22 : hov && renaming != c.id && !running ? 30 : 8;
                 if (hov && renaming != c.id && !running)
-                {   // "…" — rename, archive, delete (like Claude Code)
-                    var dots = new Rect(row.xMax - 28, row.y + (child ? 4 : 9), 22, 22);
+                {   // "…" — rename, fork, open in a new window, archive, delete
+                    var dots = new Rect(row.xMax - 28, row.y + 4, 22, 20);
                     bool dh = Over(dots); if (dh) Box(dots, sel, 6);
                     for (int d = -1; d <= 1; d++) Box(new Rect(dots.center.x + d * 4.5f - 1.25f, dots.center.y - 1.25f, 2.5f, 2.5f), dh ? text : muted, 1.25f);
                     if (e.type == EventType.MouseDown && e.button == 0 && dots.Contains(e.mousePosition)) { ChatMenu(c); e.Use(); }
                 }
                 var title = child ? c.Title.TrimStart('↳', ' ') : c.Title;
-                var ts = child ? new GUIStyle(sSideTitle) { normal = { textColor = selected || hov ? text : muted } } : sSideTitle;
+                var ts = new GUIStyle(sSideTitle) { normal = { textColor = selected || hov ? text : child ? muted : text } };
+                float tw = row.xMax - right - tx;
                 if (renaming == c.id)
                 {
                     if (e.type == EventType.KeyDown && (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter)) { LiveAgent.Rename(c, renameText); renaming = null; e.Use(); }
@@ -1889,17 +2058,20 @@ namespace FlexLab.Live
                     else if (e.type == EventType.MouseDown && !row.Contains(e.mousePosition)) { LiveAgent.Rename(c, renameText); renaming = null; }
                     if (renaming != null)
                     {
-                        var fr = new Rect(row.x + 6, row.y + (child ? 4 : 5), row.width - 12, 20);
+                        var fr = new Rect(tx - 4, row.y + 4, row.xMax - tx - 2, 20);
                         Box(fr, field, 5); Frame(fr, accent, 5);
                         GUI.SetNextControlName("chatRename");
                         renameText = EditorGUI.TextField(new Rect(fr.x + 5, fr.y + 2, fr.width - 10, 16), renameText, sSideTitle);
                         if (GUI.GetNameOfFocusedControl() != "chatRename") EditorGUI.FocusTextInControl("chatRename");
                     }
                 }
-                else GUI.Label(new Rect(row.x + 10, row.y + (child ? 5 : 7), row.width - 10 - right, 17), Fit(title, ts, row.width - 10 - right), ts);
-                if (!child) GUI.Label(new Rect(row.x + 10, row.y + 25, row.width - 10 - right, 14), running ? (LiveAgent.NowIn(c) ?? "working") + "…" : When(c.updated) + (showOther && c.branch != null ? " · " + c.branch : ""), sSideSub);
-                if (running) { float a = 0.55f + 0.45f * Mathf.Sin((float)EditorApplication.timeSinceStartup * 5); Box(new Rect(row.xMax - 14, row.y + (child ? 10 : 12), 7, 7), new Color(accent.r, accent.g, accent.b, a), 3.5f); }
-                else if (!hov && NeedsYou(c)) Box(new Rect(row.xMax - 16, row.y + (child ? 9 : 11), 9, 9), accent, 4.5f);   // waits for the person: a steady accent dot
+                else
+                {
+                    var tip = c.Title + "\n" + (running ? (LiveAgent.NowIn(c) ?? "working") + "…" : When(c.updated)) + (showOther && c.branch != null ? " · " + c.branch : "");
+                    GUI.Label(new Rect(tx, row.y + 6, tw, 17), new GUIContent(Fit(title, ts, tw), tip), ts);
+                }
+                if (running) { float a = 0.55f + 0.45f * Mathf.Sin((float)EditorApplication.timeSinceStartup * 5); Box(new Rect(row.xMax - 15, row.y + 11, 7, 7), new Color(accent.r, accent.g, accent.b, a), 3.5f); }
+                else if (!hov && NeedsYou(c)) Box(new Rect(row.xMax - 16, row.y + 10, 8, 8), accent, 4);   // waits for the person: a steady accent dot
 
                 if (e.type == EventType.MouseDown && hov && renaming != c.id)
                 {
@@ -1907,6 +2079,7 @@ namespace FlexLab.Live
                     else if (e.button == 0)
                     {
                         if (e.clickCount == 2) { renaming = c.id; renameText = c.Title; }
+                        else if (e.command || e.control) OpenInNewWindow(c);   // Cmd/Ctrl+click: in a window of its own
                         else { ShowChat(c); stick = true; if (full) drawer = false; focusInput = true; }
                         e.Use();
                     }
@@ -1965,6 +2138,7 @@ namespace FlexLab.Live
         {
             var m = new GenericMenu();
             m.AddItem(new GUIContent("Rename"), false, () => { renaming = c.id; renameText = c.Title; Repaint(); });
+            m.AddItem(new GUIContent("Open in new window   (⌘-click)"), false, () => OpenInNewWindow(c));
             if (c.Empty) m.AddDisabledItem(new GUIContent("Fork — a copy to try another way"));
             else m.AddItem(new GUIContent("Fork — a copy to try another way"), false, () => LiveAgent.Fork(c));
             if (LiveAgent.BusyIn(c)) m.AddDisabledItem(new GUIContent("Archive (the agent is working)"));
@@ -1997,7 +2171,7 @@ namespace FlexLab.Live
         static readonly string[] Spark = { "·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢" };
         static readonly Regex Took = new(@"^\d+ (s|min \d+ s)$");
         static bool Stopped(LiveAgent.Line l) => l.kind == LiveAgent.Kind.Error && (l.text ?? "").StartsWith("Stopped.");
-        struct Block { public B type; public int a, b; public float h, gap; public bool open; public string key; }
+        struct Block { public B type; public int a, b; public float h, gap; public bool open, acts; public string key; }
 
         void Main(Rect r, bool sideOn)
         {
@@ -2030,13 +2204,141 @@ namespace FlexLab.Live
             var err = LiveAgent.LastError;
             bool showErr = err != null && err != dismissedErr && !LiveAgent.Busy;
             float errH = showErr ? 34 : 0;
-            var area = new Rect(r.x, Header + 1, r.width, box.y - 8 - Header - 1 - errH);
+            float tasksH = Tasks(new Rect(boxX, Header + 6, boxW, 0), chat, false);
+            if (tasksH > 0) Tasks(new Rect(boxX, Header + 6, boxW, tasksH), chat, true);
+            float top = Header + 1 + (tasksH > 0 ? tasksH + 10 : 0);
+            var area = new Rect(r.x, top, r.width, box.y - 8 - top - errH);
             Messages(area, chat);
             if (showErr) ErrorChip(new Rect(boxX, box.y - errH, boxW, 28), err);
             Composer(box, th, attH, selH, chat);
         }
 
+        // ── a file beside the chat, like Claude Code's side panel: Markdown as it reads, code with colours; Open = the code editor ──
+        [SerializeField] string previewPath; [SerializeField] int previewLine; Vector2 previewScroll; string previewText, previewFor; DateTime previewAt; Texture2D previewTex;
+        static readonly HashSet<string> TextExt = new(StringComparer.OrdinalIgnoreCase) { ".md", ".txt", ".cs", ".js", ".ts", ".json", ".shader", ".hlsl", ".cginc", ".uss", ".uxml", ".xml", ".yaml", ".yml", ".asmdef", ".py", ".sh", ".log", ".csv", ".ini", ".cfg", ".toml", ".lua", ".luau", ".html", ".css" };
+        static readonly HashSet<string> ImageExt = new(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".gif" };
+        bool ShowPreview(string path, int line)
+        {
+            var ext = Path.GetExtension(path);
+            if (!TextExt.Contains(ext) && !ImageExt.Contains(ext) || !File.Exists(path)) return false;
+            previewPath = path; previewLine = line; previewFor = null; Repaint(); return true;
+        }
+        void PreviewPane(Rect r)
+        {
+            var e = Event.current;
+            Box(r, bg, 0); Box(new Rect(r.x, 0, 1, r.height), line, 0);
+            if (!File.Exists(previewPath)) { previewPath = null; return; }
+            // header: the name, its folder, Open and close
+            const float Hh = 44;
+            GUI.Label(new Rect(r.x + 14, 6, r.width - 110, 18), Fit(Path.GetFileName(previewPath), sTitle, r.width - 110), new GUIStyle(sTitle) { fontSize = 13 });
+            var dir = Path.GetDirectoryName(previewPath)?.Replace('\\', '/') ?? "";
+            GUI.Label(new Rect(r.x + 14, 24, r.width - 110, 16), Fit(dir, sMuted, r.width - 110), new GUIStyle(sMuted) { fontSize = 11 });
+            if (Pill(new Rect(r.xMax - 92, 10, 52, 22), "Open", false))
+            {
+                var a = previewPath.StartsWith("Assets/") || previewPath.StartsWith("Packages/") ? AssetDatabase.LoadMainAssetAtPath(previewPath) : null;
+                if (a != null) AssetDatabase.OpenAsset(a, previewLine > 0 ? previewLine : -1);
+                else UnityEditorInternal.InternalEditorUtility.OpenFileAtLineExternal(Path.GetFullPath(previewPath), previewLine > 0 ? previewLine : -1);
+            }
+            if (IconButton(new Rect(r.xMax - 34, 10, 22, 22), IconClose, "Close") || e.type == EventType.KeyDown && e.keyCode == KeyCode.Escape && r.Contains(e.mousePosition))
+            { previewPath = null; previewTex = null; if (e.type == EventType.KeyDown) e.Use(); Repaint(); return; }
+            Box(new Rect(r.x, Hh, r.width, 1), line, 0);
+            var body = new Rect(r.x, Hh + 1, r.width, r.height - Hh - 1);
+            var ext = Path.GetExtension(previewPath);
+            if (ImageExt.Contains(ext))
+            {
+                if (previewFor != previewPath) { previewFor = previewPath; previewTex = new Texture2D(2, 2); try { previewTex.LoadImage(File.ReadAllBytes(previewPath)); } catch { } }
+                if (previewTex) GUI.DrawTexture(new Rect(body.x + 12, body.y + 12, body.width - 24, body.height - 24), previewTex, ScaleMode.ScaleToFit);
+                return;
+            }
+            // the text, read again when the file changes on disk (the agent edits it while you look)
+            var at = File.GetLastWriteTimeUtc(previewPath);
+            if (previewFor != previewPath || at != previewAt)
+            {
+                bool first = previewFor != previewPath;
+                previewFor = previewPath; previewAt = at;
+                string raw; try { raw = File.ReadAllText(previewPath); } catch (Exception x) { raw = "Can't read it: " + x.Message; }
+                if (raw.Length > 200_000) raw = raw.Substring(0, 200_000) + "\n… (cut: the file is longer)";
+                bool md = ext.Equals(".md", StringComparison.OrdinalIgnoreCase);
+                var lang = ext.TrimStart('.').ToLowerInvariant() switch { "cs" => "csharp", "js" => "js", "json" => "json", "asmdef" => "json", "sh" => "bash", "py" => "python", var x => x };
+                previewText = md ? raw : "```" + lang + "\n" + raw.TrimEnd('\n', '\r') + "\n```";
+                if (first) previewScroll = new Vector2(0, !md && previewLine > 1 ? Mathf.Max(0, (previewLine - 4) * ChatText.CodeLineH) : 0);
+            }
+            float tw = Mathf.Min(body.width - 32, MaxW), th = ChatText.Height(previewText, tw) + 32;
+            previewScroll = GUI.BeginScrollView(body, previewScroll, new Rect(0, 0, body.width - 16, th), false, false, GUIStyle.none, GUI.skin.verticalScrollbar);
+            ChatText.Draw(new Rect(16, 16, tw, th - 32), previewText);
+            GUI.EndScrollView();
+        }
+
+        // ── the task list pinned above the chat while the agent works through several tasks: ✓ done · ● now · ○ next.
+        // It goes when everything is checked (the list stays in the chat where it was made); the header folds it. ──
+        [SerializeField] bool tasksFolded;
+        float Tasks(Rect r, LiveAgent.Chat chat, bool draw)
+        {
+            var plan = chat.lines.LastOrDefault(x => x.kind == LiveAgent.Kind.Plan);
+            if (plan == null) return 0;
+            var items = plan.text.Split('\n').Select(x => { var k = x.IndexOf('|'); return (st: k > 0 ? x.Substring(0, k) : "", tx: k > 0 ? x.Substring(k + 1) : x); }).ToList();
+            int done = items.Count(x => x.st == "completed");
+            if (items.Count < 2 || done == items.Count) return 0;
+            const float Row = 20, Head = 26; int shown = tasksFolded ? 0 : Mathf.Min(items.Count, 8);
+            float h = Head + shown * Row + (shown > 0 ? 6 : 0);
+            if (!draw) return h;
+            r.height = h;
+            Box(r, Color.Lerp(bg, hover, 0.6f), 8); Frame(r, line, 8);
+            var head = new Rect(r.x, r.y, r.width, Head);
+            var hs = new GUIStyle(sStep) { fontSize = 12, fontStyle = FontStyle.Bold, normal = { textColor = text } };
+            GUI.Label(new Rect(r.x + 10, r.y + 4, r.width - 20, 20), $"{(tasksFolded ? "▸" : "▾")}  Tasks  {done}/{items.Count}", hs);
+            var now = items.FirstOrDefault(x => x.st == "in_progress").tx;
+            if (tasksFolded && now != null)
+            {
+                var ns = new GUIStyle(sStep) { fontSize = 12, normal = { textColor = muted } };
+                GUI.Label(new Rect(r.x + 110, r.y + 4, r.width - 120, 20), Fit("● " + now, ns, r.width - 120), ns);
+            }
+            if (Event.current.type == EventType.MouseDown && head.Contains(Event.current.mousePosition)) { tasksFolded = !tasksFolded; Event.current.Use(); Repaint(); }
+            // the rows: the current one in view (finished ones first go off the top when the list is longer than 8)
+            int cur = Mathf.Max(0, items.FindIndex(x => x.st != "completed"));
+            int from = Mathf.Clamp(cur - 2, 0, Mathf.Max(0, items.Count - shown));
+            float py = r.y + Head;
+            for (int i = from; i < from + shown; i++)
+            {
+                var (st, tx) = items[i]; bool d = st == "completed", n = st == "in_progress";
+                var ps = new GUIStyle(sStep) { fontSize = 12, normal = { textColor = d ? faint : n ? text : muted } };
+                GUI.Label(new Rect(r.x + 10, py, 16, Row), d ? "✓" : n ? "●" : "○", new GUIStyle(ps) { normal = { textColor = d ? green : n ? accent : faint } });
+                GUI.Label(new Rect(r.x + 28, py, r.width - 36, Row), Fit(tx, ps, r.width - 36), ps);
+                py += Row;
+            }
+            return h;
+        }
+
+        float lastTotal; Rect downBtn;
         void Messages(Rect area, LiveAgent.Chat chat)
+        {
+            // scrolled up: a round ↓ at the bottom brings back the latest (taken before the messages under it see the click)
+            bool down = !stick && lastTotal > area.height + 40;
+            downBtn = new Rect(area.center.x - 17, area.yMax - 48, 34, 34);
+            if (down && Event.current.type == EventType.MouseDown && Event.current.button == 0 && downBtn.Contains(Event.current.mousePosition))
+            { scroll.y = lastTotal; stick = true; Event.current.Use(); Repaint(); }
+            if (down) EditorGUIUtility.AddCursorRect(downBtn, MouseCursor.Link);
+            if (ChatText.Selecting)
+            {   // selecting text with the mouse near the top or bottom: the chat scrolls, faster the further out
+                float my = Event.current.mousePosition.y, edge = 28, v = 0;
+                if (my < area.y + edge) v = -Mathf.Min(40, (area.y + edge - my) * 0.6f);
+                else if (my > area.yMax - edge) v = Mathf.Min(40, (my - (area.yMax - edge)) * 0.6f);
+                if (v != 0 && Paint) { scroll.y = Mathf.Clamp(scroll.y + v, 0, Mathf.Max(0, lastTotal - area.height)); stick = false; }
+                if (v != 0) Repaint();
+            }
+            try { MessagesIn(area, chat); }
+            finally
+            {
+                if (down && Paint)
+                {
+                    bool hov = downBtn.Contains(Event.current.mousePosition);
+                    Box(downBtn, hov ? hover : bg, 17); Frame(downBtn, line, 17);
+                    GUI.Label(downBtn, "↓", new GUIStyle(sTitle) { fontSize = 16, alignment = TextAnchor.MiddleCenter, normal = { textColor = hov ? text : muted } });
+                }
+            }
+        }
+
+        void MessagesIn(Rect area, LiveAgent.Chat chat)
         {
             var lines = chat.lines; bool busyHere = LiveAgent.BusyIn(chat);
             float cw = Mathf.Min((wrapW > 0 ? Mathf.Min(wrapW, area.width) : area.width) - 40, MaxW - 16);
@@ -2068,7 +2370,10 @@ namespace FlexLab.Live
                         // turn it off; if the agent still works, the answer reaches it right away, like a message typed then)
                         bool live = q != null && !lines.Skip(i + 1).Any(x => x.kind is LiveAgent.Kind.Me or LiveAgent.Kind.Ai);
                         float h = (body.Length > 0 ? ChatText.Height(body, cw) : 0) + (q != null ? CardH(q, opts, cw) + (body.Length > 0 ? 8 : 0) : 0);
-                        blocks.Add(new Block { type = B.Ai, a = i, h = h, gap = 12, open = live }); break;
+                        // the turn's last answer gets Copy and Fork under it, like in Claude (not while that turn is still at work)
+                        int nextMe = lines.FindIndex(i + 1, x => x.kind == LiveAgent.Kind.Me && !x.queued);
+                        bool acts = !lines.Skip(i + 1).Take((nextMe < 0 ? lines.Count : nextMe) - i - 1).Any(x => x.kind == LiveAgent.Kind.Ai) && !(busyHere && nextMe < 0) && body.Length > 0;
+                        blocks.Add(new Block { type = B.Ai, a = i, h = h + (acts ? 28 : 0), gap = 12, open = live, acts = acts }); break;
                     }
                     case LiveAgent.Kind.Plan:
                         blocks.Add(new Block { type = B.Plan, a = i, h = l.text.Split('\n').Length * 20 + 14, gap = 8 }); break;
@@ -2086,6 +2391,7 @@ namespace FlexLab.Live
             for (int k = 0; k < asks.Count; k++) blocks.Add(new Block { type = B.Permit, a = k, key = asks[k].id, h = PermitH(asks[k], cw), gap = 10 });
 
             float total = 14; foreach (var b in blocks) total += b.gap + b.h; total += 10;
+            lastTotal = total;
             bool bar = total > area.height; float vw = area.width - (bar ? 16 : 0);
             float x0 = (vw - cw) / 2;
 
@@ -2150,6 +2456,7 @@ namespace FlexLab.Live
                         float th = body.Length > 0 ? ChatText.Height(body, cw) : 0;
                         if (th > 0) ChatText.Draw(new Rect(full.x, y, cw, th), body);
                         if (q != null) Card(new Rect(full.x, y + th + (th > 0 ? 8 : 0), cw, CardH(q, opts, cw)), q, opts, b.open, chat);
+                        if (b.acts) AiActions(new Rect(full.x, y + b.h - 22, cw, 18), b.a, body, busyHere);
                         break;
                     }
                     case B.Live:
@@ -2180,13 +2487,14 @@ namespace FlexLab.Live
                     }
                     case B.Done:
                     {   // the time a request took ("Done in 56 s"), Stopped, or a short note (a rewind)
-                        bool took = Took.IsMatch(l.text ?? ""), stop = Stopped(l);
+                        bool took = Took.IsMatch(l.text ?? ""), stop = Stopped(l), fin = (l.text ?? "").StartsWith("Finished: ");
                         var ds = new GUIStyle(sStep) { fontSize = 12 };
                         var mark = new Rect(full.x, y + 4, 12, 12);
                         if (stop) Box(Center(mark, 9, 9), muted, 2);
-                        else if (took) GUI.Label(new Rect(full.x - 1, y, 14, 20), "✓", new GUIStyle(ds) { normal = { textColor = green } });
+                        else if (took || fin) GUI.Label(new Rect(full.x - 1, y, 14, 20), "✓", new GUIStyle(ds) { normal = { textColor = green } });
+                        if (fin) ds.normal.textColor = text;
                         var dt = stop ? "Stopped · what was done before stays (Ctrl+Z or Restore from autosave)" : took ? "Done in " + l.text : l.text;
-                        float dx = stop || took ? 18 : 0;
+                        float dx = stop || took || fin ? 18 : 0;
                         GUI.Label(new Rect(full.x + dx, y, cw - dx, 20), new GUIContent(Fit(dt, ds, cw - dx), dt), ds);
                         break;
                     }
@@ -2372,17 +2680,22 @@ namespace FlexLab.Live
             wasActive = active;
         }
 
+        internal static bool AsksQuestion(string text) => Question(text).q != null;
         /// A notice outside Unity that doesn't take the focus: macOS — a notification; Windows — the taskbar button flashes.
         static void Notify(LiveAgent.Chat c, string key)
         {
             var l = c.lines.LastOrDefault(x => x.kind == LiveAgent.Kind.Ai);
-            var what = key.StartsWith("p:") ? "asks for permission: " + AgentPermission.For(c.id).FirstOrDefault()?.title : Question(l?.text).q;
+            NotifyText(c, key.StartsWith("p:") ? "asks for permission: " + AgentPermission.For(c.id).FirstOrDefault()?.title : "asks: " + Question(l?.text).q);
+        }
+        internal static void NotifyText(LiveAgent.Chat c, string what)
+        {
+            if (what != null && what.Length > 160) what = what.Substring(0, 158) + "…";
             try
             {
                 if (Application.platform == RuntimePlatform.OSXEditor)
                 {
                     static string Q(string s) => "\"" + (s ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", " ") + "\"";
-                    var script = $"display notification {Q(what)} with title \"FlexLab AI\" subtitle {Q(c.Title)}";
+                    var script = $"display notification {Q(what)} with title \"FlexLab AI\" subtitle {Q(c.Title)} sound name \"Glass\"";
                     Process.Start(new ProcessStartInfo("/usr/bin/osascript", "-e " + Q(script)) { UseShellExecute = false, CreateNoWindow = true });
                 }
                 else if (Application.platform == RuntimePlatform.WindowsEditor) FlashTaskbar();
@@ -2557,6 +2870,7 @@ namespace FlexLab.Live
         {
             int a = from; while (a > 0 && IsStep(lines[a - 1])) a--;   // the run's first step
             float h = to - a + 1 > 8 ? StepRow : 0;
+            if (from > a) h += ShotsH(HiddenShots(lines, a, from));   // folded steps' pictures stay in sight
             for (int i = from; i <= to; i++)
             {
                 h += StepRow + ShotsH(lines[i]);
@@ -2642,10 +2956,19 @@ namespace FlexLab.Live
                     var fs = new GUIStyle(st) { normal = { textColor = errText } }; var ft = $" · {nf} failed";
                     float fw = fs.CalcSize(new GUIContent(ft)).x; GUI.Label(new Rect(hx, head.y, fw, head.height), ft, fs); hx += fw;
                 }
+                if (!b.open)
+                {   // what the hidden edits added and removed, like Claude Code's "+74 −3"
+                    int pl = 0, mi = 0;
+                    for (int i = b.a; i < from; i++) if (DiffOf(lines[i]) is { } d) { pl += d.Count(x => x.k == '+'); mi += d.Count(x => x.k == '-'); }
+                    var ps = new GUIStyle(MonoLine) { fontSize = 11, alignment = TextAnchor.MiddleLeft, normal = { textColor = green } };
+                    if (pl > 0) { var pt = " +" + pl; float pw = ps.CalcSize(new GUIContent(pt)).x; GUI.Label(new Rect(hx, head.y, pw, head.height), pt, ps); hx += pw; }
+                    if (mi > 0) { ps.normal.textColor = bad; var mt = " −" + mi; float mw = ps.CalcSize(new GUIContent(mt)).x; GUI.Label(new Rect(hx, head.y, mw, head.height), mt, ps); hx += mw; }
+                    hx += 4;
+                }
                 IconChevron(new Rect(hx, head.y + 5, 16, 16), hov ? text : muted, b.open);
                 EditorGUIUtility.AddCursorRect(head, MouseCursor.Link);
                 if (e.type == EventType.MouseDown && e.button == 0 && hov) { if (!expanded.Remove(b.key)) expanded.Add(b.key); e.Use(); Repaint(); }
-                if (!b.open) y += StepRow;
+                if (!b.open) { y += StepRow; y += Shots(new Rect(r.x + 18, y, r.width - 18, 0), HiddenShots(lines, b.a, from)); }
             }
             if (b.open && b.b - b.a + 1 > 8) y += StepRow;
             float t = (float)EditorApplication.timeSinceStartup;
@@ -2736,6 +3059,15 @@ namespace FlexLab.Live
             }
         }
         const float ShotH = 150;
+        static readonly LiveAgent.Line hiddenShots = new();
+        static LiveAgent.Line HiddenShots(List<LiveAgent.Line> lines, int a, int from)
+        {
+            hiddenShots.files.Clear();
+            for (int i = a; i < from; i++) if (lines[i].files != null) foreach (var f in lines[i].files) if (FlexSystem.IsImage(f) && !hiddenShots.files.Contains(f)) hiddenShots.files.Add(f);
+            if (hiddenShots.files.Count > 8) hiddenShots.files.RemoveRange(0, hiddenShots.files.Count - 8);   // the latest first in the row: as many as fit
+            hiddenShots.files.Reverse();
+            return hiddenShots;
+        }
         static float ShotsH(LiveAgent.Line l) => l.files?.Count > 0 ? ShotH + 10 : 0;
         /// A step's pictures (a check's screenshots, a screenshot it took or looked at) in one row under it, as many as fit; click opens one.
         float Shots(Rect r, LiveAgent.Line l)
@@ -2777,6 +3109,8 @@ namespace FlexLab.Live
             var e = Event.current;
             bool busyAny = LiveAgent.Busy, busyHere = LiveAgent.BusyIn(chat);
             bool focused = GUI.GetNameOfFocusedControl() == "agentInput";
+            inputFocusedNow = focused;
+            NoteTyping();
             // the next step Claude Code guessed (AgentSuggest): only in this chat's empty input after its turn, not while a card waits for an answer
             if (input.Length > 0) AgentSuggest.Drop(chat.id);   // typing (or dictation, a paste) makes it go
             _ = AgentSuggest.Flag;   // finds out early (once per Claude Code version) whether this Claude Code can suggest, so the first request has it
@@ -2897,7 +3231,7 @@ namespace FlexLab.Live
             if (input.Length == 0 && Paint && sug.HasValue)
             {
                 var (sugText, sugCost) = sug.Value;
-                var tag = "Tab" + (sugCost >= 0 ? " · " + AgentSuggest.Money(sugCost) : "");
+                var tag = "Tab";   // no price beside it: on a subscription it isn't money, and the figure only alarmed
                 var ts = new GUIStyle(sChip) { alignment = TextAnchor.UpperRight, normal = { textColor = faint } };
                 float tw = ts.CalcSize(new GUIContent(tag)).x + 4;
                 GUI.Label(new Rect(textR.x, textR.y, textR.width - tw - 8, textR.height), new GUIContent(Fit(sugText, sHint, textR.width - tw - 8),
@@ -3191,6 +3525,27 @@ namespace FlexLab.Live
                 var st = new GUIStyle(sSideSub) { fontSize = 11, alignment = TextAnchor.MiddleRight };
                 GUI.Label(new Rect(row.x, row.y, x - row.x - 6, 18), when, st);
             }
+        }
+
+        // under an answer, like Claude: Copy, Fork from here (left)
+        void AiActions(Rect row, int index, string body, bool busy)
+        {
+            var chat = Chat; float x = row.x - 4;
+            bool Act(System.Action<Rect, Color> icon, string tip, bool can)
+            {
+                var r = new Rect(x, row.y - 3, 25, 24); x += 27;
+                bool over = Over(r);
+                if (over) { Box(r, can ? sel : hover, 7); var t = tip.Split('\n'); tipAt = r; tipTitle = t[0]; tipSub = t.Length > 1 ? t[1] : null; }
+                if (Paint) icon(new Rect(r.x + 1.5f, r.y + 1, 22, 22), over && can ? text : can ? muted : faint);
+                EditorGUIUtility.AddCursorRect(r, can ? MouseCursor.Link : MouseCursor.Arrow);
+                return GUI.Button(r, GUIContent.none, GUIStyle.none) && can;
+            }
+            if (Act(IconCopy, "Copy", true)) EditorGUIUtility.systemCopyBuffer = body ?? "";
+            int me = chat.lines.FindLastIndex(index, x2 => x2.kind == LiveAgent.Kind.Me && !x2.queued && !x2.midRun);
+            if (me >= 0 && Act(IconFork, busy ? "Fork is unavailable while FlexLab AI is working." : "Fork from here\nStarts a new chat with everything up to this answer. This one stays as it is.", !busy))
+                Later(() => { var err = LiveAgent.ForkAt(chat, me); if (err != null) LiveAgent.Say(chat, err); });
+            var when = Ago(chat.lines[index]);
+            if (when.Length > 0) GUI.Label(new Rect(x + 4, row.y, 160, 18), when, new GUIStyle(sSideSub) { fontSize = 11 });
         }
 
         // a change to the chat's lines from a button runs after this repaint (the loop drawing them must not see them change)

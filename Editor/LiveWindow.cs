@@ -670,6 +670,10 @@ namespace FlexLab.Live
 
         static AutoCheck()
         {
+            // off: on a real project it opened its own scene and entered Play by itself after an update (and after Unity was
+            // reopened) — in the way of the person and of FlexLab AI. The self-check runs when someone starts it.
+            const bool auto = false;
+            if (!auto) return;
             if (Application.isBatchMode || Environment.GetEnvironmentVariable("FLEXLAB_NO_AUTOCHECK") == "1"
                 || Environment.GetCommandLineArgs().Any(a => a.Equals("-executeMethod", StringComparison.OrdinalIgnoreCase))) return;
             // scripts just reloaded: if the compile before failed, it is fixed now

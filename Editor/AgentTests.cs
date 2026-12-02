@@ -52,10 +52,15 @@ namespace FlexLab.Live
                 if (op != null && Now - (double)op["started"] < 1800) return (null, "a test run is already going on — wait for its answer");
                 if (EditorApplication.isPlayingOrWillChangePlaymode) return (null, "Unity is in Play: tests run outside Play — leave Play first, then call again");
                 if (EditorApplication.isCompiling) return (null, "scripts are compiling — call again in a moment");
-                if (mode == "playmode" && Enumerable.Range(0, UnityEditor.SceneManagement.EditorSceneManager.sceneCount)
-                        .Any(i => UnityEditor.SceneManagement.EditorSceneManager.GetSceneAt(i).isDirty))
-                    return (null, "the open scene has unsaved changes and a PlayMode test run would stop on Unity's \"save the scene?\" dialog — " +
-                        "save it first (or ask the person), then call again");
+                // the Test Runner asks "save the scene?" before a run and waits for a click: save the open scenes here instead,
+                // like Claude Code saves a file before running it (they are files in the project; git has the old state)
+                var dirty = Enumerable.Range(0, UnityEditor.SceneManagement.EditorSceneManager.sceneCount)
+                    .Select(i => UnityEditor.SceneManagement.EditorSceneManager.GetSceneAt(i)).Where(sc => sc.isDirty).ToList();
+                if (dirty.Any(sc => string.IsNullOrEmpty(sc.path)))
+                    return (null, "an open scene was never saved (no file) and the test run would stop on Unity's \"save the scene?\" dialog — " +
+                        "save it as a file first (or close it), then call again");
+                foreach (var sc in dirty)
+                    if (!UnityEditor.SceneManagement.EditorSceneManager.SaveScene(sc)) return (null, "couldn't save the scene " + sc.path + " before the test run");
                 op = new JObject { ["mode"] = mode, ["filter"] = filter, ["id"] = id?.ToString(Formatting.None), ["fd"] = -1L, ["started"] = Now };
                 waiting = new TaskCompletionSource<JObject>(TaskCreationOptions.RunContinuationsAsynchronously); waitingCtx = ctx;
                 var t = waiting.Task;

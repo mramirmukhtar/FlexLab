@@ -1,5 +1,17 @@
 # What's new in FlexLab
 
+## 0.6.32 — 2026-12-02
+- Unity no longer hangs in a script reload; if it ever does, FlexLab opens the project again by itself, and the chats go on from where they stopped.
+- No more waiting on Unity's dialogs: a test run saves the open scenes first, and a scene the agent changed on disk (git) is opened again by itself.
+- A task list above the chat: ✓ done · ● now · ○ next, and "Finished: …" in the chat for each task — the agent does several tasks one at a time.
+- Cmd/Ctrl+Z in the input undoes typing, not the scene; typing goes on across Play switches and script reloads.
+- Links are blue; a file link opens beside the chat (Markdown, code, pictures); Copy and Fork under answers; a ↓ button when scrolled up; folded steps show +added −removed.
+- Screenshots and files in the chat stay (copies are kept), also under folded steps; selecting text scrolls the chat.
+- The agent saves scenes itself and never reverts an open scene with git. The self-check no longer runs by itself after an update.
+- The chat list looks like Claude's: Today / Yesterday / This week, one line per chat, forks as a tree. A chat opens in a window of its own (its menu, or Cmd/Ctrl+click).
+- The commit menu shows your commits as a timeline, newest on top: open one to see its files, undo it (a new commit takes it back), copy its id.
+- "No answer from Claude — trying again, 3 of 10" instead of a Thinking that never moves; a notice with a sound when the agent finishes while you're away from Unity.
+
 ## 0.6.31 — 2026-12-02
 - The game in Play pauses by itself while nobody needs it (FlexLab AI is thinking, or you left Unity), so the computer doesn't heat up; a check or going back to the Game view continues it.
 - A long message in the input scrolls and follows what you type or dictate.

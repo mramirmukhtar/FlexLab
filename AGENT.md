@@ -12,8 +12,10 @@ topic (read only the topic you need).
   --project-path . --file <path>` (or `--code '<C#>'`). Works in Edit mode and in Play. `return x;` shows a value.
 - Find: `var go = Hot.Obj(id); if (!go) go = Hot.Find("Level/Targets/Barrel[1]");` — the id/path of an attached object come with it;
   `[n]` = the n-th of same-named neighbours.
-- Edit mode: `Undo.RecordObject(t, "FlexLab AI")` before each change. Save the scene only if it had no unsaved edits before:
-  `bool was = go.scene.isDirty;` … `if (!was && go.scene.path != "") EditorSceneManager.SaveScene(go.scene);`.
+- Edit mode: `Undo.RecordObject(t, "FlexLab AI")` before each change, then save the scene yourself (`EditorSceneManager.SaveScene(go.scene)`
+  outside Play) — never ask the person to press Ctrl+S. If it had unsaved edits before yours (often Unity or a package like FishNet
+  writing ids on load), save anyway, then read `git diff --stat` and say in one line what else went into the scene.
+- Never revert an open scene's file with git (`git checkout/restore -- X.unity`): change it in the editor and save.
 - Material: `r.sharedMaterial` (never `r.material`); a material, ScriptableObject or prefab others use too — change a copy (help `materials-assets`).
 - Check in the same call: `return $"{t.position} {t.eulerAngles} {t.localScale}";`.
 - Vague details: pick an obvious default (rotate = around world Y, "a bit" = 0.5 m) and say it. Ask only when the choice changes the result.
@@ -70,6 +72,8 @@ topic (read only the topic you need).
   - `Hot.Keep(go)` after a change in Play — kept on the scene object after Play (help `prefabs-keep`).
 
 ## FlexLab AI's own tools (MCP)
+- `tasks {tasks:[{text,status}]}`: several things asked (or one big one with clear parts) — list them first, then ONE at a time:
+  in_progress → do it and check it → completed (the person sees "Finished: …") → the next. Send the whole list each time.
 - `run` (check or change; `name` keeps it, `fresh` restores the savepoint, `patch:[{old,new}]` fixes and reruns the last code;
   without code: `{recheck:true}` reruns kept checks, `{play:"on"|"restart"}`, `{}` = the last edit's outcome;
   `{tests:"editmode"|"playmode", filter?}` the project's own tests — run them before saying done if it has any),
