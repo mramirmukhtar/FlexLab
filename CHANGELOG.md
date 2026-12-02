@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.35 — 2026-12-02
+- The chat's background is a touch darker again.
+
 ## 0.6.34 — 2026-12-02
 - Easier on the eyes: the chat's text is a size larger and its background a little lighter, closer to Unity's panels.
 

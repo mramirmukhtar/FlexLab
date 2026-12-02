@@ -27,15 +27,15 @@ namespace FlexLab.Live
             if (inited && dark == EditorGUIUtility.isProSkin) return;
             inited = true; bool d = dark = EditorGUIUtility.isProSkin;
             // dark: neutral greys a little lighter than the Claude app's, closer to Unity's panels (less contrast, easier on the eyes)
-            bg = d ? Hex("#202020") : Hex("#FAF9F5");
-            side = d ? Hex("#262626") : Hex("#F0EEE6");
+            bg = d ? Hex("#1C1C1C") : Hex("#FAF9F5");
+            side = d ? Hex("#222222") : Hex("#F0EEE6");
             line = d ? Hex("#363636") : Hex("#E0DDD3");
             text = d ? Hex("#D6D5D2") : Hex("#1F1E1D");   // softer than white on the dark page: easier on the eyes
             muted = d ? Hex("#8F8E8A") : Hex("#6F6C65");
             faint = d ? Hex("#6B6B6B") : Hex("#A7A399");
-            bubble = d ? Hex("#2D2D2D") : Hex("#EAE7DD");
+            bubble = d ? Hex("#2A2A2A") : Hex("#EAE7DD");
             field = d ? Hex("#363636") : Hex("#FFFFFF");
-            hover = d ? Hex("#2A2A2A") : Hex("#E7E4DA");
+            hover = d ? Hex("#262626") : Hex("#E7E4DA");
             sel = d ? Hex("#363636") : Hex("#DFDBCF");
             accent = Hex("#D97757");
             errBg = d ? new Color(0.55f, 0.2f, 0.15f, 0.28f) : new Color(0.93f, 0.55f, 0.45f, 0.2f);
