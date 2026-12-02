@@ -577,7 +577,7 @@ namespace FlexLab.Live
             S("Keep things made in Play", "Objects and components added during Play stay after Play.", Hot.HotKeep.Enabled, v => Hot.HotKeep.Enabled = v);
             S("Undo broken edits by itself", "An edit that keeps throwing errors is taken back.", Hot.HotReload.AutoRollback, v => Hot.HotReload.AutoRollback = v);
             S("Run in the background", "The game keeps running when Unity is not in focus.", Hot.HotReload.KeepTicking, v => Hot.HotReload.KeepTicking = v);
-            S("Send errors to FlexLab", "Console errors go to the FlexLab team as GitHub issues, under your login.", FlexReport.Enabled, v => FlexReport.Enabled = v);
+            S("Send errors to FlexLab", "Only FlexLab's own errors, without your project, name or file paths.", FlexReport.Enabled, v => FlexReport.Enabled = v);
             S("Dictation through Groq", FlexDictation.MicDenied ? "Off: Unity got no sound from the microphone, so Chrome is used. On tries again." : "Voice typing in FlexLab AI through Groq; off uses Chrome.",
               FlexDictation.GroqOn && !FlexDictation.MicDenied, v => FlexDictation.GroqOn = v);
             if (FlexDictation.GroqOn && !FlexDictation.MicDenied)
@@ -586,6 +586,7 @@ namespace FlexLab.Live
                 if (gk != FlexDictation.GroqKey) FlexDictation.GroqKey = gk;
                 y += 56;
             }
+            y = FlexSetupPanel.Extras(x + 6, y + 4, cw - 12);   // optional parts: your other Claude Code, Unity CLI
             return y + 6;
         }
 

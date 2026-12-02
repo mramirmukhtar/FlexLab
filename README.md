@@ -17,10 +17,9 @@ Keep the Unity window in front while it installs.
 1. Unity → Window → Package Manager → **+** → *Add package from git URL* → `https://github.com/mramirmukhtar/FlexLab.git` → Add.
    The **FlexLab** menu appears. (Unity downloads it with git: on Windows git must be installed — it usually is.)
 2. If FlexLab AI isn't connected to your Claude Code yet, the FlexLab window says so: **Copy the prompt**, paste it into your
-   Claude Code — it connects itself. Then **Sign in** if needed. The rest is in **FlexLab → Setup**, optional parts under *Optional*:
-   - **FlexLab tools in your other Claude Code** → **Connect**: Claude Code in a terminal, VS Code or the Claude app gets FlexLab's
-     tools (`run`, …) in this project, and the rules for agents go into `CLAUDE.local.md` (kept out of git). **Disconnect**
-     removes both. The address stays the same when Unity restarts.
+   Claude Code — it connects itself. Then **Sign in** if needed. Your Claude Code (terminal, VS Code, the Claude app) also gets FlexLab's tools (`run`, …) in this project by itself, and the
+   rules for agents go into `CLAUDE.local.md` (kept out of git); the address stays the same when Unity restarts. Optional parts
+   are at the end of *Advanced* in the FlexLab window:
    - **Unity CLI + com.unity.pipeline** → **Install**: lets the agent change the open scene through Unity's own command line.
 3. FlexLab checks itself once after install; to run it again: FlexLab → **FlexLab** → *Check that everything works* (~15 s).
 
@@ -218,8 +217,7 @@ away); new fields in a `struct`; `[Replicate]`/`[Reconcile]`; Unity/FishNet/.NET
 - **Auto-rollback**: an edit after which the game throws a burst of new errors (30+) in the first 3 s is rolled back automatically (status `ROLLBACK`).
 
 ## For an AI agent
-FlexLab AI passes [AGENT.md](AGENT.md) to Claude Code with every request by itself. For your own Claude Code, FlexLab → Setup →
-*Optional* → **Connect** writes it into the project's `CLAUDE.local.md` (personal, kept out of git) and registers FlexLab's tools; for
+FlexLab AI passes [AGENT.md](AGENT.md) to Claude Code with every request by itself. For your own Claude Code, FlexLab writes it by itself into the project's `CLAUDE.local.md` (personal, kept out of git) and registers FlexLab's tools; for
 Codex copy it there by hand (the team's `CLAUDE.md`/`AGENTS.md` only if everyone uses FlexLab): the agent will know that in Play it's enough to save the file, how to change scene
 objects through the open editor (never the scene file as text), where to look for the result, and what applies only after Play.
 

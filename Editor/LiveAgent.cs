@@ -2202,7 +2202,7 @@ namespace FlexLab.Live
         static readonly string[] Spark = { "·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢" };
         static readonly Regex Took = new(@"^\d+ (s|min \d+ s)$");
         static bool Stopped(LiveAgent.Line l) => l.kind == LiveAgent.Kind.Error && (l.text ?? "").StartsWith("Stopped.");
-        struct Block { public B type; public int a, b; public float h, gap; public bool open, acts; public string key; }
+        struct Block { public B type; public int a, b; public float h, gap; public bool open, acts, done; public string key; }
 
         void Main(Rect r, bool sideOn)
         {
@@ -2252,8 +2252,43 @@ namespace FlexLab.Live
         {
             var ext = Path.GetExtension(path);
             if (!TextExt.Contains(ext) && !ImageExt.Contains(ext) || !File.Exists(path)) return false;
-            previewPath = path; previewLine = line; previewFor = null; Repaint(); return true;
+            previewPath = path; previewLine = line; previewFor = null; picZoom = 1; picPan = Vector2.zero; Repaint(); return true;
         }
+        // the picture in the pane: 1 = fits the pane; the wheel zooms around the cursor, dragging moves it when zoomed in,
+        // a double click switches between fit and 2×
+        float picZoom = 1; Vector2 picPan; bool picDragging;
+        void ZoomBy(float k, Vector2 at, Rect ir)
+        {
+            var nz = Mathf.Clamp(picZoom * k, 1, 8); k = nz / picZoom;
+            picPan = (picPan - (at - ir.center)) * k + (at - ir.center);   // the point under the cursor stays put
+            picZoom = nz; if (picZoom <= 1.001f) picPan = Vector2.zero; Repaint();
+        }
+        void ZoomPicture(Rect ir, Event e)
+        {
+            if (!previewTex) return;
+            float fit = Mathf.Min(ir.width / previewTex.width, ir.height / previewTex.height);
+            var size = new Vector2(previewTex.width, previewTex.height) * fit * picZoom;
+            // keep the picture covering the pane where it can (no running off into empty space)
+            float mx = Mathf.Max(0, (size.x - ir.width) / 2), my = Mathf.Max(0, (size.y - ir.height) / 2);
+            picPan = new Vector2(Mathf.Clamp(picPan.x, -mx, mx), Mathf.Clamp(picPan.y, -my, my));
+            var dr = new Rect(ir.center + picPan - size / 2, size);
+            GUI.BeginClip(ir);
+            GUI.DrawTexture(new Rect(dr.x - ir.x, dr.y - ir.y, dr.width, dr.height), previewTex, ScaleMode.StretchToFill);
+            GUI.EndClip();
+            bool over = ir.Contains(e.mousePosition);
+            if (over && e.type == EventType.ScrollWheel) { ZoomBy(e.delta.y > 0 ? 1 / 1.15f : 1.15f, e.mousePosition, ir); e.Use(); return; }
+            if (over && e.type == EventType.MouseDown && e.button == 0 && e.clickCount == 2) { if (picZoom > 1.01f) { picZoom = 1; picPan = Vector2.zero; } else ZoomBy(2, e.mousePosition, ir); e.Use(); return; }
+            if (picZoom > 1.001f)
+            {   // zoomed in: dragging moves the picture (zoomed out, dragging takes the file out as before)
+                EditorGUIUtility.AddCursorRect(ir, MouseCursor.Pan);
+                if (over && e.type == EventType.MouseDown && e.button == 0) { picDragging = true; e.Use(); }
+                else if (picDragging && e.type == EventType.MouseDrag) { picPan += e.delta; e.Use(); Repaint(); }
+                else if (picDragging && e.rawType == EventType.MouseUp) { picDragging = false; e.Use(); }
+                if (e.type == EventType.ContextClick || e.type == EventType.MouseDown && e.button == 1) Picture(ir, previewPath);
+            }
+            else Picture(ir, previewPath);   // drag it out, right click to copy
+        }
+
         void PreviewPane(Rect r)
         {
             var e = Event.current;
@@ -2278,9 +2313,19 @@ namespace FlexLab.Live
             if (ImageExt.Contains(ext))
             {
                 if (previewFor != previewPath) { previewFor = previewPath; previewTex = new Texture2D(2, 2); try { previewTex.LoadImage(File.ReadAllBytes(previewPath)); } catch { } }
-                var ir = new Rect(body.x + 12, body.y + 12, body.width - 24, body.height - 24);
-                if (previewTex) GUI.DrawTexture(ir, previewTex, ScaleMode.ScaleToFit);
-                Picture(ir, previewPath);   // drag it out, right click to copy
+                var ir = new Rect(body.x + 12, body.y + 12, body.width - 24, body.height - 24 - 44);
+                ZoomPicture(ir, e);
+                // the bar under the picture: back to the chat, zoom out / in, fit
+                const float Bh = 30; float by = body.yMax - Bh - 8;
+                float pw = PillWidth("← Back to chat", 22);
+                if (Pill(new Rect(body.x + 12, by, pw, Bh), "← Back to chat", false)) { previewPath = null; previewTex = null; Repaint(); return; }
+                var zr = new Rect(body.xMax - 12 - 150, by, 150, Bh);
+                Box(zr, field, 8);
+                var zs = new GUIStyle(sChip) { alignment = TextAnchor.MiddleCenter, fontSize = 15 };
+                if (GUI.Button(new Rect(zr.x, zr.y, 34, Bh), new GUIContent("−", "Zoom out"), zs)) ZoomBy(1 / 1.5f, ir.center, ir);
+                GUI.Label(new Rect(zr.x + 34, zr.y, 48, Bh), Mathf.RoundToInt(picZoom * 100) + "%", new GUIStyle(sChip) { alignment = TextAnchor.MiddleCenter, fontSize = 12 });
+                if (GUI.Button(new Rect(zr.x + 82, zr.y, 34, Bh), new GUIContent("+", "Zoom in (or the wheel over the picture)"), zs)) ZoomBy(1.5f, ir.center, ir);
+                if (GUI.Button(new Rect(zr.x + 116, zr.y, 34, Bh), new GUIContent("Fit", "Back to the whole picture (or double click it)"), new GUIStyle(zs) { fontSize = 12 })) { picZoom = 1; picPan = Vector2.zero; }
                 return;
             }
             // the text, read again when the file changes on disk (the agent edits it while you look)
@@ -2386,7 +2431,8 @@ namespace FlexLab.Live
                     // a long run of them shows its last rows and one line for the earlier ones
                     int j = i; while (j + 1 < lines.Count && IsStep(lines[j + 1])) j++;
                     var key = chat.id + ":" + i; bool open = expanded.Contains(key);
-                    blocks.Add(new Block { type = B.Steps, a = i, b = j, key = key, open = open, h = StepsH(chat.id, lines, StepsFrom(i, j, open), j, cw), gap = 8 });
+                    bool done = j + 1 < lines.Count;   // the agent went on after these steps: they fold into one line, like Claude Code
+                    blocks.Add(new Block { type = B.Steps, a = i, b = j, key = key, open = open, done = done, h = StepsH(chat.id, lines, i, StepsFrom(i, j, open, done), j, open, done, cw), gap = 8 });
                     i = j; continue;
                 }
                 switch (l.kind)
@@ -2927,12 +2973,13 @@ namespace FlexLab.Live
         }
 
         /// The first row a run of steps shows: all of them when there are few or it was opened, else the last six.
-        static int StepsFrom(int a, int b, bool open) => open || b - a + 1 <= 8 ? a : b - 5;
+        static int StepsFrom(int a, int b, bool open, bool done) => open ? a : done ? b + 1 : b - a + 1 <= 8 ? a : b - 5;
+        /// The one line above a run of steps: when some are folded, or an open run that can fold again.
+        static bool StepsHead(int a, int b, int from, bool open, bool done) => from > a || open && (done || b - a + 1 > 8);
 
-        float StepsH(string chatId, List<LiveAgent.Line> lines, int from, int to, float w)
+        float StepsH(string chatId, List<LiveAgent.Line> lines, int a, int from, int to, bool open, bool done, float w)
         {
-            int a = from; while (a > 0 && IsStep(lines[a - 1])) a--;   // the run's first step
-            float h = to - a + 1 > 8 ? StepRow : 0;
+            float h = StepsHead(a, to, from, open, done) ? StepRow : 0;
             if (from > a) h += ShotsH(HiddenShots(lines, a, from));   // folded steps' pictures stay in sight
             for (int i = from; i <= to; i++)
             {
@@ -3002,14 +3049,14 @@ namespace FlexLab.Live
         void Steps(Rect r, Block b, List<LiveAgent.Line> lines, bool live)
         {
             var e = Event.current; var chatId = Chat.id;
-            int from = StepsFrom(b.a, b.b, b.open);
+            int from = StepsFrom(b.a, b.b, b.open, b.done);
             float y = r.y;
-            if (from > b.a || b.open && b.b - b.a + 1 > 8)
+            if (StepsHead(b.a, b.b, from, b.open, b.done))
             {   // a long run: one line for its earlier steps (what they were), click to show them all
                 var head = new Rect(r.x, y, r.width, StepRow);
                 bool hov = Over(head);
                 var st = new GUIStyle(sStep) { fontSize = 12, normal = { textColor = hov ? text : muted } };
-                var sum = b.open ? "Show fewer steps" : $"{from - b.a} earlier steps · " + char.ToLowerInvariant(StepSummary(lines, b.a, from - 1)[0]) + StepSummary(lines, b.a, from - 1).Substring(1);
+                var sum = b.open ? "Show fewer steps" : (from > b.b ? (from - b.a == 1 ? "1 step · " : $"{from - b.a} steps · ") : $"{from - b.a} earlier steps · ") + char.ToLowerInvariant(StepSummary(lines, b.a, from - 1)[0]) + StepSummary(lines, b.a, from - 1).Substring(1);
                 float sw = Mathf.Min(st.CalcSize(new GUIContent(sum)).x, head.width - 30);
                 GUI.Label(new Rect(head.x + 18, head.y, sw, head.height), Fit(sum, st, sw), st);
                 float hx = head.x + 18 + sw;
@@ -3033,7 +3080,7 @@ namespace FlexLab.Live
                 if (e.type == EventType.MouseDown && e.button == 0 && hov) { if (!expanded.Remove(b.key)) expanded.Add(b.key); e.Use(); Repaint(); }
                 if (!b.open) { y += StepRow; y += Shots(new Rect(r.x + 18, y, r.width - 18, 0), HiddenShots(lines, b.a, from)); }
             }
-            if (b.open && b.b - b.a + 1 > 8) y += StepRow;
+            if (StepsHead(b.a, b.b, from, b.open, b.done) && b.open) y += StepRow;
             float t = (float)EditorApplication.timeSinceStartup;
             for (int i = from; i <= b.b; i++)
             {
@@ -3055,7 +3102,7 @@ namespace FlexLab.Live
                 else if (l.tool == "Bash" && !string.IsNullOrEmpty(l.detail) && !(l.text ?? "").StartsWith("checks")) extra = l.detail.TrimStart('$', ' ').Split('\n')[0];
                 else if (StepKind(l) == "check" && !string.IsNullOrEmpty(l.result)) extra = l.result.Split('\n').Select(x => x.Trim()).FirstOrDefault(x => x.Length > 0);   // what the check found
                 float lw = Mathf.Min(ls.CalcSize(new GUIContent(label)).x, room);
-                GUI.Label(new Rect(x, row.y, lw, StepRow), new GUIContent(Fit(label, ls, lw), rt), ls);
+                var fl = Fit(label, ls, lw); GUI.Label(new Rect(x, row.y, lw, StepRow), new GUIContent(fl, fl != label ? label : ""), ls);   // a hint only when the name is cut
                 x += lw + 8;
                 if (failed)
                 {   // a failed step says so beside its name (its row opens to the error)

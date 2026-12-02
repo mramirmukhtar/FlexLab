@@ -21,7 +21,7 @@ unless the person asks.
 4. **Unity CLI** (`unity --version`; also looks in `~/.unity/bin`). Missing → install it:
    macOS `curl -fsSL https://unity.com/install.sh | bash`, Windows PowerShell `irm https://unity.com/install.ps1 | iex`.
 5. **Rules and tools for the person's own Claude Code**: FlexLab AI passes the rules by itself. For the person's Claude Code in
-   a terminal, VS Code or the Claude app: FlexLab → Setup → *Optional* → **Connect** (after step 6). It registers FlexLab's tools
+   a terminal, VS Code or the Claude app FlexLab does it by itself once Unity has the project open (after step 6): it registers its tools
    (`claude mcp add --transport http --scope local flexlab http://127.0.0.1:<port>/mcp/<token>`, a stable address per project) and
    writes `AGENT.md` (from `## Objects in the scene` on) into **`CLAUDE.local.md`**, kept out of git via `.git/info/exclude`.
    Never into `CLAUDE.md` / `AGENTS.md` or a committed `.mcp.json`: the address carries a secret token.
@@ -32,7 +32,7 @@ unless the person asks.
    read `Library/FlexLabLive/selfcheck.txt` (about 15 s) — it must say `RESULT: everything works`.
 7. Tell the person:
    - **FlexLab → FlexLab** opens the FlexLab window: if something is missing on this computer it shows a short checklist with a
-     button per item (also in **FlexLab → Setup**). Then "Check that everything works", then **FlexLab AI** — the agent window
+     button per item. Then "Check that everything works", then **FlexLab AI** — the agent window
      next to the Inspector (the Claude Code they already have, signed in to their own Claude subscription).
    - The same window: status, "Save to git" (or the commit button at the top of FlexLab AI), the team room (one person opens a room, the others join by its address and key),
      voice chat in the room, settings.

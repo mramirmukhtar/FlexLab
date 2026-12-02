@@ -1,5 +1,11 @@
 # What's new in FlexLab
 
+## 0.6.43 — 2026-12-02
+- No separate FlexLab → Setup window: what's missing shows in the FlexLab window, and the optional parts (using Unity from your other Claude Code, Unity CLI) are at the end of Advanced.
+- Your Claude Code (VS Code, a terminal, the Claude app) gets FlexLab's tools in the project by itself — no button.
+- Steps fold into one line ("5 steps · ran 3 commands ›") once the agent moves on.
+- A picture beside the chat zooms: the wheel, + / −, double click; drag to move it when zoomed; **Back to chat** at the bottom.
+
 ## 0.6.42 — 2026-12-02
 - **Mode** in the chat, next to the model, as in the Claude app: **Auto** (recommended), **Manual**, **Accept edits**, **Plan** (a card with the plan: Start, or tell it what to change), **Bypass permissions**.
 - Dictation: what it is hearing shows grey in the input and turns white when you stop or send.

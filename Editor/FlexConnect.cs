@@ -21,7 +21,7 @@ namespace FlexLab.Live
         public const string Name = "flexlab";
         const int Low = 47000, Range = 2000;
         static string File => Path.Combine("Library", "FlexLabLive", "mcp.json");
-        const string Begin = "<!-- FlexLab rules: begin (FlexLab writes this block; Disconnect in FlexLab → Setup removes it) -->";
+        const string Begin = "<!-- FlexLab rules: begin (FlexLab writes this block; Disconnect in FlexLab → Settings removes it) -->";
         const string End = "<!-- FlexLab rules: end -->";
         public static event Action Changed;
         public static int Port { get; private set; }
@@ -72,6 +72,18 @@ namespace FlexLab.Live
                 if ((int?)j["registeredPort"] != port || (string)j["registeredToken"] != token) { Debug.Log("[flexlab] FlexLab tools moved to port " + port + ": registering them again"); Connect(); }
                 else EditorApplication.delayCall += () => { try { WriteRules(); } catch { } };   // keeps the rules the same as this FlexLab version's
             }
+            else if (j["auto"] == null && !Application.isBatchMode)
+                EditorApplication.delayCall += () => Auto("FlexLab started");   // once per project: no button to press
+        }
+
+        /// The person's Claude Code (any: VS Code, a terminal, the Claude app) gets FlexLab's tools in this project by itself —
+        /// tried once per project, and again when their Claude Code connects itself to FlexLab (the connect prompt).
+        public static void Auto(string why)
+        {
+            if (Busy || Connected || Url == null || LiveAgent.ClaudePath.Length == 0) return;
+            var j = Read(); j["auto"] = true; Write(j);
+            Debug.Log("[flexlab] " + why + ": giving your Claude Code FlexLab's tools in this project");
+            Connect();
         }
 
         /// Register FlexLab's tools with the person's Claude Code for this project, and the rules into CLAUDE.local.md.

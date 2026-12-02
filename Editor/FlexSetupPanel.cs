@@ -7,7 +7,7 @@ using static FlexLab.Live.FlexUI;
 namespace FlexLab.Live
 {
     /// The setup checklist (FlexSetup's rows), showing only what is missing: in the FlexLab window while something required is
-    /// missing, and in FlexLab → Setup. The optional rows sit under a small "Optional" fold.
+    /// missing (its optional rows under a small "Optional" fold). The optional parts also sit at the end of the window's Settings.
     public static class FlexSetupPanel
     {
         static bool showOptional;
@@ -27,7 +27,7 @@ namespace FlexLab.Live
         // a row shows only while its thing is missing (or being worked on); "FlexLab tools in your other Claude Code" is a
         // switch, so it always shows under Optional (Connect / Disconnect)
         static List<FlexSetup.Row> Required() => FlexSetup.Rows().Where(r => r.required && (r.known == true && !r.ok || r.busy)).ToList();
-        static List<FlexSetup.Row> Optional() => FlexSetup.Rows().Where(r => !r.required && (!r.ok || r.busy || r.id == "connect")).ToList();
+        static List<FlexSetup.Row> Optional() => FlexSetup.Rows().Where(r => !r.required && r.id != "connect" && (!r.ok || r.busy)).ToList();   // the tools for your Claude Code connect by themselves
 
         public static float Height(float cw)
         {
@@ -56,6 +56,14 @@ namespace FlexLab.Live
             y += 30;
             if (!showOptional) return;
             foreach (var row in opt) { var h = RowHeight(row, w); DrawRow(new Rect(x, y, w, h), row); y += h; }
+        }
+
+        /// At the end of Settings in the FlexLab window: the optional parts (your other Claude Code, Unity CLI, git if missing).
+        public static float Extras(float x, float y, float cw)
+        {
+            Init();
+            foreach (var row in Optional()) { var h = RowHeight(row, cw); DrawRow(new Rect(x, y, cw, h), row); y += h; }
+            return y;
         }
 
         static GUIStyle Mono => new(sSideSub) { fontSize = 11, wordWrap = false, normal = { textColor = muted } };
@@ -133,23 +141,4 @@ namespace FlexLab.Live
         }
     }
 
-    /// FlexLab → Setup: the checklist at any time (what's missing, and the optional parts).
-    public class FlexSetupWindow : EditorWindow
-    {
-        Vector2 scroll;
-        [MenuItem("FlexLab/Setup", false, 1)]
-        public static void Open() { var w = GetWindow<FlexSetupWindow>("FlexLab Setup"); w.minSize = new Vector2(360, 260); FlexSetup.Refresh(); }
-        void OnEnable() { FlexSetup.Changed += Repaint; wantsMouseMove = true; }
-        void OnDisable() => FlexSetup.Changed -= Repaint;
-        void OnGUI()
-        {
-            Init();
-            Box(new Rect(0, 0, position.width, position.height), bg, 0);
-            float cw = position.width - 28, h = FlexSetupPanel.Height(cw);
-            scroll = GUI.BeginScrollView(new Rect(0, 0, position.width, position.height), scroll, new Rect(0, 0, position.width - 16, h + 24));
-            FlexSetupPanel.Body(new Rect(12, 12, cw, h));
-            GUI.EndScrollView();
-            if (Event.current.type == EventType.MouseMove) Repaint();
-        }
-    }
 }

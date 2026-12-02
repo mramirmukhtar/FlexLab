@@ -220,10 +220,10 @@ namespace FlexLab.Live
             li.busy = pollWhat == "login";
             yield return li;
 
-            var mc = R("connect"); mc.title = "FlexLab tools in your other Claude Code"; mc.required = false; mc.known = true;
-            mc.what = "Claude Code in a terminal, VS Code or the Claude app can use FlexLab's tools in this project.";
+            var mc = R("connect"); mc.title = "Use Unity from your other Claude Code"; mc.required = false; mc.known = true;
+            mc.what = "Not needed for FlexLab AI. Lets Claude Code in VS Code, a terminal or the Claude app run checks in this project's Unity too.";
             mc.ok = FlexConnect.Connected; mc.busy = FlexConnect.Busy;
-            mc.detail = FlexConnect.Note.Length > 0 ? FlexConnect.Note : mc.ok ? "connected: start Claude Code in this project's folder" : "not connected";
+            mc.detail = FlexConnect.Note.Length > 0 ? FlexConnect.Note : mc.ok ? "on: start Claude Code in this project's folder" : "off";
             mc.button = !cc.ok ? null : mc.ok ? "Disconnect" : "Connect";
             mc.click = mc.ok ? FlexConnect.Disconnect : FlexConnect.Connect;
             yield return mc;
@@ -465,14 +465,14 @@ namespace FlexLab.Live
             var l = new List<(bool, string)>();
             var claude = LiveAgent.ClaudePath;
             if (claude.Length == 0) claude = ClaudeFind.Search(true).path ?? "";   // the shells too (this runs off the main thread)
-            if (claude.Length == 0) l.Add((false, "Claude Code: not found on this computer (FlexLab → Setup: Look again, or Choose claude…)"));
+            if (claude.Length == 0) l.Add((false, "Claude Code: not found on this computer (FlexLab window: Look again, or Choose claude…)"));
             else
             {
                 var (c, v) = Exec(claude, new[] { "--version" }, 20000);
                 l.Add((c == 0, "Claude Code " + (c == 0 ? LastLine(v) : "found but doesn't start: " + LastLine(v)) + " — " + claude));
                 var (c2, o2) = Exec(claude, new[] { "auth", "status" }, 20000);
                 var m = Regex.Match(o2, "\"loggedIn\"\\s*:\\s*(true|false)");
-                l.Add(m.Success ? (m.Groups[1].Value == "true", m.Groups[1].Value == "true" ? "signed in to Claude" : "not signed in to Claude (FlexLab → Setup → Sign in)")
+                l.Add(m.Success ? (m.Groups[1].Value == "true", m.Groups[1].Value == "true" ? "signed in to Claude" : "not signed in to Claude (FlexLab window → Sign in)")
                                 : (false, "signed in to Claude: couldn't tell (" + LastLine(o2) + ")"));
             }
             var url = FlexConnect.Url;

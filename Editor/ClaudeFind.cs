@@ -82,6 +82,7 @@ namespace FlexLab.Live
                 if (path == chosen && File.Exists(path)) return;
                 Debug.Log("[live] your Claude Code connected FlexLab: " + path);
                 Use(path);   // checked with --version, then remembered like a chosen file
+                EditorApplication.delayCall += () => FlexConnect.Auto("your Claude Code connected");   // and it gets FlexLab's tools in this project
             }
             catch (Exception e) { Debug.LogWarning("[live] couldn't read " + HintFile + ": " + e.Message); }
         }
