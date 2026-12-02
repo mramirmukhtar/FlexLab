@@ -688,6 +688,9 @@ namespace FlexLab.Live
             // the Play FlexLab AI entered stands paused between its checks (no game running while the model thinks): a check resumes it
             await Main(() => { if (EditorApplication.isPlaying && EditorApplication.isPaused && SessionState.GetBool(PausedKey, false)) { EditorApplication.isPaused = false; SessionState.SetBool(PausedKey, false); } return true; });
             var run = await Main(() => HotReload.RunAsync(code, fresh, checkName));
+            // a check that stops ticking (Unity lost it) must never hold the one-check lock for good: the next run would wait forever
+            if (await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(200))) != run)
+                await Main(() => HotReload.DropCheck("ERROR the check stopped answering after 200 s — dropped it; run it again"));
             var check = await run;
             await Main(() =>
             {

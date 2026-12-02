@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.47 — 2026-12-02
+- FlexLab AI no longer hangs on "Checks in the game…" when you stop Play during its check: the check ends, the agent is told, and it reads your new messages.
+
 ## 0.6.46 — 2026-12-02
 - Several chats at once stay out of each other's way in the scene too: if a chat changes an object another chat is working on, its change is undone, it finishes the rest, and it goes on by itself once that chat is done.
 - A chat's commit takes only the files that chat changed.

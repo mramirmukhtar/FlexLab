@@ -77,7 +77,7 @@ namespace FlexLab.Live.Hot
             {
                 if (s == PlayModeStateChange.ExitingEditMode && Enabled) BackupScenes();
                 if (s == PlayModeStateChange.EnteredPlayMode) { RestoreOptions(); Begin(); HotState.BeginRestore(); }
-                else if (s == PlayModeStateChange.ExitingPlayMode) { HotKeep.Exiting(); End(); named.Clear(); namedOrder.Clear(); sinceRun.Clear(); }
+                else if (s == PlayModeStateChange.ExitingPlayMode) { DropCheck("ERROR Play ended during the check — it did not finish"); HotKeep.Exiting(); End(); named.Clear(); namedOrder.Clear(); sinceRun.Clear(); }
                 else if (s == PlayModeStateChange.EnteredEditMode && SessionState.GetBool(ReenterKey, false))
                 {
                     // Unity compiles the scripts changed in Play now; enter Play after compiling (or after 2 s if there's nothing to compile).
@@ -624,10 +624,19 @@ namespace FlexLab.Live.Hot
         /// For commands (unity command flexlab run): run C# lines in the game and wait for the result.
         /// fresh: the scene is put back to the savepoint first (Hot.Save; the first fresh run takes it). name: the check is kept under
         /// this name for this Play, for RecheckAsync.
+        /// Ends the check in progress with this answer (Play ended under it, or it hung): whoever waits for it goes on.
+        internal static bool DropCheck(string why)
+        {
+            if (running == null && runTcs == null) return false;
+            running = null; waitToken = null;
+            try { global::Hot.PutBack(); } catch { }
+            var tcs = runTcs; runTcs = null; tcs?.TrySetResult(why);
+            return true;
+        }
+
         public static System.Threading.Tasks.Task<string> RunAsync(string code, bool fresh = false, string name = null)
         {
-            if ((running != null || runTcs != null) && EditorApplication.timeSinceStartup - runStarted > 150)
-            { running = null; waitToken = null; global::Hot.PutBack(); runTcs?.TrySetResult("ERROR the previous check hung — dropped it"); runTcs = null; }   // never stuck for good
+            if ((running != null || runTcs != null) && EditorApplication.timeSinceStartup - runStarted > 150) DropCheck("ERROR the previous check hung — dropped it");   // never stuck for good
             if (running != null || runTcs != null) return System.Threading.Tasks.Task.FromResult("ERROR another check is already running");
             runTcs = new System.Threading.Tasks.TaskCompletionSource<string>();
             nextFresh = fresh; nextName = string.IsNullOrWhiteSpace(name) ? null : name.Trim();
