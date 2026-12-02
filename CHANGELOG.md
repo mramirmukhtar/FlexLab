@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.30 — 2026-12-02
+- Question cards work like Claude Code's: every option shows in full, and the last row takes your own answer (type it, press Enter).
+
 ## 0.6.29 — 2026-12-02
 - Chats follow your git branch: each chat remembers the branch it was started on, the list shows the current branch's chats, and switching branches opens that branch's chat. Other branches' chats wait under "Other branches" at the bottom of the list.
 

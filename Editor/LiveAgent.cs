@@ -2267,7 +2267,13 @@ namespace FlexLab.Live
             var opts = Regex.Matches(m.Groups[2].Value, @"(?m)^\s*\d+[.)]\s*(.+?)\s*$").Cast<Match>().Select(x => x.Groups[1].Value).Where(x => x.Length > 0).ToList();
             return (t.Substring(0, m.Index).TrimEnd(), m.Groups[1].Value.Trim(), opts);
         }
-        float CardH(string q, List<string> opts, float w) => 14 + new GUIStyle(sText) { fontStyle = FontStyle.Bold }.CalcHeight(new GUIContent(q), w - 24) + 8 + opts.Count * 32 + 8;
+        // like Claude Code's: every option in full (wrapped, not cut), and a last row to type your own answer
+        GUIStyle OptStyle => new GUIStyle(sChip) { fontSize = 12, wordWrap = true, alignment = TextAnchor.MiddleLeft };
+        float OptH(string o, float w) => Mathf.Max(28, OptStyle.CalcHeight(new GUIContent(o), w - 16 - 38) + 10);
+        const float OtherH = 32;
+        float CardH(string q, List<string> opts, float w) => 14 + new GUIStyle(sText) { fontStyle = FontStyle.Bold }.CalcHeight(new GUIContent(q), w - 24) + 8
+            + opts.Sum(o => OptH(o, w) + 4) + OtherH + 4 + 8;
+        readonly Dictionary<string, string> otherAnswer = new();   // what the person types in a card's last row, per chat
         /// The answer goes to the card's own chat (not whichever chat was opened last) and the agent goes on from it.
         void Card(Rect r, string q, List<string> opts, bool live, LiveAgent.Chat chat)
         {
@@ -2278,15 +2284,36 @@ namespace FlexLab.Live
             float y = r.y + 10 + qh + 8;
             for (int i = 0; i < opts.Count; i++)
             {
-                var o = opts[i]; var b = new Rect(r.x + 8, y, r.width - 16, 28);
+                var o = opts[i]; float oh = OptH(o, r.width); var b = new Rect(r.x + 8, y, r.width - 16, oh);
                 bool hov = live && Over(b), rec = o.ToLowerInvariant().Contains("(recommended)");
                 Box(b, hov ? sel : rec && live ? new Color(accent.r, accent.g, accent.b, 0.14f) : hover, 8);
-                var os = new GUIStyle(sChip) { fontSize = 12, normal = { textColor = live ? (hov ? text : rec ? accent : text) : faint } };
-                GUI.Label(new Rect(b.x + 10, b.y, 22, b.height), (i + 1) + ".", os);
-                GUI.Label(new Rect(b.x + 30, b.y, b.width - 38, b.height), Fit(o, os, b.width - 38), os);
+                var os = new GUIStyle(OptStyle) { normal = { textColor = live ? (hov ? text : rec ? accent : text) : faint } };
+                GUI.Label(new Rect(b.x + 10, b.y, 22, Mathf.Min(28, b.height)), (i + 1) + ".", new GUIStyle(os) { wordWrap = false });
+                GUI.Label(new Rect(b.x + 30, b.y, b.width - 38, b.height), o, os);
                 if (live && GUI.Button(b, GUIContent.none, GUIStyle.none)) { LiveAgent.Ask(chat, o.Replace("(recommended)", "").Trim()); stick = true; GUIUtility.ExitGUI(); }
-                y += 32;
+                y += oh + 4;
             }
+            // the last row: your own answer (Enter sends it to this card's chat)
+            var fr = new Rect(r.x + 8, y, r.width - 16, OtherH - 4);
+            Box(fr, hover, 8);
+            var fs = new GUIStyle(sChip) { fontSize = 12, normal = { textColor = live ? text : faint } };
+            GUI.Label(new Rect(fr.x + 10, fr.y, 22, fr.height), (opts.Count + 1) + ".", fs);
+            var ctl = "FlexLabCardOther:" + chat?.id;
+            otherAnswer.TryGetValue(ctl, out var typed); typed ??= "";
+            var tr = new Rect(fr.x + 30, fr.y + 3, fr.width - 38, fr.height - 6);
+            if (!live) { GUI.Label(tr, "Something else", new GUIStyle(fs) { normal = { textColor = faint } }); return; }
+            var e = Event.current;
+            bool focused = GUI.GetNameOfFocusedControl() == ctl;
+            if (focused && e.type == EventType.KeyDown && (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter) && !e.shift && typed.Trim().Length > 0)
+            {
+                otherAnswer.Remove(ctl); GUI.FocusControl(null); e.Use();
+                LiveAgent.Ask(chat, typed.Trim()); stick = true; GUIUtility.ExitGUI();
+            }
+            GUI.SetNextControlName(ctl);
+            var ts = new GUIStyle(fs) { normal = { background = null, textColor = text }, focused = { background = null, textColor = text }, hover = { background = null, textColor = text } };
+            typed = GUI.TextField(tr, typed, ts);
+            otherAnswer[ctl] = typed;
+            if (typed.Length == 0 && !focused) GUI.Label(tr, "Something else — type your answer, Enter sends", new GUIStyle(fs) { normal = { textColor = faint } });
         }
 
         // ── "needs your input": a chat whose agent ended with a question card, or a permission card waits. Until the chat is
