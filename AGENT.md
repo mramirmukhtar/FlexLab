@@ -90,5 +90,9 @@ Play, RESTART, start-up code) · `network` (FishNet) · `team` (a FlexLab room) 
 (without the Unity CLI) · `other-programs` (Blender, ffmpeg).
 
 ## Saving to git
-- When asked ("commit", "save"): `unity command flexlab commit --project-path . --message '<short message>'` — a local commit, works in Play
-  (in a room only the host can). **Never `git push`.** No `Co-Authored-By` / Claude / AI lines in commit messages.
+- **Never commit on your own.** Commit only when the person asks — and not before they have seen it work: when one message asks for
+  the work *and* a commit, do the work, say what to check, and end with `QUESTION: Commit now?` (1. Yes, one commit per task
+  (recommended) 2. Not yet). They may also commit with FlexLab's own Commit button.
+- **One commit per task**, never everything in one: `unity command flexlab commit --project-path . --message '<what this task did>'
+  --files 'Assets/A.cs,Assets/B.prefab'` — only that task's files (their `.meta` go along); the next task, the next commit. A local
+  commit, works in Play (in a room only the host can). **Never `git push`.** No `Co-Authored-By` / Claude / AI lines in messages.

@@ -2,6 +2,7 @@
 // Only present when the project has com.unity.pipeline. The agent gets the result right away, without polling files.
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using FlexLab.Live.Hot;
 using Unity.Pipeline.Commands;
@@ -100,9 +101,12 @@ namespace FlexLab.Live.Pipeline
 
         [CliGroupCommand(Group, "FlexLab: save everything to git — a local commit (never a push); works in Play too (what is done in the game is committed once more after Play); in a room only the host can", Effect = CommandEffect.Destructive)]
         internal static async Task<ExitCode> Commit(CommandContext cmd,
-            [CliArg("message", "Commit message (default: a short list of what changed)")] string message = "")
+            [CliArg("message", "Commit message (default: a short list of what changed)")] string message = "",
+            [CliArg("files", "Only these paths, comma-separated (one task's files; their .meta go along) — default: everything")] string files = "")
         {
-            FlexGit.Save(string.IsNullOrWhiteSpace(message) ? null : message);
+            var only = string.IsNullOrWhiteSpace(files) ? null : files.Split(',').Select(f => f.Trim().Replace('\\', '/')).Where(f => f.Length > 0)
+                .SelectMany(f => f.EndsWith(".meta") || !(File.Exists(f + ".meta") || !File.Exists(f) && f.StartsWith("Assets/")) ? new[] { f } : new[] { f, f + ".meta" }).Distinct().ToList();
+            FlexGit.Save(string.IsNullOrWhiteSpace(message) ? null : message, only);
             var t0 = EditorApplication.timeSinceStartup;
             await Task.Delay(300);
             while (FlexGit.Busy && EditorApplication.timeSinceStartup - t0 < 180) await Task.Delay(200);

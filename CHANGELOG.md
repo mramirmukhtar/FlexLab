@@ -1,5 +1,9 @@
 # What's new in FlexLab
 
+## 0.6.45 — 2026-12-02
+- The agent doesn't commit on its own. If you ask for work and a commit together, it does the work, tells you what to check and asks "Commit now?" first.
+- Commits are one per task, not everything in one.
+
 ## 0.6.44 — 2026-12-02
 - The task list above the chat no longer stays at 0/7 when the agent is done: before it finishes, FlexLab has it mark what it did.
 
