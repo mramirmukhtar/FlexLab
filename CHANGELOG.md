@@ -1,5 +1,11 @@
 # What's new in FlexLab
 
+## 0.6.33 — 2026-12-02
+- The commit menu suggests several commits — one per thing done, its name the message — and one button makes them all. No explanations, no message field.
+- Project settings are listed apart and left unticked; FlexLab installed only for you (its line in manifest.json) and Unity's leftovers are never offered.
+- Committing never asks where to save an untitled scene.
+- Softer text contrast. On a narrow window the chat list pushes the chat aside instead of covering it.
+
 ## 0.6.32 — 2026-12-02
 - Unity no longer hangs in a script reload; if it ever does, FlexLab opens the project again by itself, and the chats go on from where they stopped.
 - No more waiting on Unity's dialogs: a test run saves the open scenes first, and a scene the agent changed on disk (git) is opened again by itself.

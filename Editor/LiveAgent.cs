@@ -1947,10 +1947,10 @@ namespace FlexLab.Live
             // over the chat, a press outside the list closes it (decided before the chat draws: the chat's fields take the press)
             bool outside = narrow && p > 0 && e.type == EventType.MouseDown && !sideR.Contains(mouse);
             if (block) e.mousePosition = new Vector2(-100000, -100000);
-            float x = narrow ? 0 : p * sw;
+            float x = p * sw;   // the list pushes the chat aside (a narrow window: the chat slides partly out on the right, not covered)
             wrapW = !narrow && Sliding ? W - sw : 0;
             ChatText.Preview = ShowPreview;
-            var mainR = new Rect(x, 0, W - x, H); Rect prevR = default;
+            var mainR = new Rect(x, 0, narrow ? W : W - x, H); Rect prevR = default;
             if (previewPath != null)
             {   // a file opened from the chat: beside it on a wide window, over it on a narrow one
                 float pw = mainR.width >= 760 ? Mathf.Round(Mathf.Clamp(mainR.width * 0.45f, 340, mainR.width - 420)) : mainR.width;
@@ -1961,7 +1961,7 @@ namespace FlexLab.Live
             else if (previewPath != null) { e.mousePosition = new Vector2(-100000, -100000); PreviewPane(prevR); e.mousePosition = mouse; }
             if (outside) { drawer = false; e.Use(); }
             if (p <= 0) return;
-            if (narrow) Box(new Rect(0, 0, W, H), new Color(0, 0, 0, 0.35f * p), 0);
+            if (narrow) Box(new Rect(sideR.xMax, 0, W - sideR.xMax, H), new Color(0, 0, 0, 0.25f * p), 0);
             Sidebar(sideR, narrow);
             Box(new Rect(sideR.xMax - 1, 0, 1, H), line, 0);
             if (divOn && e.type == EventType.Repaint) Divider(divId, handle, sw, W, H);

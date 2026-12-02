@@ -30,8 +30,8 @@ namespace FlexLab.Live
             bg = d ? Hex("#181818") : Hex("#FAF9F5");
             side = d ? Hex("#1F1F1F") : Hex("#F0EEE6");
             line = d ? Hex("#2E2E2E") : Hex("#E0DDD3");
-            text = d ? Hex("#ECECEC") : Hex("#1F1E1D");
-            muted = d ? Hex("#9B9B9B") : Hex("#6F6C65");
+            text = d ? Hex("#D6D5D2") : Hex("#1F1E1D");   // softer than white on the dark page: easier on the eyes
+            muted = d ? Hex("#8F8E8A") : Hex("#6F6C65");
             faint = d ? Hex("#6B6B6B") : Hex("#A7A399");
             bubble = d ? Hex("#262626") : Hex("#EAE7DD");
             field = d ? Hex("#303030") : Hex("#FFFFFF");

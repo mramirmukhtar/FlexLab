@@ -8,8 +8,8 @@ using static FlexLab.Live.FlexUI;
 
 namespace FlexLab.Live
 {
-    /// The commit button of FlexLab AI: FlexLab AI lists what was done, point by point (all ticked), with a commit message;
-    /// untick what shouldn't go in, Commit — only those files are committed. A local commit, never a push.
+    /// The commit button of FlexLab AI: FlexLab AI splits what was done into points (all ticked) — each point is its own commit, its title the message;
+    /// untick what shouldn't go in, then one button makes the commits. A local commit, never a push.
     /// Works in Play and in a FlexLab room (there only the host commits).
     /// A popup in the FlexLab AI window; in the FlexLab window it opens inline under its buttons (Start / Inline / Stop).
     public class CommitPopup : PopupWindowContent
@@ -20,7 +20,7 @@ namespace FlexLab.Live
         readonly System.Collections.Generic.HashSet<FlexGit.Item> open = new();   // sections showing their files
         FlexGit.Item reveal;   // just opened: scroll so its files are in view
         const float FileRow = 20;
-        static System.Collections.Generic.List<string> Shown(FlexGit.Item it) => it.files.Where(f => !f.EndsWith(".meta")).ToList();
+        static System.Collections.Generic.List<string> Shown(FlexGit.Item it) => it.files.Where(f => !f.EndsWith(".meta") || !it.files.Any(o => o == f.Substring(0, f.Length - 5) || o.StartsWith(f.Substring(0, f.Length - 5) + "/"))).ToList();   // a .meta shows only without its file or folder
         float ListHeight() => plan == null ? 0 : plan.items.Sum(it => Row + (open.Contains(it) ? Shown(it).Count * FileRow + 6 : 0));
 
         const float MaxH = 760; string seenLast = FlexGit.Last;
@@ -143,7 +143,6 @@ namespace FlexLab.Live
             var e = Event.current;
             Box(new Rect(x, y, w, 1), line, 0); y += 10;
             GUI.Label(new Rect(x, y, w, 18), "History", new GUIStyle(sSideSub) { fontSize = 11, fontStyle = FontStyle.Bold });
-            GUI.Label(new Rect(x, y, w, 18), "newest on top", new GUIStyle(sSideSub) { fontSize = 11, alignment = TextAnchor.UpperRight, normal = { textColor = faint } });
             y += 24;
             if (history == null) { GUI.Label(new Rect(x, y, w, 18), "Reading the commits…", new GUIStyle(sSideSub) { fontSize = 11 }); return y + 20; }
             if (history.Count == 0) { GUI.Label(new Rect(x, y, w, 18), "No commits yet.", new GUIStyle(sSideSub) { fontSize = 11 }); return y + 20; }
@@ -187,7 +186,7 @@ namespace FlexLab.Live
                         && EditorUtility.DisplayDialog("Undo this commit?", $"“{h.subject}”\n\nA new commit takes its changes back. Commits made after it stay, and nothing is pushed.", "Undo it", "Cancel"))
                     {
                         var root = Path.GetFullPath("."); var sha = h.sha;
-                        AssetDatabase.SaveAssets(); UnityEditor.SceneManagement.EditorSceneManager.SaveOpenScenes();
+                        AssetDatabase.SaveAssets(); FlexGit.SaveScenes();
                         undoing = Task.Run(() => { var r = Autosave.Git(root, null, "revert --no-edit " + sha); return r.code == 0 ? "Undone: a new commit took “" + h.subject + "” back." : "Couldn't undo it: " + (r.err.Trim().Split('\n').FirstOrDefault() ?? "git failed"); });
                     }
                     var copy = new Rect(undo.xMax + 6, y, PillWidth("Copy id", 24), 26);
@@ -212,36 +211,32 @@ namespace FlexLab.Live
         float Changes(float x, float y, float w, float maxH)
         {
             float top = y;
-            GUI.Label(new Rect(x, y, w, 22), "Commit", new GUIStyle(sTitle) { fontSize = 14 });
-            y += 24;
-            var about = new GUIStyle(sSideSub) { fontSize = 11, wordWrap = true };
-            const string aboutText = "Saves the ticked changes as a git commit on this computer. Nothing is pushed.";
-            float ah = about.CalcHeight(new GUIContent(aboutText), w);
-            GUI.Label(new Rect(x, y, w, ah), aboutText, about);
-            y += ah + 12;
             var dots = new string('.', 1 + (int)(EditorApplication.timeSinceStartup * 3) % 3);
             var say = new GUIStyle(sMuted) { fontSize = 12 };
-            if (!FlexGit.CanSave) { GUI.Label(new Rect(x, y, w, 36), "In a team room only the host commits — one commit for everyone's files.", say); return y + 36; }
-            if (plan == null) { GUI.Label(new Rect(x, y, w, 20), "Reading your changes" + dots, say); return y + 24; }
+            var titleS = new GUIStyle(sTitle) { fontSize = 14 };
+            GUI.Label(new Rect(x, y, w, 22), "Commit", titleS);
+            if (plan != null && plan.items.Count > 0 && naming != null)
+                GUI.Label(new Rect(x + titleS.CalcSize(new GUIContent("Commit")).x + 8, y + 3, 120, 18), "sorting" + dots, new GUIStyle(sSideSub) { fontSize = 11 });
+            if (!FlexGit.CanSave) { GUI.Label(new Rect(x, y + 28, w, 36), "In a team room only the host commits.", say); return y + 64; }
+            if (plan == null) { GUI.Label(new Rect(x, y + 28, w, 20), "Reading changes" + dots, say); return y + 52; }
             if (plan.items.Count == 0)
             {
                 bool done = committed && FlexGit.Last.Length > 0;
-                var t = done ? FlexGit.Last : plan.note.Length > 0 ? plan.note : "Nothing to commit — no changes since the last commit.";
-                GUI.Label(new Rect(x, y, w, 36), t, new GUIStyle(say) { normal = { textColor = done ? green : muted } });
-                return y + 36;
+                var t = done ? FlexGit.Last : plan.note.Length > 0 && plan.note != "nothing to commit" ? plan.note : "Nothing to commit.";
+                GUI.Label(new Rect(x, y + 28, w, 36), t, new GUIStyle(say) { normal = { textColor = done ? green : muted } });
+                return y + 64;
             }
 
-            // "Changes" and Select all
-            int on = plan.items.Count(i => i.on), total = plan.items.Sum(i => Shown(i).Count);
-            GUI.Label(new Rect(x, y, w, 22), naming != null ? "Changes · FlexLab AI is grouping them" + dots : $"Changes · {total} file{(total == 1 ? "" : "s")}", new GUIStyle(sSideSub) { fontSize = 11, alignment = TextAnchor.MiddleLeft });
-            const string allText = "Select all";
-            float aw = sText.CalcSize(new GUIContent(allText)).x + 30;
+            // Select all, on the title's row
+            int on = plan.items.Count(i => i.on);
+            const string allText = "All";
+            float aw = sText.CalcSize(new GUIContent(allText)).x + 40;
             if (Check(new Rect(x + w - aw, y, aw, 22), on == plan.items.Count, allText, null, "Tick or untick every change"))
             { foreach (var i in plan.items) i.on = on != plan.items.Count; touched = true; }
-            y += 28;
+            y += 32;
 
             // the changes: one card per group, its files listed under it
-            float after = 18 + 30 + 10 + 34 + 26;
+            float after = 10 + 34 + 26;
             float listH = Mathf.Max(Row, Mathf.Min(ListHeight(), maxH - (y - top) - after - 12));
             bool scrolls = ListHeight() > listH + 0.5f;   // no scroll view when it all fits (it would eat the outer window's wheel)
             var view = new Rect(0, 0, scrolls ? w - 14 : w, ListHeight());
@@ -291,30 +286,17 @@ namespace FlexLab.Live
             if (scrolls) GUI.EndScrollView(); else GUI.EndGroup();
             y += listH + 6;
 
-            // the message
-            GUI.Label(new Rect(x + 2, y, w, 16), "Message", new GUIStyle(sSideSub) { fontSize = 11 });
-            y += 18;
-            var box = new Rect(x, y, w, 30);
-            Box(box, inlineHost ? bg : field, 8); Frame(box, line, 8);   // inline it sits on a field-coloured card
-            var typed = EditorGUI.TextField(new Rect(box.x + 8, box.y + 6, box.width - 16, 18), message, sInput);
-            if (typed != message) { message = typed; touched = true; }
-            if (message.Length == 0) GUI.Label(new Rect(box.x + 8, box.y + 6, box.width - 16, 18), Fit("What changed (optional)", sHint, box.width - 16), sHint);
-            y += 40;
-
-            // one button: what it commits, in its words
-            on = plan.items.Count(i => i.on);
-            int n = plan.items.Where(i => i.on).Sum(i => Shown(i).Count);
-            var label = FlexGit.Busy ? "Committing…" : n == 0 ? "Nothing ticked" : $"Commit {n} file{(n == 1 ? "" : "s")}";
+            // one button: as many commits as ticked points, each with its title
+            int n = plan.items.Count(i => i.on);
+            var label = FlexGit.Busy ? "Committing…" : n == 0 ? "Nothing ticked" : n == 1 ? "Commit" : $"Make {n} commits";
             var ok = new Rect(x, y, PillWidth(label, 40), 32);
-            if (Pill(ok, label, n > 0, n > 0 ? "Make the commit (nothing is pushed)" : "Tick at least one change", n > 0 && !FlexGit.Busy) && on > 0)
+            if (Pill(ok, label, n > 0, n > 0 ? "One commit per ticked point (nothing is pushed)" : "Tick at least one change", n > 0 && !FlexGit.Busy))
             {
-                var chosen = plan.items.Where(i => i.on).SelectMany(i => i.files).Distinct().ToList();
-                FlexGit.Save(message.Trim().Length > 0 ? message.Trim() : null, chosen);
+                FlexGit.SaveMany(plan.items.Where(i => i.on).Select(i => (FlexGit.IsKind(i.title) ? null : i.title, i.files.Distinct().ToList())).ToList());
                 plan.items.RemoveAll(i => i.on); committed = true;
             }
             y += 38;
             if (FlexGit.Last.Length > 0) { GUI.Label(new Rect(x, y, w, 18), new GUIContent(Fit(FlexGit.Last, sSideSub, w), FlexGit.Last), new GUIStyle(sSideSub) { fontSize = 11 }); y += 20; }
-            if (plan.note.Length > 0) { GUI.Label(new Rect(x, y, w, 18), new GUIContent(Fit(plan.note, sSideSub, w), plan.note), new GUIStyle(sSideSub) { fontSize = 11 }); y += 20; }
             return y;
         }
 
