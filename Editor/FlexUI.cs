@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using UnityEditor;
 using UnityEngine;
@@ -22,6 +23,23 @@ namespace FlexLab.Live
             { st.textColor = c; st.background = null; st.scaledBackgrounds = Array.Empty<Texture2D>(); }
             return s;
         }
+        /// A monospace font of this OS: only fonts that are installed are named — a missing one (Menlo on Windows) made Unity warn on every
+        /// drawn line ("Unable to load font face") and leave text out. null: none found, the editor's own font is used.
+        public static Font MonoFont(int size)
+        {
+            if (monoFonts.TryGetValue(size, out var f) && f) return f;
+            if (monoNames == null)
+            {
+                var have = new HashSet<string>(Font.GetOSInstalledFontNames(), StringComparer.OrdinalIgnoreCase);
+                monoNames = new[] { "Menlo", "SF Mono", "Cascadia Mono", "Consolas", "Lucida Console", "DejaVu Sans Mono", "Liberation Mono", "Courier New" }
+                    .Where(have.Contains).ToArray();
+            }
+            if (monoNames.Length == 0) return null;
+            f = Font.CreateDynamicFontFromOSFont(monoNames, size); f.hideFlags = HideFlags.HideAndDontSave;
+            return monoFonts[size] = f;
+        }
+        static string[] monoNames; static readonly Dictionary<int, Font> monoFonts = new();
+
         public static void Init()
         {
             if (inited && dark == EditorGUIUtility.isProSkin) return;

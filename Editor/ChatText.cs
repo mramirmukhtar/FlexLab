@@ -51,13 +51,13 @@ namespace FlexLab.Live
         public static float Width(string text) => Get(text, 100000, true).maxX;
 
         // ── styles ──
-        static GUIStyle[] st; static float[] lh; static Font mono; static float charW, monoLH;
+        static GUIStyle[] st; static float[] lh; static Font mono; static bool noMono; static float charW, monoLH;
         static readonly GUIContent tmp = new();
         const float Gap = 12, Indent = 20;
         static void Styles()
         {
-            if (st != null && mono) return;
-            mono = Font.CreateDynamicFontFromOSFont(new[] { "Menlo", "SF Mono", "Consolas", "Courier New" }, 13); mono.hideFlags = HideFlags.HideAndDontSave;
+            if (st != null && (mono || noMono)) return;
+            mono = MonoFont(13); noMono = !mono;
             GUIStyle M(int size, FontStyle f = FontStyle.Normal, Font font = null)
             {
                 var s = S(size, Color.white, false, f, TextAnchor.MiddleLeft); s.clipping = TextClipping.Overflow;

@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.38 — 2026-12-02
+- Windows: code in the chat shows properly (Consolas / Cascadia Mono), with no flood of "Unable to load font face for [Menlo]" warnings in the console.
+
 ## 0.6.37 — 2026-12-02
 - The task list above the chat shows up on every real job: the agent lists what you asked first (even one big task, as its steps), then ticks them off one by one.
 

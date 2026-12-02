@@ -2801,7 +2801,7 @@ namespace FlexLab.Live
         static GUIStyle sMono;
         static GUIStyle Mono => sMono ??= new GUIStyle(sStep)
         {
-            font = Font.CreateDynamicFontFromOSFont(new[] { "Menlo", "SF Mono", "Consolas", "Courier New" }, 11), fontSize = 11, wordWrap = true,
+            font = MonoFont(11), fontSize = 11, wordWrap = true,
             alignment = TextAnchor.UpperLeft, richText = false, padding = new RectOffset(0, 0, 0, 0), normal = { textColor = text },
         };
 
