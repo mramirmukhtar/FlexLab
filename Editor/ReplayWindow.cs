@@ -291,7 +291,7 @@ namespace FlexLab.Live
         {
             int n = marks.Count;
             var send = new Rect(r.xMax - 160, r.y, 160, r.height);
-            if (Pill(send, n > 1 ? $"Send {n} to chat" : "Send to chat", true, "Into the FlexLab AI chat: each mark's part frame by frame on one sheet, the paint with a close crop, what was under it and how it moved, the console. Write what's wrong here or in the chat (Enter)")) Send();
+            if (Pill(send, n > 1 ? $"Send {n} to chat" : "Send to chat", true, "Into the FlexLab AI chat: each mark's part frame by frame (every 2nd when it is long), the paint with a close crop, what was under it and how it moved, the console. Write what's wrong here or in the chat (Enter)")) Send();
             var box = new Rect(r.x, r.y, send.x - 8 - r.x, r.height);
             if (Sel is not Mark m)
             {
@@ -505,8 +505,6 @@ namespace FlexLab.Live
             return cols;
         }
 
-        static List<int> Spread(List<int> l, int n) => l.Count <= n ? l : Enumerable.Range(0, n).Select(k => l[Mathf.RoundToInt(k * (l.Count - 1f) / Mathf.Max(1, n - 1))]).Distinct().ToList();
-
         void Send()
         {
             if (marks.Count == 0) marks.Add(new Mark { a = 0, b = frames.Count - 1 });   // nothing marked: the whole clip (say what's wrong in the chat)
@@ -519,7 +517,7 @@ namespace FlexLab.Live
             string Ago(int i) => $"{endT - frames[i].real:0.0}";
             md.AppendLine("# Caught in Play (FlexLab flight recorder)");
             md.AppendLine($"The last {total:0.0} s of the game, {frames.Count} frames ({FlightRecorder.Rate:0} a second), game time {frames[0].time:0.00}–{frames[frames.Count - 1].time:0.00} s.");
-            md.AppendLine("What's wrong is in the person's message (numbered like the parts here). Red see-through paint is theirs. For each part: read its sheet " +
+            md.AppendLine("What's wrong is in the person's message (numbered like the parts here). Red see-through paint is theirs. For each part: read its sheets " +
                 "(its frames in order, left to right, top to bottom), then the crop of the paint.");
             md.AppendLine();
             for (int mi = 0; mi < marks.Count; mi++)
@@ -527,15 +525,16 @@ namespace FlexLab.Live
                 var m = marks[mi]; int no = mi + 1;
                 md.AppendLine($"## {no}. " + (m.a == m.b ? $"{Ago(m.a)} s before the end, frame {m.a + 1} (game time {frames[m.a].time:0.00} s, game frame {frames[m.a].frame})"
                     : $"{Ago(m.a)}–{Ago(m.b)} s before the end, frames {m.a + 1}–{m.b + 1} (game time {frames[m.a].time:0.00}–{frames[m.b].time:0.00} s, game frames {frames[m.a].frame}–{frames[m.b].frame})"));
-                // every frame of the part (at most 48, evenly) on one sheet, paint burned in: one picture to read instead of many
-                var part = Enumerable.Range(m.a, m.b - m.a + 1).ToList();
-                var tiles = Spread(part, 48);
-                var sheet = Path.Combine(dir, $"part{no}_sheet.jpg");
-                int cols = Sheet(tiles, m, sheet);
-                if (cols > 0)
+                // the part's frames, 48 to a sheet (one big sheet would be shrunk until nothing reads), at most 2 sheets:
+                // a short part keeps every frame, a long one every 2nd (or more); paint burned in
+                int step = Mathf.CeilToInt((m.b - m.a + 1) / 96f);
+                var part = Enumerable.Range(m.a, m.b - m.a + 1).Where(i => (i - m.a) % step == 0 || m.strokes.Any(st => st.frame == i)).ToList();
+                for (int k = 0; k * 48 < part.Count; k++)
                 {
-                    files.Add(sheet);
-                    md.AppendLine($"Sheet: {sheet} — {tiles.Count} frames, {cols} a row: " + string.Join(", ", tiles.Select(i => $"{i + 1}")) + (tiles.Count < part.Count ? " (evenly picked)" : ""));
+                    var tiles = part.Skip(k * 48).Take(48).ToList();
+                    var sheet = Path.Combine(dir, part.Count > 48 ? $"part{no}_sheet{k + 1}.jpg" : $"part{no}_sheet.jpg");
+                    int cols = Sheet(tiles, m, sheet);
+                    if (cols > 0) { files.Add(sheet); md.AppendLine($"Sheet: {sheet} — frames {tiles[0] + 1}–{tiles[^1] + 1}" + (step > 1 ? $", every {step}{(step == 2 ? "nd" : "th")}" : "") + $", {cols} a row"); }
                 }
                 var painted = m.strokes.Select(s => s.frame).Distinct().OrderBy(x => x).ToList();
                 if (painted.Count > 0)

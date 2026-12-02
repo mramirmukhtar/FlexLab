@@ -1,5 +1,9 @@
 # What's new in FlexLab
 
+## 0.6.52 — 2026-12-03
+- Replay: each part goes on up to 2 sheets of 48 frames — every frame when it is short, every 2nd when it is long, so nothing in between is lost.
+- A bug only you can reproduce by playing: the agent sets a pause point in your Play and waits for it, instead of asking you to copy logs.
+
 ## 0.6.51 — 2026-12-03
 - The notes above the input (Fix this, Compact) have a quiet button, and a click on the text opens the whole note.
 
