@@ -66,7 +66,7 @@ topic (read only the topic you need).
     `Hot.Trace(items, x => value, 2)` — each item's, numbers in `Hot.Traced`.
   - Waits: `yield return 0.3f;` (game time) · `yield return Hot.Until(() => cond, 3);` · `yield return Hot.Step(5)` (frames).
   - `Hot.Fast(4)` first in a check that waits more than ~10 s of game time (a flight, a timer, a long walk): the game runs 4× faster,
-    set back when the check ends (not for input feel). `Hot.Fixed()` — exactly 1/60 s per frame: repeatable numbers on a slow editor.
+    set back when the check ends (only to skip waiting: not for input feel, collisions/hits, unscaled-time UI, network, or a game that sets timeScale; a FAIL seen under Fast — rerun without it). `Hot.Fixed()` — exactly 1/60 s per frame: repeatable numbers on a slow editor.
   - `Hot.Look()` — what the game camera sees, as text: objects on screen biggest first, where on screen, distance, what hides them,
     material (`Hot.Look("scene")` — the person's Scene view). **Numbers first, pixels last:** visible / where / overlap / position →
     `Hot.Look()`, `Hot.UI()`, `Hot.Expect`; a screenshot only for how it looks (materials, light, effects, UI style).

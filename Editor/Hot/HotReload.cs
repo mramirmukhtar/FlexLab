@@ -646,7 +646,7 @@ namespace FlexLab.Live.Hot
         {
             if (running == null && runTcs == null) return false;
             running = null; waitToken = null;
-            try { global::Hot.PutBack(); } catch { }
+            try { global::Hot.ResetTime(); global::Hot.PutBack(); } catch { }   // a dropped check doesn't leave the game fast
             var tcs = runTcs; runTcs = null; tcs?.TrySetResult(why);
             return true;
         }
@@ -801,8 +801,10 @@ namespace FlexLab.Live.Hot
             return "return: " + o;
         }
 
+        static float? fastWas;   // Hot.Fast's speed of the check being written (kept over the wait for screenshots)
         static void WriteRun(string kind, string text)
         {
+            fastWas = global::Hot.FastNow ?? fastWas;
             global::Hot.ResetTime();   // Hot.Fast / Hot.Fixed last only for their check
             // A screenshot with UI is written at the end of the frame — wait for the files (up to 3 s).
             if (global::Hot.PendingShots.Any(p => !File.Exists(p)) && EditorApplication.timeSinceStartup - runStarted < 60)
@@ -821,7 +823,9 @@ namespace FlexLab.Live.Hot
             bool still = EditorApplication.isPlaying && frames == 0 && secs > 0.3 && waited;
             var sb = new StringBuilder($"{DateTime.Now:HH:mm:ss} {kind} check took {secs:F1} s, game frames: {frames}" +
                 (still && EditorApplication.isPaused ? " — the game is paused (Unity's Pause button): no game time ran; Hot.Resume() continues it"
-                 : still ? " — WARNING: the game is frozen (no frames ran), result is unreliable" : "") + "\n");
+                 : still ? " — WARNING: the game is frozen (no frames ran), result is unreliable" : "") +
+                (fastWas is float fx ? $" — ran at {fx:0.#}x game speed (Hot.Fast): a FAIL here may come from the speed, check it again without" : "") + "\n");
+            fastWas = null;
             var kept = HotKeep.TakeReceipt();   // what the last Play's end saved (Hot.Keep)
             if (kept.Length > 0) sb.AppendLine(kept);
             if (runHead.Length > 0) sb.AppendLine(runHead);

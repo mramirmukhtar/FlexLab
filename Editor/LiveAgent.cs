@@ -2431,17 +2431,18 @@ namespace FlexLab.Live
             float catchW = 0;
             if (EditorApplication.isPlaying && FlightRecorder.Enabled || FlightRecorder.Fresh || FlightRecorder.Caught != null)
             {
-                bool playing = EditorApplication.isPlaying, live = playing || FlightRecorder.Fresh;
-                var label = playing ? "Clip 20 s" : live ? "Clip last 20 s" : "Replay";
+                // it lights and blinks only while it records (in Play, not paused); paused or after Play it is the quiet "Last clip"
+                bool playing = EditorApplication.isPlaying && !EditorApplication.isPaused, live = EditorApplication.isPlaying || FlightRecorder.Fresh;
+                var label = playing ? "Clip 20 s" : "Last clip";
                 var cs = new GUIStyle(sStep) { fontSize = 12, alignment = TextAnchor.MiddleLeft, normal = { textColor = text } };
                 catchW = cs.CalcSize(new GUIContent(label)).x + 34;
                 var cr = new Rect(r.xMax - 72 - catchW, 9, catchW, 24);
                 bool hv = cr.Contains(Event.current.mousePosition);
                 Box(cr, hv ? hover : field, ButtonRadius);
-                if (live) Frame(cr, new Color(accent.r, accent.g, accent.b, 0.55f), ButtonRadius);
+                if (playing) Frame(cr, new Color(accent.r, accent.g, accent.b, 0.55f), ButtonRadius);
                 var dot = new Rect(cr.x + 11, cr.y + 8, 8, 8);
                 bool on = !playing || (EditorApplication.timeSinceStartup % 1.2) < 0.7;
-                if (on) Box(dot, live ? bad : muted, 4);
+                if (on) Box(dot, playing ? bad : muted, 4);
                 GUI.Label(new Rect(dot.xMax + 7, cr.y, cr.width - 26, cr.height), new GUIContent(label, !playing && live ? "Open the last seconds of the Play that just ended, to paint over what's wrong" : live ? $"Recording: pause the game and open its last {Mathf.Max(1, FlightRecorder.Span):0} s, to paint over what's wrong" : "Open the last clip again"), cs);
                 if (playing) recBlink = true;
                 if (Event.current.type == EventType.MouseDown && Event.current.button == 0 && hv)

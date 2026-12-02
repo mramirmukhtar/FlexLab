@@ -10,7 +10,7 @@ using static FlexLab.Live.FlexUI;
 namespace FlexLab.Live
 {
     /// The last 20 s of Play that "Clip" froze, like a small video review tool: scrub the filmstrip, step frames, and mark what's
-    /// wrong — each mark is a time range with red paint on its frames and a required "what's wrong" — then send all marks to the
+    /// wrong — each mark is a time range with red paint on its frames and an optional "what's wrong"; mark 1 starts as the whole clip (drag its ends to trim) — then send all marks to the
     /// chat: their frames with the paint burned in, a close crop, the objects under the paint and how they moved, the console.
     public class ReplayWindow : EditorWindow
     {
@@ -140,12 +140,10 @@ namespace FlexLab.Live
             Select(marks.IndexOf(m), seek: false);
             return m;
         }
-        /// Edit mark i (-1: none). A mark left with no paint and no text goes (no litter from a stray N).
+        /// Edit mark i (-1: none).
         void Select(int i, bool seek = true)
         {
             var keep = i >= 0 && i < marks.Count ? marks[i] : null;
-            var was = Sel;
-            if (was != null && was != keep && was.strokes.Count == 0 && string.IsNullOrWhiteSpace(was.text)) marks.Remove(was);
             sel = keep != null ? marks.IndexOf(keep) : -1;
             if (seek && keep != null) cur = keep.strokes.Count > 0 ? keep.strokes.Min(s => s.frame) : keep.a;
             GUIUtility.keyboardControl = 0;
@@ -166,7 +164,9 @@ namespace FlexLab.Live
                 return;
             }
             cur = Mathf.Clamp(cur, 0, frames.Count - 1);
+            if (marks.Count == 0) { marks.Add(new Mark { a = 0, b = frames.Count - 1 }); sel = 0; }   // mark 1 = the whole clip: drag its ends to trim
             if (sel >= marks.Count) sel = -1;
+            if (marks.Count == 1 && sel < 0) sel = 0;   // one mark: always the one being edited, its ends ready to drag
             Keys(e);
             const float Bar = 40, ComposerH = 46, TimeH = 92;
             TopBar(new Rect(0, 0, position.width, Bar), e);
@@ -207,8 +207,8 @@ namespace FlexLab.Live
                 float w = Mathf.Min(170, stChip.CalcSize(new GUIContent(label)).x + 30);
                 if (x + w > right) { GUI.Label(new Rect(x, 7, 40, 26), $"+{marks.Count - i}", stChip); break; }
                 var c = new Rect(x, 7, w, 26); bool on = i == sel, hov = Over(c);
-                Box(c, on ? new Color(Red.r, Red.g, Red.b, 0.28f) : hov ? sel_ : hover, 13);
-                if (string.IsNullOrWhiteSpace(m.text)) Box(new Rect(c.x + 9, c.y + 10, 6, 6), bad, 3);
+                Box(c, on ? sel_ : hover, 13); if (on) Frame(c, new Color(text.r, text.g, text.b, 0.5f), 13);
+                if (string.IsNullOrWhiteSpace(m.text)) Box(new Rect(c.x + 9, c.y + 10, 6, 6), muted, 3);
                 GUI.Label(new Rect(c.x + 20, c.y, c.width - 26, c.height), new GUIContent(Fit(label, stChip, c.width - 26), m.text), stChip);
                 if (e.type == EventType.MouseDown && e.button == 0 && hov) { Select(i); playing = false; e.Use(); }
                 x += w + 6;
@@ -278,7 +278,6 @@ namespace FlexLab.Live
             }
             if (near == null || best > near.size + 0.02f) return;
             owner.strokes.Remove(near); layerFor = -1;
-            if (owner.strokes.Count == 0 && string.IsNullOrWhiteSpace(owner.text)) Remove(owner);
             Repaint();
         }
         void Undo()
@@ -292,21 +291,21 @@ namespace FlexLab.Live
         {
             int n = marks.Count;
             var send = new Rect(r.xMax - 160, r.y, 160, r.height);
-            if (Pill(send, n > 1 ? $"Send {n} to chat" : "Send to chat", true, "All marks go into the FlexLab AI chat: their frames with the paint, a close crop, what was under the paint and how it moved, the console (Enter)", n > 0)) Send();
+            if (Pill(send, n > 1 ? $"Send {n} to chat" : "Send to chat", true, "Into the FlexLab AI chat: each mark's part frame by frame on one sheet, the paint with a close crop, what was under it and how it moved, the console. Write what's wrong here or in the chat (Enter)")) Send();
             var box = new Rect(r.x, r.y, send.x - 8 - r.x, r.height);
             if (Sel is not Mark m)
             {
-                GUI.Label(new Rect(box.x + 4, box.y, box.width, box.height), n == 0 ? "Paint over what's wrong, or press N for a mark without paint." : "Click a mark (top or under the filmstrip) to edit it — or paint on another moment for a new one.", stHint);
+                GUI.Label(new Rect(box.x + 4, box.y, box.width, box.height), n == 0 ? "Paint over what's wrong, + for another mark — or just send" : "Click a mark (top or under the filmstrip) to edit it — or paint on another moment for a new one.", stHint);
                 return;
             }
             var chip = new Rect(box.x, box.y, 150, box.height);
-            Box(chip, new Color(Red.r, Red.g, Red.b, 0.25f), 8);
+            Box(chip, field, 8);
             GUI.Label(chip, $"{sel + 1}   {frames[m.a].real - frames[frames.Count - 1].real:0.0} – {frames[m.b].real - frames[frames.Count - 1].real:0.0} s", stRange);
             var fr = new Rect(chip.xMax + 6, box.y, box.xMax - chip.xMax - 6, box.height);
             bool flash = EditorApplication.timeSinceStartup - flashAt < 1.2;
             Box(fr, field, 10);
             if (flash || GUI.GetNameOfFocusedControl() == "markText") Frame(fr, flash ? bad : Color.Lerp(line, muted, 0.45f), 10, flash ? 2 : 1);
-            if (string.IsNullOrEmpty(m.text)) GUI.Label(new Rect(fr.x + 14, fr.y, fr.width - 28, fr.height), "Write here what's wrong", stHint);
+            if (string.IsNullOrEmpty(m.text)) GUI.Label(new Rect(fr.x + 14, fr.y, fr.width - 28, fr.height), "What's wrong (or write it in the chat)", stHint);
             GUI.SetNextControlName("markText");
             m.text = EditorGUI.TextField(new Rect(fr.x + 12, fr.y + 4, fr.width - 24, fr.height - 8), m.text, stField);
             if (focusText && e.type == EventType.Repaint) { focusText = false; EditorGUI.FocusTextInControl("markText"); Repaint(); }
@@ -354,12 +353,14 @@ namespace FlexLab.Live
             for (int i = 0; i < marks.Count; i++)
             {
                 var m = marks[i]; var b = bar(m); bool on = i == sel;
-                Box(b, new Color(Red.r, Red.g, Red.b, on ? 0.9f : 0.35f), 5);
+                Box(b, on ? new Color(text.r, text.g, text.b, 0.35f) : new Color(muted.r, muted.g, muted.b, 0.25f), 5);
                 foreach (var f in m.strokes.Select(s => s.frame).Distinct()) Box(new Rect(X(f) - 2, b.y + 2, 4, 4), Color.white, 2);
-                GUI.Label(new Rect(b.x, b.y + 2, Mathf.Max(16, b.width), b.height - 2), (i + 1).ToString(), new GUIStyle(stRange) { fontSize = 10, normal = { textColor = Color.white } });
+                GUI.Label(new Rect(b.x, b.y + 2, Mathf.Max(16, b.width), b.height - 2), (i + 1).ToString(), new GUIStyle(stRange) { fontSize = 10, normal = { textColor = text } });
                 if (!on) continue;
-                Box(new Rect(b.x, strip.y, b.width, strip.height), new Color(Red.r, Red.g, Red.b, 0.15f), 0);   // its part on the strip
-                Frame(new Rect(b.x, strip.y, b.width, strip.height), new Color(Red.r, Red.g, Red.b, 0.8f), 3, 1.5f);
+                // its part on the strip: the rest dimmed, a light frame around it (no colour: red is only the paint)
+                Box(new Rect(strip.x, strip.y, b.x - strip.x, strip.height), new Color(0, 0, 0, 0.55f), 0);
+                Box(new Rect(b.xMax, strip.y, strip.xMax - b.xMax, strip.height), new Color(0, 0, 0, 0.55f), 0);
+                Frame(new Rect(b.x, strip.y, b.width, strip.height), new Color(1, 1, 1, 0.85f), 3, 1.5f);
                 hA = new Rect(b.x - 4, lane.y - 2, 8, lane.height + 4); hB = new Rect(b.xMax - 4, lane.y - 2, 8, lane.height + 4);
                 Box(new Rect(b.x - 3, lane.y, 6, lane.height), Color.white, 3); Box(new Rect(b.xMax - 3, lane.y, 6, lane.height), Color.white, 3);
                 EditorGUIUtility.AddCursorRect(hA, MouseCursor.ResizeHorizontal); EditorGUIUtility.AddCursorRect(hB, MouseCursor.ResizeHorizontal);
@@ -479,45 +480,74 @@ namespace FlexLab.Live
             return res;
         }
 
+        /// Frames on one sheet (a grid, tiles about 320 px wide, paint burned in), saved as JPG; returns the columns, 0 when nothing.
+        int Sheet(List<int> idx, Mark m, string path)
+        {
+            idx = idx.Where(i => Tex(i)).ToList(); if (idx.Count == 0) return 0;
+            int cols = idx.Count <= 4 ? idx.Count : idx.Count <= 16 ? 4 : idx.Count <= 36 ? 6 : 8;
+            int rows = (idx.Count + cols - 1) / cols;
+            var t0 = Tex(idx[0]); int tw = Mathf.Min(320, t0.width), th = Mathf.Max(1, tw * t0.height / t0.width), gap = 4;
+            int W = cols * tw + (cols + 1) * gap, H = rows * th + (rows + 1) * gap;
+            var px = new Color32[W * H]; var back = new Color32(24, 24, 24, 255); for (int k = 0; k < px.Length; k++) px[k] = back;
+            var tmp = new Texture2D(2, 2);
+            for (int n = 0; n < idx.Count; n++)
+            {
+                var src = Tex(idx[n]);
+                if (m.strokes.Any(st => st.frame == idx[n])) { var (jpg, _) = Burn(idx[n], m); if (jpg == null) continue; tmp.LoadImage(jpg); src = tmp; }   // paint burned in only where there is some
+                int c = n % cols, r = n / cols, ox = gap + c * (tw + gap), oy = H - (gap + r * (th + gap)) - th;   // rows top-down; textures are bottom-up
+                for (int y = 0; y < th; y++)
+                    for (int x = 0; x < tw; x++)
+                        px[(oy + y) * W + ox + x] = src.GetPixelBilinear((x + 0.5f) / tw, (y + 0.5f) / th);
+            }
+            DestroyImmediate(tmp);
+            var sheet = new Texture2D(W, H, TextureFormat.RGB24, false); sheet.SetPixels32(px); sheet.Apply();
+            File.WriteAllBytes(path, sheet.EncodeToJPG(85)); DestroyImmediate(sheet);
+            return cols;
+        }
+
         static List<int> Spread(List<int> l, int n) => l.Count <= n ? l : Enumerable.Range(0, n).Select(k => l[Mathf.RoundToInt(k * (l.Count - 1f) / Mathf.Max(1, n - 1))]).Distinct().ToList();
 
         void Send()
         {
-            if (marks.Count == 0) return;
-            int empty = marks.FindIndex(m => string.IsNullOrWhiteSpace(m.text));
-            if (empty >= 0) { Select(empty); focusText = true; flashAt = EditorApplication.timeSinceStartup; Repaint(); return; }   // every mark needs its "what's wrong"
+            if (marks.Count == 0) marks.Add(new Mark { a = 0, b = frames.Count - 1 });   // nothing marked: the whole clip (say what's wrong in the chat)
             playing = false;
             var dir = Path.GetFullPath(Path.Combine("Library", "FlexLabLive", "replay", DateTime.Now.ToString("yyyyMMdd-HHmmss")));
-            var all = Path.Combine(dir, "frames"); Directory.CreateDirectory(all);
+            Directory.CreateDirectory(dir);
             var files = new List<string>();
             var md = new StringBuilder();
             float endT = frames[frames.Count - 1].real, total = endT - frames[0].real;
             string Ago(int i) => $"{endT - frames[i].real:0.0}";
             md.AppendLine("# Caught in Play (FlexLab flight recorder)");
             md.AppendLine($"The last {total:0.0} s of the game, {frames.Count} frames ({FlightRecorder.Rate:0} a second), game time {frames[0].time:0.00}–{frames[frames.Count - 1].time:0.00} s.");
-            md.AppendLine($"The person marked {marks.Count} problem{(marks.Count > 1 ? "s" : "")}. Red see-through paint is theirs. For each: look at the crop first, then the full frame.");
+            md.AppendLine("What's wrong is in the person's message (numbered like the parts here). Red see-through paint is theirs. For each part: read its sheet " +
+                "(its frames in order, left to right, top to bottom), then the crop of the paint.");
             md.AppendLine();
-            int budget = Mathf.Max(1, 6 / marks.Count);
-            var keep = new SortedSet<int>();
             for (int mi = 0; mi < marks.Count; mi++)
             {
                 var m = marks[mi]; int no = mi + 1;
-                var painted = m.strokes.Select(s => s.frame).Distinct().OrderBy(x => x).ToList();
-                var shown = painted.Count > 0 ? Spread(painted, budget) : new[] { m.a, (m.a + m.b) / 2, m.b }.Distinct().Take(Mathf.Min(3, budget)).ToList();
-                md.AppendLine($"## Problem {no}: “{m.text.Trim()}”");
-                md.AppendLine(m.a == m.b ? $"When: {Ago(m.a)} s before the end, frame {m.a + 1} (game time {frames[m.a].time:0.00} s, game frame {frames[m.a].frame})."
-                    : $"When: {Ago(m.a)}–{Ago(m.b)} s before the end, frames {m.a + 1}–{m.b + 1} (game time {frames[m.a].time:0.00}–{frames[m.b].time:0.00} s, game frames {frames[m.a].frame}–{frames[m.b].frame}).");
-                md.AppendLine("Pictures:");
-                bool cropped = false;
-                foreach (var i in shown)
+                md.AppendLine($"## {no}. " + (m.a == m.b ? $"{Ago(m.a)} s before the end, frame {m.a + 1} (game time {frames[m.a].time:0.00} s, game frame {frames[m.a].frame})"
+                    : $"{Ago(m.a)}–{Ago(m.b)} s before the end, frames {m.a + 1}–{m.b + 1} (game time {frames[m.a].time:0.00}–{frames[m.b].time:0.00} s, game frames {frames[m.a].frame}–{frames[m.b].frame})"));
+                // every frame of the part (at most 48, evenly) on one sheet, paint burned in: one picture to read instead of many
+                var part = Enumerable.Range(m.a, m.b - m.a + 1).ToList();
+                var tiles = Spread(part, 48);
+                var sheet = Path.Combine(dir, $"part{no}_sheet.jpg");
+                int cols = Sheet(tiles, m, sheet);
+                if (cols > 0)
                 {
-                    var (jpg, box) = Burn(i, m); if (jpg == null) continue;
-                    var name = $"m{no}_f{i + 1:000}";
-                    var full = Path.Combine(dir, name + ".jpg"); File.WriteAllBytes(full, jpg);
-                    string crop = null;
-                    if (!cropped && box is Rect bx && (bx.width < 0.6f || bx.height < 0.6f)) { crop = Path.Combine(dir, name + "_crop.jpg"); File.WriteAllBytes(crop, Crop(jpg, bx)); files.Add(crop); cropped = true; }
-                    files.Add(full);
-                    md.AppendLine($"- frame {i + 1} (game time {frames[i].time:0.00} s): {full}" + (crop != null ? $", crop of the paint: {crop}" : ""));
+                    files.Add(sheet);
+                    md.AppendLine($"Sheet: {sheet} — {tiles.Count} frames, {cols} a row: " + string.Join(", ", tiles.Select(i => $"{i + 1}")) + (tiles.Count < part.Count ? " (evenly picked)" : ""));
+                }
+                var painted = m.strokes.Select(s => s.frame).Distinct().OrderBy(x => x).ToList();
+                if (painted.Count > 0)
+                {
+                    int i = painted[0]; var (jpg, box) = Burn(i, m);
+                    if (jpg != null)
+                    {
+                        var full = Path.Combine(dir, $"part{no}_f{i + 1:000}.jpg"); File.WriteAllBytes(full, jpg); files.Add(full);
+                        md.Append($"Painted frame {i + 1} (game time {frames[i].time:0.00} s): {full}");
+                        if (box is Rect bx && (bx.width < 0.6f || bx.height < 0.6f)) { var crop = Path.Combine(dir, $"part{no}_f{i + 1:000}_crop.jpg"); File.WriteAllBytes(crop, Crop(jpg, bx)); files.Insert(files.Count - 1, crop); md.Append($", crop of the paint: {crop}"); }
+                        md.AppendLine(painted.Count > 1 ? $"; also painted: frames {string.Join(", ", painted.Skip(1).Select(x => x + 1))} (on the sheet)" : "");
+                    }
                 }
                 // the objects under the paint; no paint (or nothing under it): the fastest ones on screen in that part
                 var under = m.strokes.SelectMany(s => NearObjs(frames[s.frame], s).Select(p => (p, s.frame))).GroupBy(x => x.p).Select(g => g.First()).Take(3).ToList();
@@ -540,16 +570,15 @@ namespace FlexLab.Live
                 }
                 var logs = frames.Skip(from).Take(to - from + 1).SelectMany(f => f.logs.Select(l => $"{f.time:0.00}s {l}")).Distinct().Take(12).ToList();
                 if (logs.Count > 0) { md.AppendLine("Console in that part:"); foreach (var l in logs) md.AppendLine("- " + l); }
-                md.AppendLine($"Every frame of this part: {all}/f{from + 1:000}.jpg … f{to + 1:000}.jpg");
                 md.AppendLine();
-                for (int i = from; i <= to; i++) keep.Add(i);
             }
-            foreach (var i in keep) if (frames[i].jpg != null) File.WriteAllBytes(Path.Combine(all, $"f{i + 1:000}.jpg"), frames[i].jpg);
             var mdPath = Path.Combine(dir, "replay.md"); File.WriteAllText(mdPath, md.ToString());
             files.Insert(0, mdPath);
             Prune(dir);
+            // what's wrong goes into the message itself, numbered like the parts; empty: the person writes it in the chat
+            string When(Mark m) => m.a == 0 && m.b == frames.Count - 1 ? "" : $"({(m.a == m.b ? Ago(m.a) : Ago(m.a) + "–" + Ago(m.b))} s before the end) ";
             var draft = marks.Count == 1 ? marks[0].text.Trim()
-                : "Fix what I caught in Play (replay attached):\n" + string.Join("\n", marks.Select((m, k) => $"{k + 1}. ({(m.a == m.b ? Ago(m.a) : Ago(m.a) + "–" + Ago(m.b))} s before the end) {m.text.Trim()}"));
+                : string.Join("\n", marks.Select((m, k) => $"{k + 1}. {When(m)}{m.text.Trim()}".TrimEnd()));
             LiveAgentWindow.Hand(files, draft);
         }
 

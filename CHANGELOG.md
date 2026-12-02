@@ -1,5 +1,10 @@
 # What's new in FlexLab
 
+## 0.6.50 — 2026-12-03
+- Replay: send right away — say what's wrong there or in the chat. Mark 1 covers the whole clip from the start: drag its ends to trim. Each part goes to the agent frame by frame on one sheet; your words go into the chat message as 1, 2, 3. No red except the paint.
+- The Clip button lights and blinks only while it records; paused or after Play it is the quiet "Last clip".
+- Checks sped up with Hot.Fast say so in their result, a stopped check no longer leaves the game fast, and the agent uses Fast only to skip waiting.
+
 ## 0.6.49 — 2026-12-03
 - The agent no longer says Play is still on after it finished: FlexLab leaves its Play when the request ends, and the agent knows it.
 - Checks of a number have a tolerance: `Hot.Expect("speed", v, 3)` passes within 2%, so a value off target is no longer reported as passing.

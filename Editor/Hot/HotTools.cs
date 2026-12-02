@@ -572,6 +572,8 @@ public static class Hot
     /// Every frame advances exactly dt game seconds, however slow the editor is — repeatable traces and before/after compares; set back
     /// when the check ends.
     public static void Fixed(float dt = 1 / 60f) { if (captureWas == null) captureWas = Time.captureDeltaTime; Time.captureDeltaTime = dt; }
+    /// The speed Hot.Fast set for this check, or null (the result says a check ran fast).
+    internal static float? FastNow => timeWas != null ? Time.timeScale : null;
     internal static void ResetTime()
     {
         if (timeWas is float t) { if (Application.isPlaying) Time.timeScale = t; timeWas = null; }
