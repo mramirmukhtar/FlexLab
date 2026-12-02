@@ -98,7 +98,7 @@ namespace FlexLab.Live
             }
             var text = await OnMain(() =>
             {
-                if (p0.Pause && check != null && p0.State == "hit" && EditorApplication.isPlaying) EditorApplication.isPaused = true;
+                if (p0.Pause && check != null && p0.State == "hit" && EditorApplication.isPlaying) { Hot.HotReload.OwnPause = true; EditorApplication.isPaused = true; }
                 else if (!p0.Pause && EditorApplication.isPlaying && !EditorApplication.isPaused && SessionState.GetBool(AgentPlay.AgentPlayKey, false))
                 { EditorApplication.isPaused = true; SessionState.SetBool(PausedKey, true); }
                 return Describe(p0);
@@ -261,7 +261,7 @@ namespace FlexLab.Live
             try { p.Hits.Add(Capture(p, values)); } catch (Exception e) { p.Hits.Add($"hit {p.Count}: capture failed: {e.GetType().Name}: {e.Message}"); }
             if (p.Count < p.Want) return;
             End(p, "hit");
-            if (p.Pause && string.IsNullOrWhiteSpace(p.Run)) EditorApplication.isPaused = true;   // at the end of this frame
+            if (p.Pause && string.IsNullOrWhiteSpace(p.Run)) { Hot.HotReload.OwnPause = true; EditorApplication.isPaused = true; }   // at the end of this frame
         }
 
         public static void Failed(int slot, Exception e)

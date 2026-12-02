@@ -96,7 +96,8 @@ namespace FlexLab.Live
             Task<JObject> task;
             if (fd >= 0) { live = null; liveCtx = null; task = Task.FromResult<JObject>(null); }
             else { live = new TaskCompletionSource<JObject>(); liveCtx = ctx; task = live.Task; }
-            if (playing) EditorApplication.ExitPlaymode(); else { SessionState.SetBool(AgentPlayKey, true); EditorApplication.EnterPlaymode(); }
+            if (playing) EditorApplication.ExitPlaymode();
+            else { SessionState.SetBool(AgentPlayKey, true); if (fd >= 0) Hot.HotReload.SkipNextReload(); EditorApplication.EnterPlaymode(); }   // fd: a compile just reloaded
             return task;
         }
 
@@ -131,7 +132,12 @@ namespace FlexLab.Live
             {
                 case "exiting":
                     if (EditorApplication.isPlayingOrWillChangePlaymode || busy || since < 0.3) return;
-                    if ((string)op["want"] == "restart") { Phase("entering"); SessionState.SetBool(AgentPlayKey, true); EditorApplication.EnterPlaymode(); return; }
+                    if ((string)op["want"] == "restart")
+                    {
+                        Phase("entering"); SessionState.SetBool(AgentPlayKey, true);
+                        if ((int)op["reloads"] > 0) Hot.HotReload.SkipNextReload();   // scripts recompiled after Play: that reload is enough
+                        EditorApplication.EnterPlaymode(); return;
+                    }
                     var compileFail = EditorUtility.scriptCompilationFailed;
                     Finish($"Play: off — left in {Now - (double)op["started"]:0.0} s" + ((int)op["reloads"] > 0 ? ", scripts recompiled after Play" : "")
                            + (compileFail ? ", but the scripts don't compile now (see status)" : ""), compileFail);
@@ -200,7 +206,11 @@ namespace FlexLab.Live
             return sb.ToString();
         }
 
-        static void Finish(string text, bool error) => Send(Reply(text + Console(false), error));
+        static void Finish(string text, bool error)
+        {
+            if (!EditorApplication.isPlayingOrWillChangePlaymode) Hot.HotReload.RestoreOptions();   // an entry that skipped its reload but didn't happen
+            Send(Reply(text + Console(false), error));
+        }
 
         /// `run {play:true}`: the Play entry and the check's own reply (text and pictures); the game keeps running.
         static void FinishRunStaying()
@@ -209,9 +219,10 @@ namespace FlexLab.Live
             var content = res["content"] as JArray ?? new JArray();
             var head = ((string)op["note"] is string note && note.Length > 0 ? note + "\n" : "") + (string)op["entry"];
             content.Insert(0, new JObject { ["type"] = "text", ["text"] = head });
-            content.Add(new JObject { ["type"] = "text", ["text"] = StaysNoted ? "Play stays on." : "Play stays on: .cs edits you save now apply in the running game in about half a second (no compile, no restart) — check again with run. " +
+            if (!EditorApplication.isPlaying) content.Add(new JObject { ["type"] = "text", ["text"] = "Play is off now: it ended during the check." });
+            else content.Add(new JObject { ["type"] = "text", ["text"] = StaysNoted ? "Play stays on." : "Play stays on: .cs edits you save now apply in the running game in about half a second (no compile, no restart) — check again with run. " +
                 "FlexLab leaves this Play by itself when your request ends — don't turn it off; what a check changed in Play is kept only with Hot.Keep." });
-            StaysNoted = true;
+            if (EditorApplication.isPlaying) StaysNoted = true;
             res["content"] = content;
             Send(res);
         }
@@ -289,6 +300,7 @@ namespace FlexLab.Live
 
             public static long Take(HttpListenerContext ctx)
             {
+                AgentMcp.Carried(ctx);
                 object conn = null;
                 foreach (var f in typeof(HttpListenerContext).GetFields(BindingFlags.NonPublic | BindingFlags.Instance))
                     if (f.FieldType.Name == "HttpConnection") { conn = f.GetValue(ctx); break; }

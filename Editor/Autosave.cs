@@ -31,6 +31,8 @@ namespace FlexLab.Live
             nextAt = EditorApplication.timeSinceStartup + 60;
             EditorApplication.update += Tick;
             EditorApplication.playModeStateChanged += s => { if (s == PlayModeStateChange.EnteredEditMode) Request("left Play"); };
+            EditorApplication.projectChanged += () => changed = true;
+            ObjectChangeEvents.changesPublished += (ref ObjectChangeEventStream _) => changed = true;   // scene edits
             EditorApplication.quitting += () => { if (Enabled) Snapshot("closing Unity", wait: true); };
         }
 
@@ -73,12 +75,17 @@ namespace FlexLab.Live
             dirtySince = -1; Snapshot("room edits");   // into the snapshot, not into the scene file
         }
 
+        static bool changed = true;   // a project file or an open scene changed since the last timed snapshot (no git scan otherwise)
+
         static void Tick()
         {
             HostSaveSoon();
             if (!Enabled || EditorApplication.timeSinceStartup < nextAt) return;
             nextAt = EditorApplication.timeSinceStartup + Minutes * 60;
-            if (EditorApplication.isCompiling || EditorApplication.isUpdating) { nextAt = EditorApplication.timeSinceStartup + 10; return; }
+            // not while compiling or while FlexLab AI works (it keeps its own per-request snapshots; a whole-project git scan then only slows it)
+            if (EditorApplication.isCompiling || EditorApplication.isUpdating || LiveAgent.Busy) { nextAt = EditorApplication.timeSinceStartup + 10; return; }
+            if (!changed) return;
+            changed = false;
             Snapshot("every " + Minutes + " min");
         }
 
@@ -163,6 +170,7 @@ namespace FlexLab.Live
             return $"reverted: {changed.Count} file(s) restored, {added.Count} removed";
         }
 
+        const int MaxChain = 300;
         static string Make(string reason, string who, string reff, List<(string path, string copy)> copies)
         {
             var env = new Dictionary<string, string> { ["GIT_INDEX_FILE"] = Index, ["GIT_AUTHOR_NAME"] = "FlexLab (" + who + ")", ["GIT_AUTHOR_EMAIL"] = "flexlab@local",
@@ -182,6 +190,9 @@ namespace FlexLab.Live
             if (prev.Length > 0 && Git(root, null, "rev-parse " + prev + "^{tree}").outp.Trim() == tree) return null;   // nothing changed
             var head = Git(root, null, "rev-parse -q --verify HEAD").outp.Trim();
             var branch = Git(root, null, "rev-parse --abbrev-ref HEAD").outp.Trim();
+            // a ref's chain stays short: past MaxChain snapshots a new chain starts (from the current commit), so the old snapshots are
+            // no longer reachable and git's own gc frees them — .git doesn't grow forever
+            if (prev.Length > 0 && int.TryParse(Git(root, null, $"rev-list --count --max-count={MaxChain} {prev}").outp.Trim(), out var n) && n >= MaxChain) prev = "";
             var parents = (prev.Length > 0 ? " -p " + prev : "") + (head.Length > 0 && prev.Length == 0 ? " -p " + head : "");
             var msg = $"FlexLab autosave · {DateTime.Now:yyyy-MM-dd HH:mm:ss} · {reason} · branch {branch} @ {(head.Length > 7 ? head.Substring(0, 7) : head)}";
             var commit = Git(root, env, "commit-tree " + tree + parents + " -m \"" + msg.Replace("\"", "'") + "\"").outp.Trim();

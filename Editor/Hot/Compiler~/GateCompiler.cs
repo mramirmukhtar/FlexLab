@@ -115,5 +115,111 @@ namespace FlexLab.Live.GateCompiler
             }
             finally { System.Threading.Monitor.Exit(busy); }
         }
+
+        /// Where project symbols are used, found by meaning (not text): for each query ("Health", "Health.TakeDamage", "TakeDamage",
+        /// "Player.speed") its declaration, then every use grouped by file with the member it sits in and its kind (call, write, read,
+        /// type), and for a type its derived types and implementers, for a method its overrides. Assemblies come in dependency order.
+        public static string Usages(string[] names, string[][] paths, string[][] refPaths, string[][] defines, bool[] allowUnsafe, string[] queries, int max, int waitMs)
+        {
+            stop.Token.ThrowIfCancellationRequested();
+            if (!System.Threading.Monitor.TryEnter(busy, waitMs)) throw new TimeoutException("the gate is busy");
+            try
+            {
+                var comps = new List<Asm>();
+                for (int i = 0; i < names.Length; i++) comps.Add(Sync(names[i], paths[i], refPaths[i], defines[i], allowUnsafe[i], names));
+                var sb = new StringBuilder();
+                foreach (var q0 in queries)
+                {
+                    var q = q0.Trim(); if (q.Length == 0) continue;
+                    var parts = q.Split('.'); var name = parts[parts.Length - 1]; var owner = parts.Length > 1 ? parts[parts.Length - 2] : null;
+                    // the symbols the query means: declared in the project's source
+                    var targets = new List<ISymbol>();
+                    foreach (var a in comps)
+                        foreach (var sym in a.comp.GetSymbolsWithName(n => n == name, SymbolFilter.TypeAndMember, stop.Token))
+                            if (owner == null || sym.ContainingType?.Name == owner || sym is INamedTypeSymbol && sym.ContainingNamespace?.ToDisplayString().EndsWith(owner) == true)
+                                if (!targets.Any(t => Id(t) == Id(sym))) targets.Add(sym);
+                    if (targets.Count == 0) { sb.AppendLine($"## {q}: not declared in the project's scripts (a Unity or package API? use the docs)"); continue; }
+                    if (targets.Count > 6) { sb.AppendLine($"## {q}: {targets.Count} declarations — name the type too: " + string.Join(", ", targets.Take(8).Select(t => t.ContainingType != null ? t.ContainingType.Name + "." + t.Name : t.Name).Distinct())); continue; }
+                    var ids = new HashSet<string>(targets.Select(Id));
+                    // calls through an interface the member implements count too ("via IDamageable")
+                    var via = new Dictionary<string, string>();
+                    foreach (var t in targets.Where(t => (t is IMethodSymbol || t is IPropertySymbol) && t.ContainingType != null))
+                        foreach (var iface in t.ContainingType.AllInterfaces)
+                            foreach (var im in iface.GetMembers(t.Name))
+                                if (Id(t.ContainingType.FindImplementationForInterfaceMember(im)) == Id(t)) via[Id(im)] = iface.Name;
+                    foreach (var t in targets) sb.AppendLine($"## {Show(t)} — {Kind(t)}, {Where(t.Locations.FirstOrDefault())}");
+                    var hits = new List<(string file, int line, int col, string inMember, string kind, string code)>();
+                    var related = new List<string>();
+                    foreach (var a in comps)
+                        foreach (var tree in a.files.Values.Select(f => f.tree))
+                        {
+                            var text = tree.GetText(stop.Token);
+                            if (text.ToString().IndexOf(name, StringComparison.Ordinal) < 0) continue;
+                            var model = a.comp.GetSemanticModel(tree, true);
+                            var root = tree.GetRoot(stop.Token);
+                            foreach (var tok in root.DescendantTokens().Where(k => k.IsKind(SyntaxKind.IdentifierToken) && k.ValueText == name))
+                            {
+                                var node = tok.Parent;
+                                var decl = model.GetDeclaredSymbol(node, stop.Token);
+                                if (decl != null)
+                                {   // overrides and implementations of a target, derived types
+                                    if (decl is IMethodSymbol dm && dm.OverriddenMethod != null && ids.Contains(Id(dm.OverriddenMethod))) related.Add($"override {Show(dm)} {Where(tok.GetLocation())}");
+                                    continue;
+                                }
+                                var si = model.GetSymbolInfo(node, stop.Token);
+                                var sym = si.Symbol ?? si.CandidateSymbols.FirstOrDefault();
+                                if (sym == null) continue;
+                                if (sym is IMethodSymbol ms && ms.MethodKind == MethodKind.Constructor) sym = ms.ContainingType;
+                                var sid = Id(sym.OriginalDefinition);
+                                if (!ids.Contains(sid) && !via.ContainsKey(sid)) continue;
+                                var line = tok.GetLocation().GetLineSpan();
+                                var member = node.AncestorsAndSelf().Select(n => model.GetDeclaredSymbol(n, stop.Token)).FirstOrDefault(d => d is IMethodSymbol || d is IPropertySymbol || d is IFieldSymbol || d is INamedTypeSymbol);
+                                var code = text.Lines[line.StartLinePosition.Line].ToString().Trim();
+                                hits.Add((line.Path, line.StartLinePosition.Line + 1, line.StartLinePosition.Character, member == null ? "" : (member.ContainingType != null ? member.ContainingType.Name + "." : "") + member.Name, UseKind(node, sym) + (via.TryGetValue(sid, out var vi) ? " via " + vi : ""), code.Length > 110 ? code.Substring(0, 110) + "…" : code));
+                            }
+                        }
+                    foreach (var t in targets.OfType<INamedTypeSymbol>())
+                        foreach (var a in comps)
+                            foreach (var d in a.comp.GetSymbolsWithName(_ => true, SymbolFilter.Type, stop.Token).OfType<INamedTypeSymbol>())
+                            {
+                                if (d.BaseType != null && Id(d.BaseType.OriginalDefinition) == Id(t)) related.Add($"derived {d.Name} {Where(d.Locations.FirstOrDefault())}");
+                                else if (d.Interfaces.Any(i => Id(i.OriginalDefinition) == Id(t))) related.Add($"implements {d.Name} {Where(d.Locations.FirstOrDefault())}");
+                            }
+                    foreach (var r in related.Distinct()) sb.AppendLine("  " + r);
+                    var uses = hits.Distinct().ToList();
+                    sb.AppendLine(uses.Count == 0 ? "  no uses in the project's scripts" : $"  {uses.Count} use(s) in {uses.Select(h => h.file).Distinct().Count()} file(s):");
+                    foreach (var g in uses.GroupBy(h => h.file).Take(40))
+                    {
+                        sb.AppendLine("  " + g.Key);
+                        var lines = g.GroupBy(h => (h.line, h.inMember)).ToList();
+                        foreach (var l in lines.Take(12)) sb.AppendLine($"    :{l.Key.line} {l.Key.inMember} [{string.Join(", ", l.Select(h => h.kind).Distinct())}{(l.Count() > 1 ? $" ×{l.Count()}" : "")}]  {l.First().code}");
+                        if (lines.Count > 12) sb.AppendLine($"    … {lines.Count - 12} more lines here");
+                    }
+                    int files = uses.Select(h => h.file).Distinct().Count();
+                    if (files > 40) sb.AppendLine($"  … {files - 40} more files (narrow the query to see them)");
+                    if (sb.Length > max) { sb.AppendLine("… cut here (too long): query fewer names"); break; }
+                }
+                if (sb.Length > 0) sb.AppendLine("Not covered: names in strings (SendMessage, Invoke), UnityEvents and animation events in scenes/prefabs, `#if` code not compiled now, code outside Assets — grep the name for those before a rename.");
+                return sb.ToString();
+            }
+            finally { System.Threading.Monitor.Exit(busy); }
+        }
+
+        static string Id(ISymbol s) => s == null ? "" : (s.GetDocumentationCommentId() ?? s.ToDisplayString());
+        static string Show(ISymbol s) => s is INamedTypeSymbol ? s.ToDisplayString() : s.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat);
+        static string Kind(ISymbol s) => s is INamedTypeSymbol t ? t.TypeKind.ToString().ToLowerInvariant() : s.Kind.ToString().ToLowerInvariant();
+        static string Where(Location l) { if (l == null || !l.IsInSource) return ""; var p = l.GetLineSpan(); return $"{p.Path}:{p.StartLinePosition.Line + 1}"; }
+
+        static string UseKind(SyntaxNode node, ISymbol sym)
+        {
+            var n = node;
+            while (n.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax ma && ma.Name == n || n.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.MemberBindingExpressionSyntax) n = n.Parent;
+            if (sym is INamedTypeSymbol) return "type";
+            if (sym is IMethodSymbol) return n.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax ? "call" : "ref";
+            if (n.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.AssignmentExpressionSyntax asg && asg.Left == n) return asg.IsKind(SyntaxKind.SimpleAssignmentExpression) ? "write" : "read+write";
+            if (n.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.PostfixUnaryExpressionSyntax || n.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.PrefixUnaryExpressionSyntax pu && (pu.IsKind(SyntaxKind.PreIncrementExpression) || pu.IsKind(SyntaxKind.PreDecrementExpression))) return "read+write";
+            if (n.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.ArgumentSyntax arg && !arg.RefKindKeyword.IsKind(SyntaxKind.None)) return "ref/out";
+            return "read";
+        }
     }
 }

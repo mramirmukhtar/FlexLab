@@ -8,7 +8,8 @@ namespace FlexLab.Live
     /// Unity can hang for good while it reloads scripts (a thread that won't stop): the editor stays open, does nothing and
     /// answers nothing. A small script outside Unity watches for that and opens the project again, so work goes on by itself:
     /// - before a script reload FlexLab marks "reloading"; after it, the mark goes;
-    /// - the mark staying 2 min while Unity uses almost no processor for 1 min = hung (a long reload or import keeps it busy);
+    /// - the mark staying 3 min while Unity uses almost no processor for 1.5 min = hung (a long reload or import keeps it busy);
+    /// - then it asks (a dialog: Wait / Restart); with nobody at the computer for a minute it goes on:
     /// - then it closes that Unity, puts Unity's scene backups aside in Library/FlexLabLive/scene-backups (no recovery question
     ///   on the next start; nothing is lost) and opens the project again. The chats go on there (LiveAgent keeps its runs on disk).
     /// macOS for now.
@@ -55,10 +56,14 @@ while kill -0 $PID 2>/dev/null; do
   sleep 10
   if [ ! -f ""$MARK"" ]; then idle=0; continue; fi
   age=$(( $(date +%s) - $(stat -f %m ""$MARK"") ))
-  [ $age -lt 120 ] && continue
+  [ $age -lt 180 ] && continue
   cpu=$(ps -o %cpu= -p $PID | tr -d ' '); cpu=${cpu%.*}
   if [ ""${cpu:-0}"" -lt 5 ]; then idle=$((idle+1)); else idle=0; fi
-  [ $idle -lt 6 ] && continue
+  [ $idle -lt 9 ] && continue
+  # someone at the computer decides (a dialog in Unity can look like a hang); nobody there for a minute: restart
+  ans=$(osascript -e 'display dialog ""Unity looks stuck in a script reload for '$((age/60))' min. Restart it? (Your scenes are kept.)"" with title ""FlexLab"" buttons {""Wait"", ""Restart""} default button ""Restart"" giving up after 60' 2>/dev/null)
+  case ""$ans"" in *Wait*) idle=0; touch ""$MARK""; echo ""$(date '+%F %T') the person chose to wait"" >> ""$LOG""; continue;; esac
+  [ -f ""$MARK"" ] || { idle=0; continue; }   # the reload finished meanwhile
   echo ""$(date '+%F %T') Unity $PID hung in a script reload for ${age} s (processor ${cpu}%): opening the project again"" >> ""$LOG""
   kill -9 $PID; sleep 2
   if [ -d ""$PROJ/Temp/__Backupscenes"" ]; then mkdir -p ""$D/scene-backups""; mv ""$PROJ/Temp/__Backupscenes"" ""$D/scene-backups/$(date +%Y%m%d-%H%M%S)""; fi

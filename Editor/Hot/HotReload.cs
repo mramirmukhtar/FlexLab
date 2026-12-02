@@ -68,16 +68,21 @@ namespace FlexLab.Live.Hot
             UnityEditor.Compilation.CompilationPipeline.assemblyCompilationFinished += AssemblyCompiled;
             UnityEditor.Compilation.CompilationPipeline.compilationFinished += CompileFinished;
             EditorApplication.update += WatchRestart;
-            if (Enabled) NoInline();
+            EditorApplication.update += WatchPersonPause;
+            EditorApplication.pauseStateChanged += p => { if (p == PauseState.Unpaused) OwnPause = false; };
+            if (!EditorApplication.isPlayingOrWillChangePlaymode) RestoreOptions();   // an entry that never happened (failed, Unity closed)
+            if (Enabled && EditorApplication.isPlayingOrWillChangePlaymode) Inlining(false);   // a reload on the way into Play
             // Script reload after Play — keep ticking until the work is done (window without focus).
             if (!EditorApplication.isPlaying && SessionState.GetFloat(TickUntilKey, 0) > EditorApplication.timeSinceStartup) { exitedTickAt = EditorApplication.timeSinceStartup; Later.Run(BindPump); }
             else if (!EditorApplication.isPlaying && LiveAgent.Busy) Later.Run(KeepAwakeForAgent);   // a script reload while FlexLab AI works
             if (!LiveAgent.Busy) ScreenOn(false);   // it finished during a script reload
             EditorApplication.playModeStateChanged += s =>
             {
-                if (s == PlayModeStateChange.ExitingEditMode && Enabled) BackupScenes();
+                if (s == PlayModeStateChange.ExitingEditMode && Enabled) { BackupScenes(); Inlining(false); }
+                if (s == PlayModeStateChange.EnteredEditMode) Inlining(true);
                 if (s == PlayModeStateChange.EnteredPlayMode) { RestoreOptions(); Begin(); HotState.BeginRestore(); }
-                else if (s == PlayModeStateChange.ExitingPlayMode) { DropCheck("ERROR Play ended during the check — it did not finish"); HotKeep.Exiting(); End(); named.Clear(); namedOrder.Clear(); sinceRun.Clear(); }
+                else if (s == PlayModeStateChange.EnteredEditMode) RestoreOptions();
+                else if (s == PlayModeStateChange.ExitingPlayMode) { DropCheck("ERROR Play ended during the check — it did not finish. If you didn't end it, the person stopped Play: don't start Play again on your own — ask them, or go on without the game."); HotKeep.Exiting(); End(); named.Clear(); namedOrder.Clear(); sinceRun.Clear(); }
                 else if (s == PlayModeStateChange.EnteredEditMode && SessionState.GetBool(ReenterKey, false))
                 {
                     // Unity compiles the scripts changed in Play now; enter Play after compiling (or after 2 s if there's nothing to compile).
@@ -90,19 +95,16 @@ namespace FlexLab.Live.Hot
         }
 
         // Mono's JIT inlines short methods (get => x, Damage() => 10) into the caller — then a swapped method isn't seen
-        // by old code. We turn inlining off before Play loads the game code (every Play entry is a new domain).
-        // Barely affects speed in the editor; game builds are unaffected.
-        static bool noInline;
-        static void NoInline()
+        // by old code. Inlining is off only for Play (turned off before Play loads the game code, back on in Edit mode):
+        // code without it runs about a quarter slower, so the editor keeps it the rest of the time. Game builds are unaffected.
+        static void Inlining(bool on)
         {
-            if (noInline) return;
-            noInline = true;
             try
             {
-                if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) MonoWin(1, new[] { "--optimize=-inline" });
-                else MonoUnix(1, new[] { "--optimize=-inline" });
+                var opt = new[] { on ? "--optimize=inline" : "--optimize=-inline" };
+                if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) MonoWin(1, opt); else MonoUnix(1, opt);
             }
-            catch (Exception e) { Debug.LogWarning("[hot] could not turn off Mono inlining: " + e.Message); }
+            catch (Exception e) { Debug.LogWarning("[hot] could not switch Mono inlining: " + e.Message); }
         }
         [DllImport("mono-2.0-bdwgc", EntryPoint = "mono_jit_parse_options")] static extern void MonoWin(int argc, string[] argv);
         [DllImport("libmonobdwgc-2.0", EntryPoint = "mono_jit_parse_options")] static extern void MonoUnix(int argc, string[] argv);
@@ -332,7 +334,7 @@ namespace FlexLab.Live.Hot
             FlushGameErrors();
             CheckRollback();
             WatchRun();
-            if (File.Exists(UndoFile)) { try { File.Delete(UndoFile); } catch { } UndoLast(); }
+            if (LookAtFiles(ref undoLookAt) && File.Exists(UndoFile)) { try { File.Delete(UndoFile); } catch { } UndoLast(); }
         }
 
         // a partial class across several files — compile all its parts.
@@ -368,7 +370,7 @@ namespace FlexLab.Live.Hot
         static void WatchRun()
         {
             if (running != null) { StepRun(); return; }
-            if (!File.Exists(RunFile)) return;
+            if (!LookAtFiles(ref runLookAt) || !File.Exists(RunFile)) return;
             string code;
             try { code = File.ReadAllText(RunFile); File.Delete(RunFile); } catch { return; }
             bool fresh = nextFresh; runName = nextName; nextFresh = false; nextName = null;
@@ -625,6 +627,21 @@ namespace FlexLab.Live.Hot
         /// fresh: the scene is put back to the savepoint first (Hot.Save; the first fresh run takes it). name: the check is kept under
         /// this name for this Play, for RecheckAsync.
         /// Ends the check in progress with this answer (Play ended under it, or it hung): whoever waits for it goes on.
+        /// The game was paused by FlexLab itself (a check's Hot.Pause, a pause point, a step wait) — not by the person.
+        public static bool OwnPause;
+        static double personPausedAt = -1;
+        /// The person paused the game while a check waits on it: the check would wait for frames that never come — it stops here
+        /// and says so (their pause stays).
+        static void WatchPersonPause()
+        {
+            bool personPause = running != null && EditorApplication.isPlaying && EditorApplication.isPaused && !OwnPause && !SessionState.GetBool(AgentMcp.PausedKey, false);
+            if (!personPause) { personPausedAt = -1; return; }
+            if (personPausedAt < 0) { personPausedAt = EditorApplication.timeSinceStartup; return; }
+            if (EditorApplication.timeSinceStartup - personPausedAt < 2) return;
+            personPausedAt = -1;
+            DropCheck("ERROR the person paused the game during the check — it stopped here. Their pause stays: don't unpause it; ask them, or go on without the game.");
+        }
+
         internal static bool DropCheck(string why)
         {
             if (running == null && runTcs == null) return false;
@@ -675,7 +692,7 @@ namespace FlexLab.Live.Hot
                 // Exactly n frames from the yield: the game runs at its own speed, with real frame times (no pause and no
                 // EditorApplication.Step, which is about one frame a second in a background Unity); the end-of-frame hook goes on
                 // with the check right after the n-th frame. A game that was paused is paused again after them.
-                if (Time.frameCount >= stepsLeft) { if (pausedAtStep) EditorApplication.isPaused = true; waitToken = null; return true; }
+                if (Time.frameCount >= stepsLeft) { if (pausedAtStep) { OwnPause = true; EditorApplication.isPaused = true; } waitToken = null; return true; }
                 if (EditorApplication.isPaused) EditorApplication.isPaused = false;
                 return false;
             }
@@ -726,10 +743,13 @@ namespace FlexLab.Live.Hot
             foreach (var c in UnityEngine.Object.FindObjectsByType<CharacterController>(FindObjectsSortMode.None).Take(50)) places[c.transform] = c.transform.position;
             foreach (var r in UnityEngine.Object.FindObjectsByType<Rigidbody>(FindObjectsSortMode.None).Take(200)) places[r.transform] = r.transform.position;
         }
+        static string lastMoved;
         static string MovedSince()
         {
             lastCheckEnd = EditorApplication.timeSinceStartup;
-            var moved = places.Where(kv => kv.Key && Vector3.Distance(kv.Value, kv.Key.position) > 0.5f)
+            // an animated character's bones move with it: only the objects themselves count
+            static bool Bone(Transform t) => t.GetComponentInParent<Animator>() is Animator a && a.transform != t && !t.GetComponent<Collider>() && !t.GetComponent<CharacterController>();
+            var moved = places.Where(kv => kv.Key && Vector3.Distance(kv.Value, kv.Key.position) > 0.5f && !Bone(kv.Key))
                 .Select(kv => $"{(global::Hot.PathOf(kv.Key.gameObject))} {kv.Value:F1}→{kv.Key.position:F1}").Take(5).ToList();
             return string.Join("; ", moved);
         }
@@ -783,6 +803,7 @@ namespace FlexLab.Live.Hot
 
         static void WriteRun(string kind, string text)
         {
+            global::Hot.ResetTime();   // Hot.Fast / Hot.Fixed last only for their check
             // A screenshot with UI is written at the end of the frame — wait for the files (up to 3 s).
             if (global::Hot.PendingShots.Any(p => !File.Exists(p)) && EditorApplication.timeSinceStartup - runStarted < 60)
             {
@@ -819,7 +840,11 @@ namespace FlexLab.Live.Hot
             var back = global::Hot.PutBack();   // after the fall check: where the test left them is what counts there
             if (back.Length > 0) sb.AppendLine(back);
             var moved = MovedSince();
-            if (moved.Length > 0) sb.AppendLine("moved since the checks began (" + (global::Hot.HasSave ? "if only a test moved them, rerun with `fresh:true` to put them back — no Play restart needed" : "if only a test moved them: a test that disturbs things runs with `fresh:true` — its first run takes a savepoint, each later one puts the scene back to it") + "): " + moved);
+            // said once: not after a check that ran no game frame or didn't compile, and not again while it is the same list
+            bool ran = frames > 0 && !text.StartsWith("did not compile");
+            if (moved.Length > 0 && ran && moved == lastMoved) sb.AppendLine("moved since the checks began: the same objects as in the last result");
+            else if (moved.Length > 0 && ran) sb.AppendLine("moved since the checks began (" + (global::Hot.HasSave ? "if only a test moved them, rerun with `fresh:true` to put them back — no Play restart needed" : "if only a test moved them: a test that disturbs things runs with `fresh:true` — its first run takes a savepoint, each later one puts the scene back to it") + "): " + moved);
+            if (ran) lastMoved = moved;
             sb.Append(global::Hot.World.End());
             foreach (var l in runLog.Take(100)) sb.AppendLine(l);
             if (text.Length > 0) sb.AppendLine(text);
@@ -1340,27 +1365,50 @@ namespace FlexLab.Live.Hot
 
         // ── Play restart on request from the agent (or a button): exit, let Unity compile, enter again ──
         public const string RestartFile = "Library/FlexLabLive/restart-play";
-        const string ReenterKey = "FlexLab.Hot.Reenter", OptionsKey = "FlexLab.Hot.PlayOptions";
+        const string ReenterKey = "FlexLab.Hot.Reenter", ReenterAgentKey = "FlexLab.Hot.ReenterAgent", OptionsKey = "FlexLab.Hot.PlayOptions";
 
-        static void RestoreOptions()
+        /// The domain was just reloaded by a compile — a second reload on entering Play adds nothing: skip it
+        /// (only for the next entry; project settings are restored once Play is on).
+        public static void SkipNextReload()
+        {
+            if (EditorSettings.enterPlayModeOptionsEnabled && (EditorSettings.enterPlayModeOptions & EnterPlayModeOptions.DisableDomainReload) != 0) return;
+            var was = (EditorSettings.enterPlayModeOptionsEnabled ? "1" : "0") + "|" + (int)EditorSettings.enterPlayModeOptions;
+            SessionState.SetString(OptionsKey, was);
+            try { Directory.CreateDirectory(Path.GetDirectoryName(OptionsFile)); File.WriteAllText(OptionsFile, was); } catch { }
+            EditorSettings.enterPlayModeOptionsEnabled = true;
+            EditorSettings.enterPlayModeOptions |= EnterPlayModeOptions.DisableDomainReload;
+        }
+
+        // the project's own Play options while one entry skips its reload — also in a file, so a crash or a failed entry can't leave them changed
+        const string OptionsFile = "Library/FlexLabLive/play-options";
+        /// The project's Play options back as they were (after the entry that skipped its reload, or after it failed). Safe to call any time.
+        public static void RestoreOptions()
         {
             var o = SessionState.GetString(OptionsKey, "");
+            if (o.Length == 0) try { if (File.Exists(OptionsFile)) o = File.ReadAllText(OptionsFile).Trim(); } catch { }
             if (o.Length == 0) return;
             SessionState.EraseString(OptionsKey);
+            try { File.Delete(OptionsFile); } catch { }
             var q = o.Split('|');
+            if (q.Length < 2) return;
             EditorSettings.enterPlayModeOptionsEnabled = q[0] == "1";
             EditorSettings.enterPlayModeOptions = (EnterPlayModeOptions)int.Parse(q[1]);
         }
 
+        // the files FlexLab AI drops (run, restart, undo) are looked for 10 times a second, not every editor frame
+        static double runLookAt, undoLookAt, restartLookAt;
+        static bool LookAtFiles(ref double at) { var now = EditorApplication.timeSinceStartup; if (now < at) return false; at = now + 0.1; return true; }
+
         static void WatchRestart()
         {
-            if (File.Exists(RestartFile))
+            if (LookAtFiles(ref restartLookAt) && File.Exists(RestartFile))
             {
                 try { File.Delete(RestartFile); } catch { }
                 if (EditorApplication.isPlaying)
                 {
                     try { HotState.Capture(); } catch (Exception e) { Debug.LogWarning("[hot] could not save the game state: " + e.Message); }
                     SessionState.SetBool(ReenterKey, true);
+                    SessionState.SetBool(ReenterAgentKey, SessionState.GetBool(AgentPlay.AgentPlayKey, false));   // FlexLab's own Play stays its own
                     Report("RESTARTING", "restarting Play: exiting, Unity compiles the code, entering again", new string[0]);
                     EditorApplication.ExitPlaymode();
                 }
@@ -1373,14 +1421,8 @@ namespace FlexLab.Live.Hot
                 if (compileFailed) Report("ERROR", "Play not started: Unity could not compile the code (errors below)", compileErrors);
                 else
                 {
-                    // The domain was just reloaded by the compile — a second reload on entering Play adds nothing: skip it
-                    // (only for this entry; project settings are restored right after).
-                    if (!EditorSettings.enterPlayModeOptionsEnabled || (EditorSettings.enterPlayModeOptions & EnterPlayModeOptions.DisableDomainReload) == 0)
-                    {
-                        SessionState.SetString(OptionsKey, (EditorSettings.enterPlayModeOptionsEnabled ? "1" : "0") + "|" + (int)EditorSettings.enterPlayModeOptions);
-                        EditorSettings.enterPlayModeOptionsEnabled = true;
-                        EditorSettings.enterPlayModeOptions |= EnterPlayModeOptions.DisableDomainReload;
-                    }
+                    SkipNextReload();
+                    if (SessionState.GetBool(ReenterAgentKey, false)) { SessionState.SetBool(ReenterAgentKey, false); SessionState.SetBool(AgentPlay.AgentPlayKey, true); }
                     EditorApplication.EnterPlaymode();
                 }
             }
@@ -1812,7 +1854,7 @@ namespace FlexLab.Live.Hot
             return compiler;
         }
 
-        static string PackageDir()
+        internal static string PackageDir()
         {
             var info = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(HotReload).Assembly);
             return info != null ? info.resolvedPath : Path.GetFullPath("Packages/com.flexlab.live");

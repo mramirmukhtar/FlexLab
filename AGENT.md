@@ -20,7 +20,7 @@ topic (read only the topic you need).
 - Check in the same call: `return $"{t.position} {t.eulerAngles} {t.localScale}";`.
 - Vague details: pick an obvious default (rotate = around world Y, "a bit" = 0.5 m) and say it. Ask only when the choice changes the result.
 - **Never** edit `.unity` / `.prefab` / `.mat` / `.asset` files as text and don't read scene files (Unity has them open; FlexLab AI blocks it).
-- FlexLab AI with full access off: one shell command per call (no pipes, `&&`, `&`); read files with Read, search with Grep/Glob.
+- FlexLab AI with full access off: one shell command per call (no pipes, `&&`, `&`); read files with Read, search with one `grep -rn` or `rg` command (Grep/Glob where your Claude Code has them).
 - Quote shell globs for zsh: `--include='*.cs'`.
 - Mechanic notes: a project with `.md` notes beside mechanics (`Dash.cs` → `Dash.md`): read one before a change, write one for a new one.
 
@@ -65,6 +65,11 @@ topic (read only the topic you need).
   - `yield return Hot.Trace(() => value, 2);` (a wait) — min, max, period over 2 s; a position: speeds, jumps;
     `Hot.Trace(items, x => value, 2)` — each item's, numbers in `Hot.Traced`.
   - Waits: `yield return 0.3f;` (game time) · `yield return Hot.Until(() => cond, 3);` · `yield return Hot.Step(5)` (frames).
+  - `Hot.Fast(4)` first in a check that waits more than ~10 s of game time (a flight, a timer, a long walk): the game runs 4× faster,
+    set back when the check ends (not for input feel). `Hot.Fixed()` — exactly 1/60 s per frame: repeatable numbers on a slow editor.
+  - `Hot.Look()` — what the game camera sees, as text: objects on screen biggest first, where on screen, distance, what hides them,
+    material (`Hot.Look("scene")` — the person's Scene view). **Numbers first, pixels last:** visible / where / overlap / position →
+    `Hot.Look()`, `Hot.UI()`, `Hot.Expect`; a screenshot only for how it looks (materials, light, effects, UI style).
   - `Hot.Shot("name", target)` — the object from 3 sides; `Hot.Shot("name")` — the game view.
   - `Hot.Place(player, pos, lookAt: point)` — a test teleport, put back after the check.
   - `yield return Hot.Walk(player, toward: point, seconds: 2)` — real keys; path, speeds, stalls.
@@ -77,16 +82,25 @@ topic (read only the topic you need).
 - `run` (check or change; `name` keeps it, `fresh` restores the savepoint, `patch:[{old,new}]` fixes and reruns the last code;
   without code: `{recheck:true}` reruns kept checks, `{play:"on"|"restart"}`, `{}` = the last edit's outcome;
   `{tests:"editmode"|"playmode", filter?}` the project's own tests — run them before saying done if it has any),
-  `api` (a project class's members before using or extending it), `inspect` (an object's or asset's real setup, an asset's users, `lights:true`),
-  `probe` (rays and free surfaces in the level), `help {topic}` (the rules below, one topic at a time).
+  `api` (a project class's members before using or extending it; `usages:["Health.TakeDamage"]` — every caller/reader/writer by meaning in Assets C#; it can't see names in strings (SendMessage, Invoke), UnityEvents and animation events in scenes/prefabs, or `#if` code that isn't compiled — before a rename grep the name too), `inspect` (an object's or asset's real setup, an asset's users, `lights:true`),
+  `help {topic}` (the rules below, one topic at a time).
 - A permission the person denied is final: go on without it or ask.
 - `pausepoint {file, line, condition?, watch?, run?}` (Play): the locals, fields and call path at that line when the game reaches
   it, without editing the file — instead of adding Debug.Log.
 
+## A big list of tasks
+When one message asks for several separate things:
+- First `tasks` with all of them, then look before changing anything: which scripts, scene objects and system each touches (`api {usages}`, `inspect`), and whether it can be done in the open scene on this git branch.
+- Don't split by default. Tasks that share a file, a scene object or a system, or where one needs another done first, stay with ONE agent, in order. Small tasks: do them yourself. Only a task independent of all the others and more than a few edits gets its own sub-chat (`chats`, at most 3). Parts of one task that must fit together are for helpers, not chats.
+- Not possible here (a scene that isn't open, code only on another branch — `git branch -a`, `git log --all -- <path>` — or it needs a second player or a device): don't start it, never switch the branch or scene for it; say where it is and what the person should do.
+- Every task clear and exact: start at once (open the sub-chats, do yours). Something unclear or risky, or the split itself is a real choice: write the plan in a few lines (yourself in order / each sub-chat / not here / what you need to know) and end with QUESTION: Start?
+- What touches everyone's work (logs everywhere, a rename, cleaning docs or rules): keep it for last; you are told when your sub-chats end.
+- Chats of one split write to each other with `message {to, text}` only when the other must know or act. A sub-chat's end is reported to the main by itself.
+
 ## Topics — `help {topic}` (without the tool: that section of `AGENT-MORE.md`); read a topic before work it covers
 `check-helpers` (every Hot.* helper, what a result reports) · `input` (keys, mouse, clicks in a check) · `ui` (the game's buttons) · `materials-assets`
 (materials, shared assets, data, shaders) · `prefabs-keep` (Hot.Keep, prefabs, a new mechanic in Play) · `hot-reload` (what applies in
-Play, RESTART, start-up code) · `network` (FishNet) · `team` (a FlexLab room) · `tools` (api/inspect/probe and run without code in detail) · `no-cli`
+Play, RESTART, start-up code) · `network` (FishNet) · `team` (a FlexLab room) · `tools` (api/inspect and run without code in detail) · `no-cli`
 (without the Unity CLI) · `other-programs` (Blender, ffmpeg).
 
 ## Saving to git

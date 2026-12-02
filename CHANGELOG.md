@@ -1,5 +1,18 @@
 # What's new in FlexLab
 
+## 0.6.48 — 2026-12-02
+- Flight recorder: the last 20 s of Play. "Clip 20 s" opens Replay — mark several problems, each over its own stretch of time, with smooth red paint and a required "what's wrong", then send them all to the chat. The last 20 s stay after you leave Play; a paused game doesn't use them up. On/off in FlexLab → Advanced.
+- A big task list can be split: the main chat opens up to 3 sub-chats that work in parallel and report back.
+- Tool calls survive a script reload: no more failed calls while Unity recompiles.
+- Chats from another git branch open read only ("On another branch: X").
+- FlexLab AI opens with the project, beside the Inspector, until you close it.
+- Before it finishes, the agent checks what the request changed (compile, missing scripts and references, unsaved scenes, new errors); each finished task shows what proved it and how long it took.
+- Each request carries what happened since the last one: new Console errors, your play and scene edits, the selection.
+- A big idle chat suggests Compact; long messages fold to their first lines.
+- When you stop or pause Play during a check, the check ends at once and the agent is told.
+- Watchdog asks Wait / Restart before restarting Unity; autosave skips snapshots when nothing changed.
+- Less editor overhead; rounded buttons in every theme.
+
 ## 0.6.47 — 2026-12-02
 - FlexLab AI no longer hangs on "Checks in the game…" when you stop Play during its check: the check ends, the agent is told, and it reads your new messages.
 

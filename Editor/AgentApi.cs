@@ -15,8 +15,7 @@ using Assembly = System.Reflection.Assembly;
 namespace FlexLab.Live
 {
     /// The `api` tool: cards of the project's own types (members with signatures and file:line, docs, derived types, scene
-    /// objects that carry them) from the loaded assemblies — including classes changed or added in Play by hot reload —
-    /// and `find`: one type's or member's declaration and body.
+    /// objects that carry them) from the loaded assemblies — including classes changed or added in Play by hot reload.
     static class AgentApi
     {
         const BindingFlags Declared = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
@@ -92,12 +91,10 @@ namespace FlexLab.Live
             var sb = new StringBuilder();
             if (EditorApplication.isPlaying && p.hot.Count + p.newInPlay.Count > 0)
                 sb.AppendLine($"(in Play: {p.hot.Count} class(es) changed and {p.newInPlay.Count} added by code edits — shown as they are now)");
-            var find = (string)a["find"];
-            if (!string.IsNullOrWhiteSpace(find)) { Find(p, find.Trim(), sb); return AgentText.Cap(sb, "the body is longer; read the file at the line given"); }
             var names = a["types"] is JArray arr ? arr.Select(x => (string)x).ToList()
                       : a["types"] is JValue v ? ((string)v).Split(',').ToList() : new List<string>();
             names = names.Where(n => !string.IsNullOrWhiteSpace(n)).ToList();
-            if (names.Count == 0) return "give types (type names) or find (a type or member name)";
+            if (names.Count == 0) return "give types (type names)";
             bool all = (string)a["members"] == "all";
             foreach (var n in names)
             {
@@ -106,7 +103,7 @@ namespace FlexLab.Live
                 foreach (var t in found.Take(3)) Card(p, t, all, sb);
                 if (found.Count > 3) sb.AppendLine($"… {found.Count - 3} more types named {n}: " + string.Join(", ", found.Skip(3).Select(t => t.FullName)));
             }
-            return AgentText.Cap(sb, "ask for fewer types, or find one member");
+            return AgentText.Cap(sb, "ask for fewer types");
         }
 
         // ── where a type is declared ──
@@ -494,72 +491,6 @@ namespace FlexLab.Live
                 }
             }
             return m.Name;
-        }
-
-        // ── find: one declaration and its body ──
-
-        static void Find(Project p, string name, StringBuilder sb)
-        {
-            string typePart = null, member = name;
-            var dot = name.LastIndexOf('.');
-            if (dot > 0) { typePart = name.Substring(0, dot); member = name.Substring(dot + 1); }
-            member = member.Split('(')[0].Trim();
-            int shown = 0;
-            // a type with that name
-            if (typePart == null || Resolve(p, name).Count > 0)
-                foreach (var t in Resolve(p, name).Take(2))
-                {
-                    var d = DeclsCached(p, t);
-                    if (d.Count == 0) { sb.AppendLine($"{TypeName(t)}: compiled, but its source file wasn't found"); continue; }
-                    foreach (var (file, start, end, line) in d) Body(sb, $"{Kind(t)} {TypeName(t)}", file, start, end, line);
-                    shown++;
-                }
-            if (shown > 0) return;
-            // a member: Type.Member or a bare name in any project type
-            var owners = typePart != null ? Resolve(p, typePart) : p.types.Where(t => !HotSuffix.IsMatch(t.Name)).ToList();
-            var hits = new List<(Type t, MemberInfo m)>();
-            foreach (var t in owners)
-            {
-                var live = p.hot.TryGetValue(t.FullName, out var h) ? h : t;
-                foreach (var m in Members(live).Where(m => m.Name == member || m is ConstructorInfo && Short(t) == member)) { hits.Add((t, m)); }
-                if (hits.Count > 12) break;
-            }
-            foreach (var group in hits.GroupBy(x => x.t).Take(4))
-            {
-                var t = group.Key;
-                var decls = DeclsCached(p, t);
-                bool method = group.First().m is MethodBase;
-                var at = MemberDecls(decls, member, method);
-                if (at.Count == 0 && !method) at = MemberDecls(decls, member, true);
-                if (at.Count == 0) { foreach (var (_, m) in group) sb.AppendLine($"{TypeName(t)}.{Sig(m)} — declaration not found in source"); continue; }
-                foreach (var (file, offset, line) in at.Take(4))
-                {
-                    var (_, clean, _) = CsSource.Read(file);
-                    Body(sb, $"{TypeName(t)}.{member}", file, StartOfDecl(clean, offset), CsSource.DeclEnd(clean, offset), CsSource.LineOf(CsSource.Read(file).lines, StartOfDecl(clean, offset)));
-                }
-                shown++;
-            }
-            if (hits.GroupBy(x => x.t).Count() > 4) sb.AppendLine($"… also in: " + string.Join(", ", hits.GroupBy(x => x.t).Skip(4).Select(g => TypeName(g.Key))));
-            if (shown == 0) sb.AppendLine($"{name}: no type or member with that name in the project's code{Elsewhere(member)}");
-        }
-
-        static string Kind(Type t) => t.IsInterface ? "interface" : t.IsEnum ? "enum" : t.IsValueType ? "struct" : "class";
-
-        // back from a member's name to the start of its declaration line (modifiers, return type)
-        static int StartOfDecl(string clean, int offset) { int s = clean.LastIndexOf('\n', Math.Max(0, offset - 1)) + 1; while (s < offset && char.IsWhiteSpace(clean[s])) s++; return s; }
-
-        static void Body(StringBuilder sb, string title, string file, int start, int end, int line)
-        {
-            var (text, _, lines) = CsSource.Read(file);
-            int s = StartOfDecl(text, start);
-            int endLine = CsSource.LineOf(lines, Math.Max(start, end - 1));
-            sb.AppendLine($"### {title} — {file}:{line}-{endLine}");
-            var body = text.Substring(s, Math.Max(0, Math.Min(end, text.Length) - s));
-            // dedent by the declaration's own indent
-            int indent = start - (text.LastIndexOf('\n', Math.Max(0, start - 1)) + 1);
-            var outLines = body.Split('\n').Select((l, i) => i == 0 ? l.TrimStart() : l.Length >= indent && l.Substring(0, indent).Trim().Length == 0 ? l.Substring(indent) : l.TrimStart()).Select(l => l.TrimEnd('\r'));
-            sb.AppendLine(string.Join("\n", outLines));
-            sb.AppendLine();
         }
 
         /// Not code: scene objects and assets with that name, so the agent knows where to look instead.

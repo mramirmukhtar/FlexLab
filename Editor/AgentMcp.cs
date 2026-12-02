@@ -32,9 +32,11 @@ namespace FlexLab.Live
             // a `play` call waiting for Play keeps its request's socket over the reload (before the server closes it)
             AssemblyReloadEvents.beforeAssemblyReload += () =>
             {
+                closing = true;
                 try { AgentPlay.BeforeReload(); } catch (Exception e) { Debug.LogException(e); }
                 try { AgentCompile.BeforeReload(); } catch (Exception e) { Debug.LogException(e); }   // a `run` waiting for saved scripts
                 try { AgentPermission.BeforeReload(); AgentTests.BeforeReload(); } catch (Exception e) { Debug.LogException(e); }   // waiting permission cards, a test run
+                try { AnswerOpen(); } catch (Exception e) { Debug.LogException(e); }   // every other call still open gets its answer now
                 Stop();
             };
             EditorApplication.quitting += Stop;
@@ -66,6 +68,36 @@ namespace FlexLab.Live
 
         static void Stop() { try { http?.Close(); } catch { } http = null; port = 0; }
 
+        // tool calls not answered yet; whoever takes one out of here answers it (the call itself, or the script reload)
+        class Open { public JToken id; public string name; public volatile bool started; }
+        static readonly ConcurrentDictionary<HttpListenerContext, Open> open = new();
+        static volatile bool closing;
+        static readonly string Boot = Guid.NewGuid().ToString("N");   // a new one after every script reload
+        /// Its socket goes over the reload (AgentPlay.Carried.Take): the reload must not answer it.
+        internal static void Carried(HttpListenerContext c) => open.TryRemove(c, out _);
+
+        // before a script reload closes the server: a call that never began gets 503 (the relay sends it again after the reload,
+        // so it runs once); one cut part-way says so — never run twice. Quick calls whose work is done get a moment to answer.
+        static void AnswerOpen()
+        {
+            static bool Waits(string n) => n == "run" || n == "pausepoint" || n == AgentPermission.Tool;
+            var until = DateTime.UtcNow.AddSeconds(1.5);
+            while (open.Values.Any(o => o.started && !Waits(o.name)) && DateTime.UtcNow < until) System.Threading.Thread.Sleep(2);
+            foreach (var kv in open.ToArray())
+                if (open.TryRemove(kv.Key, out var o))
+                    try
+                    {
+                        var c = kv.Key;
+                        var reply = new JObject { ["jsonrpc"] = "2.0", ["id"] = o.id };
+                        if (!o.started) { c.Response.StatusCode = 503; reply["error"] = new JObject { ["code"] = -32000, ["message"] = "Unity is reloading scripts — call again in a few seconds" }; }
+                        else reply["result"] = Text($"Unity reloaded scripts while `{o.name}` was running, so it was cut off. What it had already changed stays: look before calling it again.", true);
+                        var b = Encoding.UTF8.GetBytes(reply.ToString(Newtonsoft.Json.Formatting.None));
+                        c.Response.ContentType = "application/json"; c.Response.ContentLength64 = b.Length;
+                        c.Response.OutputStream.Write(b, 0, b.Length); c.Response.Close();
+                    }
+                    catch { }
+        }
+
         static async void Listen(HttpListener h)
         {
             while (h.IsListening)
@@ -83,6 +115,7 @@ namespace FlexLab.Live
                 // only the agent FlexLab started: the address carries its secret; a web page (it sends an Origin) is turned away
                 if (!string.IsNullOrEmpty(c.Request.Headers["Origin"])) { c.Response.StatusCode = 403; c.Response.Close(); return; }
                 if (c.Request.Url.AbsolutePath == "/hook/" + token) { await Hook(c); return; }
+                if (c.Request.HttpMethod == "GET" && c.Request.Url.AbsolutePath == "/mcp/" + token + "/boot") { await Answer(c, Boot); return; }   // the relay sees a restart by it
                 if (c.Request.Url.AbsolutePath != "/mcp/" + token) { c.Response.StatusCode = 403; c.Response.Close(); return; }
                 if (c.Request.HttpMethod != "POST") { c.Response.StatusCode = 405; c.Response.Close(); return; }   // no server-sent stream
                 string body;
@@ -92,6 +125,11 @@ namespace FlexLab.Live
                 if (id == null) { c.Response.StatusCode = 202; c.Response.Close(); return; }   // a notification
                 var method = (string)req["method"];
                 request.Value = (c, id);
+                if (method == "tools/call")
+                {
+                    if (closing) { c.Response.StatusCode = 503; c.Response.Close(); return; }   // a reload is starting: the relay sends it again
+                    open[c] = new Open { id = id, name = (string)req["params"]?["name"] };
+                }
                 JToken result = method switch
                 {
                     "initialize" => new JObject
@@ -105,6 +143,7 @@ namespace FlexLab.Live
                     "ping" => new JObject(),
                     _ => null,
                 };
+                if (method == "tools/call" && !open.TryRemove(c, out _)) return;   // the reload answered it already (or its socket was carried over)
                 var reply = new JObject { ["jsonrpc"] = "2.0", ["id"] = id };
                 if (result != null) reply["result"] = result;
                 else reply["error"] = new JObject { ["code"] = -32601, ["message"] = "no method " + method };
@@ -114,7 +153,7 @@ namespace FlexLab.Live
                 await c.Response.OutputStream.WriteAsync(bytes, 0, bytes.Length);
                 c.Response.Close();
             }
-            catch (Exception e) { try { c.Response.StatusCode = 500; c.Response.Close(); } catch { } Debug.LogWarning("[live] FlexLab AI tools: " + e.Message); }
+            catch (Exception e) { if (!open.TryRemove(c, out _) && closing) return; try { c.Response.StatusCode = 500; c.Response.Close(); } catch { } Debug.LogWarning("[live] FlexLab AI tools: " + e.Message); }
         }
 
         /// The command Claude Code runs before each file edit (a PreToolUse hook): it asks this editor whether another chat is
@@ -123,7 +162,8 @@ namespace FlexLab.Live
         {
             Start();
             AgentGate.WarmUp();
-            return port > 0 ? $"curl -s -m 5 -X POST -H \"Content-Type: application/json\" --data-binary @- http://127.0.0.1:{port}/hook/{token}" : null;
+            // over a script reload the server is gone for a few seconds: the hook retries instead of letting the edit pass unchecked
+            return port > 0 ? $"curl -s -m 5 --retry 10 --retry-delay 1 --retry-connrefused --retry-max-time 25 -X POST -H \"Content-Type: application/json\" --data-binary @- http://127.0.0.1:{port}/hook/{token}" : null;
         }
 
         // which chat is changing which file now: two chats never edit one file at the same time; a chat's files are let go when it finishes
@@ -211,8 +251,10 @@ namespace FlexLab.Live
             string note = null;
             if (a["patch"] is JArray patches && patches.Count > 0)
             {
-                var given = (string)a["code"];
+                var given = (string)a["code"]; var file = (string)a["file"]; string fileText = null;
+                if (string.IsNullOrWhiteSpace(given) && !string.IsNullOrEmpty(file)) try { fileText = File.ReadAllText(Path.GetFullPath(file)); } catch { }
                 var (code, from) = !string.IsNullOrWhiteSpace(given) ? (given, "the code given")
+                    : fileText != null ? (fileText, Path.GetFileName(file))
                     : !string.IsNullOrEmpty(name) && (string)kept["name:" + name] is string k ? (k, $"the check kept as '{name}'")
                     : ((string)kept["last"], "the last run's code");
                 if (string.IsNullOrEmpty(code)) return (null, "patch: there is no earlier run to patch" + (string.IsNullOrEmpty(name) ? "" : $" (no check kept as '{name}')") + " — send the code", null);
@@ -227,6 +269,7 @@ namespace FlexLab.Live
                     if (code.IndexOf(old, at + 1, StringComparison.Ordinal) >= 0) return (null, $"patch {i}: `old` is in {from} more than once — give more of the line around it; nothing ran", null);
                     code = code.Substring(0, at) + neu + code.Substring(at + old.Length);
                 }
+                if (fileText != null) try { File.WriteAllText(Path.GetFullPath(file), code); } catch { }   // the check file keeps the fix
                 a = (JObject)a.DeepClone(); a.Remove("patch"); a.Remove("file"); a["code"] = code;
                 note = $"patched {from} ({i} replacement{(i == 1 ? "" : "s")}) and ran it";
             }
@@ -370,11 +413,17 @@ namespace FlexLab.Live
             var session = (string)ev["session_id"] ?? "";
             if ((string)ev["hook_event_name"] == "Stop")
             {   // the agent is about to finish: its task list above the chat must not be left behind (once — then it may stop)
-                string left = null;
-                if ((bool?)ev["stop_hook_active"] != true) try { left = await Main(() => LiveAgent.UnfinishedTasks(session)); } catch { }
-                await Answer(c, (left == null ? new JObject() : new JObject { ["decision"] = "block", ["reason"] =
-                    "Your task list above the chat still shows these as not done: " + left + ". Call mcp__flexlab__tasks once with the whole list as it " +
-                    "really is now (completed for what you did). Don't redo work and don't repeat your answer; if you are waiting for the person, keep the rest as they are. Write nothing about this list or this note — just stop." }).ToString(Newtonsoft.Json.Formatting.None));
+                string left = null, broken = null;
+                if ((bool?)ev["stop_hook_active"] != true)
+                {
+                    try { left = await Main(() => LiveAgent.UnfinishedTasks(session)); } catch { }
+                    try { broken = await Main(() => DoneGate.Audit(session)); } catch (Exception e) { onMain.Enqueue(() => Debug.LogWarning("[flexlab] done check: " + e.Message)); }
+                }
+                var reason = broken ?? "";
+                if (left != null) reason += (reason.Length > 0 ? "\n\n" : "") + "Your task list above the chat still shows these as not done: " + left + ". Call mcp__flexlab__tasks once with the whole list as it " +
+                    "really is now (completed for what you did). Don't redo work and don't repeat your answer; if you are waiting for the person or a chat you opened works on it, keep the rest as they are." +
+                    (broken == null ? " Write nothing about this list or this note — just stop." : "");
+                await Answer(c, (reason.Length == 0 ? new JObject() : new JObject { ["decision"] = "block", ["reason"] = reason }).ToString(Newtonsoft.Json.Formatting.None));
                 return;
             }
             var files = WrittenFiles(ev);
@@ -386,7 +435,17 @@ namespace FlexLab.Live
                     else RequestChanges.AfterTool(session, files);
                 }
                 catch (Exception e) { onMain.Enqueue(() => Debug.LogWarning("[flexlab] request changes: " + e.Message)); }
-                await Answer(c, await AfterWrite(ev)); return;
+                var after = await AfterWrite(ev);
+                var guard = files.Count > 0 ? await Main(() => FieldGuard.After(files.Select(f => { try { return Path.GetFullPath(f); } catch { return f; } }))) : null;
+                var tn = await Main(() => LiveAgent.TasksNudge(session));
+                var nudge = guard != null && tn != null ? guard + "\n\n" + tn : guard ?? tn;
+                if (nudge != null)
+                {   // the task list left behind: said beside whatever the write check found
+                    var o = after.Length > 0 ? JObject.Parse(after) : new JObject { ["hookSpecificOutput"] = new JObject { ["hookEventName"] = "PostToolUse" } };
+                    var h = (JObject)o["hookSpecificOutput"]; h["additionalContext"] = ((string)h["additionalContext"] is string ac && ac.Length > 0 ? ac + "\n\n" : "") + nudge;
+                    after = o.ToString(Newtonsoft.Json.Formatting.None);
+                }
+                await Answer(c, after); return;
             }
             string reply = "";   // nothing: the call goes ahead
             // a commit takes only this chat's files: without --files, the agent is given them (one commit per task — the person checks each)
@@ -404,8 +463,9 @@ namespace FlexLab.Live
                 }
             }
             // searching scene, prefab or material files as text for an asset's GUID: inspect says who uses an asset, without reading them
-            if ((string)ev["tool_input"]?["command"] is string gc && System.Text.RegularExpressions.Regex.IsMatch(gc, @"(^|[\s;&|(])(e?grep|rg|ag|ack|git\s+grep)\s")
-                && System.Text.RegularExpressions.Regex.IsMatch(gc, @"\.(unity|prefab|mat)\b"))
+            // (only a search command's own words count: a script or heredoc that mentions both elsewhere is fine)
+            if ((string)ev["tool_input"]?["command"] is string gc && !gc.Contains("<<") && System.Text.RegularExpressions.Regex.Split(gc, @"[;&|\n]+")
+                    .Any(seg => System.Text.RegularExpressions.Regex.IsMatch(seg, @"^\s*\(?\s*(e?grep|rg|ag|ack|git\s+grep)\s") && System.Text.RegularExpressions.Regex.IsMatch(seg, @"\.(unity|prefab|mat)\b")))
             {
                 await Answer(c, new JObject { ["hookSpecificOutput"] = new JObject { ["hookEventName"] = "PreToolUse", ["permissionDecision"] = "deny",
                     ["permissionDecisionReason"] = "FlexLab: don't search .unity/.prefab/.mat files as text (Unity has them open, and GUID greps are slow and miss things). " +
@@ -446,6 +506,7 @@ namespace FlexLab.Live
             }
             // a shell command's start: the .cs files it writes are checked after it (AgentGate)
             if (reply.Length == 0) AgentGate.Before(ev);
+            if (reply.Length == 0) foreach (var f in files) { try { FieldGuard.Before(Path.GetFullPath(f)); } catch { } }   // serialized fields before the edit
             // the files as they are before the tool writes them: what the request changed (RequestChanges, for Rewind)
             // (a shell command: a project snapshot before and after it — the paths in its text are often relative or partial)
             bool shell = (string)ev["tool_name"] == "Bash";
@@ -516,14 +577,43 @@ namespace FlexLab.Live
                         },
                     } },
                 }),
+            Tool("chats", "Open sub-chats: new FlexLab AI chats under this one that work at the same time as you, one independent task (or one ordered " +
+                "group of tasks) each. Only for tasks that share no files, scene objects or system with each other or with what you do yourself — those stay " +
+                "with one agent, in order. Not for small tasks (do them yourself) or parts of one task (helpers). At most 3 at work. `plan` is the whole split " +
+                "in a few lines (who does what, in what order, what you keep for last) — every sub-chat gets it. `task` is all else a sub-chat knows: the person's " +
+                "words for it, what you already found (files, objects, the cause), what it must not touch. Each reports to you when it ends; write to one with message.",
+                new JObject
+                {
+                    ["plan"] = new JObject { ["type"] = "string", ["description"] = "the whole split in a few lines" },
+                    ["chats"] = new JObject { ["type"] = "array", ["description"] = "1–3 sub-chats", ["items"] = new JObject
+                    {
+                        ["type"] = "object", ["required"] = new JArray("title", "task"),
+                        ["properties"] = new JObject
+                        {
+                            ["title"] = new JObject { ["type"] = "string", ["description"] = "short, in the person's words (the chat list shows it)" },
+                            ["task"] = new JObject { ["type"] = "string", ["description"] = "the task, what you found, what not to touch" },
+                        },
+                    } },
+                }),
+            Tool("message", "Write to another chat of this split: `to` is \"main\" or a sub-chat's title. Only when the other must know or act (you changed " +
+                "something it relies on, it blocks you, a question for the main; the main giving a sub-chat more work). It reaches a working chat at once and " +
+                "starts an idle one. A sub-chat's end-of-work report goes to the main by itself — don't send it; a report needs no reply.",
+                new JObject
+                {
+                    ["to"] = new JObject { ["type"] = "string", ["description"] = "\"main\" or a sub-chat's title" },
+                    ["text"] = new JObject { ["type"] = "string" },
+                }),
             Tool("api", "The project's own C# types as cards: namespace, base and interfaces, public and [SerializeField] members with signatures, " +
                 "/// docs and file:line, derived types, scene objects that carry it. Includes classes changed or added in Play. " +
-                "Or `find`: one type's or member's declaration and body. Use it to learn a class's API before using or extending it.",
+                "Use it to learn a class's API before using or extending it. " +
+                "Or `usages`: where types and members are used, found by meaning (not text — no false hits from same-named things): every use with its file:line, " +
+                "the member it sits in and whether it calls, reads or writes; derived types, implementers, overrides. Several at once. Use it instead of grep for " +
+                "\"who calls / who changes / who uses X\" in the project's scripts.",
                 new JObject
                 {
                     ["types"] = new JObject { ["type"] = "array", ["items"] = new JObject { ["type"] = "string" }, ["description"] = "type names, e.g. [\"GunTool\",\"HeldTool\"]" },
                     ["members"] = new JObject { ["type"] = "string", ["enum"] = new JArray("public", "all"), ["description"] = "public (default: public, protected and [SerializeField]) or all" },
-                    ["find"] = new JObject { ["type"] = "string", ["description"] = "a type or member name (\"Fire\", \"GunTool.Fire\"): its signature, file:line and body" },
+                    ["usages"] = new JObject { ["type"] = "array", ["items"] = new JObject { ["type"] = "string" }, ["description"] = "types or members: [\"Health.TakeDamage\", \"Player.speed\", \"IDamageable\"]" },
                 }),
             Tool("inspect", "A scene object or an asset as it is now (Edit mode or Play): components with their serialized values, where references point " +
                 "(asset paths, hierarchy paths), children, the prefab it comes from and its overrides. A camera adds its URP data and the Volume " +
@@ -535,15 +625,6 @@ namespace FlexLab.Live
                     ["fields"] = new JObject { ["type"] = "boolean", ["description"] = "serialized values of each component (default true)" },
                     ["lights"] = new JObject { ["type"] = "boolean", ["description"] = "instead: what lights the target — each light that reaches it (intensity, colour, range, distance, attenuation, shadows, culling mask, what blocks it), ambient, environment, fog, tonemapping and exposure from the Volumes" },
                     ["point"] = new JObject { ["type"] = "array", ["items"] = new JObject { ["type"] = "number" }, ["description"] = "[x,y,z]: the lighting at this point (alone, or a point on the target)" },
-                }),
-            Tool("probe", "Spatial questions answered by the scene's physics (Edit mode or Play; triggers and moving bodies skipped). rays: what each ray hits " +
-                "(object, point, normal, distance), how far that surface stays flat left/right/up/down (sampled), the floor below, free room in front. " +
-                "surfaces: walls or floors with a clear flat area of at least minW×minH, nearest first, with centre, normal, size, floor in front. " +
-                "Use it to place or check things in the level (a portal on a wall, a spawn point on a floor) by measurement.",
-                new JObject
-                {
-                    ["rays"] = new JObject { ["type"] = "array", ["description"] = "[{from:[x,y,z], dir:[x,y,z], max:50, below:3, front:10}]", ["items"] = new JObject { ["type"] = "object" } },
-                    ["surfaces"] = new JObject { ["type"] = "object", ["description"] = "{minW:1.2, minH:2, facing:\"wall\"|\"floor\"|\"any\", standable:true, near:[x,y,z], within:30, limit:12}" },
                 }),
             Tool("help", "FlexLab's rules on one topic, on demand (the core rules list the topics). Read a topic before the work it covers. " +
                 "Without `topic`: the list of topics.",
@@ -569,24 +650,38 @@ namespace FlexLab.Live
                 }),
         };
 
+        // tools that only read: Claude Code may call several of them at once (api + inspect + probe in one step)
+        static readonly string[] ReadOnly = { "api", "inspect", "help" };
         static JObject Tool(string name, string description, JObject properties) => new JObject
         {
             ["name"] = name,
             ["_meta"] = new JObject { ["anthropic/alwaysLoad"] = true },
             ["description"] = description,
             ["inputSchema"] = new JObject { ["type"] = "object", ["properties"] = properties },
+            ["annotations"] = new JObject { ["readOnlyHint"] = Array.IndexOf(ReadOnly, name) >= 0 },
         };
 
         static async Task<JObject> Call(string name, JObject a)
         {
             if (name == AgentPermission.Tool) { var (pc, pid) = request.Value; return await AgentPermission.Request(a, pc, pid); }
             // Unity's main thread stuck (a modal dialog, a long import): say so instead of hanging
-            var alive = Main(() => true);
+            var alive = Main(() => true, mark: false);
             if (await Task.WhenAny(alive, Task.Delay(20000)) != alive)
                 return Text("Unity's editor hasn't answered for 20 s — a dialog may be open in Unity, or a long import or compile is running. " +
                     "Ask the person to look at the Unity window (close the dialog), then call again.", true);
             if (name == "pausepoint") { var (ppText, ppError) = await AgentProbePoint.Run(a); return Text(ppText, ppError); }
+            if (name == "api" && a["usages"] is JArray uq && uq.Count > 0)
+            {
+                var found = await AgentGate.Usages(uq.Select(x => (string)x).ToArray());
+                if (a["types"] == null) return Text(found, false);
+                return Text(found + "\n\n" + await Main(() => AgentApi.Run(a)), false);
+            }
             if (Query(name) is Func<JObject, string> query) return Text(await Main(() => { try { return query(a); } catch (Exception e) { return $"{name} failed: {e.GetType().Name}: {e.Message}"; } }), false);
+            if (name == "chats" || name == "message")
+            {   // they need the caller's chat
+                var from = request.Value.c?.Request.QueryString["chat"];
+                return Text(await Main(() => name == "chats" ? LiveAgent.OpenChats(from, (string)a["plan"], a["chats"] as JArray) : LiveAgent.Message(from, (string)a["to"], (string)a["text"])), false);
+            }
             if (name != "run") return Text("no tool " + name, true);
             if ((bool?)a["recheck"] == true) return await Recheck((a["names"] as JArray)?.Select(x => (string)x).ToArray());
             if (a["tests"] != null) { var (tc, tid) = request.Value; return await AgentTests.Run(a, tc, tid); }   // the project's Unity tests (AgentTests)
@@ -609,7 +704,11 @@ namespace FlexLab.Live
             a = (JObject)a.DeepClone(); a.Remove("play"); if (playState != null) a["play"] = true;
             // code that deletes or overwrites project data runs only when confirmed (the agent says what goes)
             var risky = System.Text.RegularExpressions.Regex.Matches(code, @"AssetDatabase\.(DeleteAsset|DeleteAssets|MoveAssetToTrash)|\bFile\.Delete|\bDirectory\.Delete|FileUtil\.Delete\w*|DestroyImmediate\s*\([^;]*,\s*true\s*\)|EditorSceneManager\.NewScene|PrefabUtility\.UnpackPrefabInstance")
-                .Cast<System.Text.RegularExpressions.Match>().Select(m => m.Value).Distinct().ToList();
+                .Cast<System.Text.RegularExpressions.Match>()
+                // deleting a temporary file (the check's own scratch, Temp/, Library/) is not project data
+                .Where(m => { int s0 = code.LastIndexOf('\n', Math.Max(0, m.Index - 1)) + 1, e0 = code.IndexOf('\n', m.Index); var line = code.Substring(s0, (e0 < 0 ? code.Length : e0) - s0);
+                    return !System.Text.RegularExpressions.Regex.IsMatch(line, @"GetTempPath|GetTempFileName|""Temp/|""Library/|/tmp/|scratchpad|temporaryCachePath"); })
+                .Select(m => m.Value).Distinct().ToList();
             if (risky.Count > 0 && (bool?)a["confirm"] != true)
                 return Text("Not run: this code deletes or overwrites project data (" + string.Join(", ", risky) + "). If the person asked for that, run it again with confirm: true " +
                     "and say in your answer exactly what was removed or replaced; otherwise do it without deleting.", true);
@@ -653,7 +752,7 @@ namespace FlexLab.Live
                 await Settle(30);
                 await Main(() => { if (EditorApplication.isPlaying && EditorApplication.isPaused && SessionState.GetBool(PausedKey, false)) { EditorApplication.isPaused = false; SessionState.SetBool(PausedKey, false); } return true; });
                 var all = await Main(() => HotReload.RecheckAsync(names)); var text = await all;
-                await Main(() => { if (EditorApplication.isPlaying && !EditorApplication.isPaused && SessionState.GetBool(AgentPlay.AgentPlayKey, false)) { EditorApplication.isPaused = true; SessionState.SetBool(PausedKey, true); } return true; });
+                await Main(() => { if (EditorApplication.isPlaying && !EditorApplication.isPaused && PauseAfterCheck) { EditorApplication.isPaused = true; SessionState.SetBool(PausedKey, true); } return true; });
                 return Text(text, false);
             }
             finally { oneCheck.Release(); }
@@ -671,7 +770,6 @@ namespace FlexLab.Live
         {
             "api" => AgentApi.Run,
             "inspect" => AgentInspect.Run,
-            "probe" => AgentProbe.Run,
             "help" => AgentHelp.Run,
             "tasks" => a => a["tasks"] is JArray t && t.Count > 0 ? "Shown to the person." : "tasks: give the whole list [{text, status}]",
             _ => null,
@@ -694,7 +792,7 @@ namespace FlexLab.Live
             var check = await run;
             await Main(() =>
             {
-                if (EditorApplication.isPlaying && !EditorApplication.isPaused && SessionState.GetBool(AgentPlay.AgentPlayKey, false))
+                if (EditorApplication.isPlaying && !EditorApplication.isPaused && PauseAfterCheck)
                 { EditorApplication.isPaused = true; SessionState.SetBool(PausedKey, true); }
                 return true;
             });
@@ -769,6 +867,8 @@ namespace FlexLab.Live
         }
 
         internal const string PausedKey = "FlexLab.Live.PausedBetweenChecks";
+        /// After a check the game stands paused while FlexLab AI goes on (it edits or thinks) — only in the Play FlexLab entered, never the person's.
+        static bool PauseAfterCheck => SessionState.GetBool(AgentPlay.AgentPlayKey, false);
         /// A check is waiting for its turn or running.
         internal static bool CheckBusy => oneCheck.CurrentCount == 0;
 
@@ -830,10 +930,12 @@ namespace FlexLab.Live
             ["isError"] = error,
         };
 
-        static Task<T> Main<T>(Func<T> f)
+        static Task<T> Main<T>(Func<T> f, bool mark = true)
         {
             var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-            onMain.Enqueue(() => { try { tcs.SetResult(f()); } catch (Exception e) { tcs.SetException(e); } });
+            // the call's work begins with its first main-thread job: from then on a reload says "cut off" instead of sending it again
+            var o = mark && request.Value.c is HttpListenerContext rc && open.TryGetValue(rc, out var x) ? x : null;
+            onMain.Enqueue(() => { if (o != null) o.started = true; try { tcs.SetResult(f()); } catch (Exception e) { tcs.SetException(e); } });
             return tcs.Task;
         }
     }

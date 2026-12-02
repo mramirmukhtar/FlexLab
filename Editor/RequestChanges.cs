@@ -163,7 +163,9 @@ namespace FlexLab.Live
             try
             {
                 Open(req, chat, title);
+                if (scenes) DoneGate.Before(req);   // what is already broken in the open scenes isn't this request's doing
                 if (scenes && !EditorApplication.isPlayingOrWillChangePlaymode) AssetDatabase.SaveAssets();   // assets changed in memory are on disk in both snapshots
+                AgentContext.AgentActs++;   // what this run changes is the agent's, not the person's
                 return new RunScope { req = req, chat = chat, at = DateTime.UtcNow, before = Autosave.Checkpoint(RunRef, "before a FlexLab AI step", scenes: false), scenes = scenes ? SceneTexts() : null, scenesPre = scenes ? ScenesBefore() : null };
             }
             catch (Exception e) { Debug.LogWarning("[flexlab] request changes: " + e.Message); return null; }
@@ -173,20 +175,24 @@ namespace FlexLab.Live
         /// Returns a note for the agent when it changed scene objects another working chat is editing (its scene changes are undone then).
         public static string EndRun(RunScope s)
         {
-            if (s == null || Of(s.req) is not Log l) return null;
+            if (s == null) return null;
+            // Unity publishes scene changes a frame later: the run's own still count as the agent's then
+            EditorApplication.delayCall += () => EditorApplication.delayCall += () => AgentContext.AgentActs = Math.Max(0, AgentContext.AgentActs - 1);
+            if (Of(s.req) is not Log l) return null;
             string busy = null;
             try
             {
                 if (s.scenes != null && !EditorApplication.isPlayingOrWillChangePlaymode) AssetDatabase.SaveAssets();
                 var scenesAfter = s.scenes != null ? SceneTexts() : new Dictionary<string, string>();
                 // scene objects: two chats never change one object at once — the objects this run changed are this chat's until its request ends
-                var mine = new List<(string key, string name)>(); var theirs = new List<(string name, string holder)>();
+                var mine = new List<(string key, string name)>(); var theirs = new List<(string name, string holder)>(); var checkObjs = new List<(string scene, string id)>();
                 foreach (var kv in scenesAfter)
                     if (s.scenes != null && s.scenes.TryGetValue(kv.Key, out var copy0) && copy0 != kv.Value)
                         foreach (var (id, name) in ChangedObjects(Get(copy0), Get(kv.Value)))
                         {
                             var key = kv.Key + "#" + id;
                             if (AgentMcp.ObjectHolder(key, s.chat) is string h) theirs.Add((name, h)); else mine.Add((key, name));
+                            checkObjs.Add((kv.Key, id));
                         }
                 if (theirs.Count > 0)
                 {   // undo this run's scene changes when it was one quick call (nothing the person did meanwhile is lost); else only say so
@@ -203,6 +209,7 @@ namespace FlexLab.Live
                     if (undo) { scenesAfter = SceneTexts(); mine.Clear(); }
                 }
                 foreach (var m in mine) AgentMcp.ClaimObject(m.key, m.name, s.chat);
+                if (theirs.Count == 0 && Problems(checkObjs) is string bad) busy = bad;
                 foreach (var kv in scenesAfter)
                     if (s.scenes != null && s.scenes.TryGetValue(kv.Key, out var copy) && copy != kv.Value)
                     {
@@ -228,6 +235,44 @@ namespace FlexLab.Live
             }
             catch (Exception e) { Debug.LogWarning("[flexlab] request changes: " + e.Message); }
             return busy;
+        }
+
+        /// What a run broke on the objects it changed: missing scripts and references that point at nothing — said in its result at once.
+        static string Problems(List<(string scene, string id)> objs)
+        {
+            var gos = new List<GameObject>();
+            foreach (var (scene, id) in objs.Take(30))
+            {
+                if (!GlobalObjectId.TryParse($"GlobalObjectId_V1-2-{AssetDatabase.AssetPathToGUID(scene)}-{id}-0", out var gid)) continue;
+                if (GlobalObjectId.GlobalObjectIdentifierToObjectSlow(gid) is GameObject go && go) gos.Add(go);
+            }
+            var found = Broken(gos, null);
+            return found.Count == 0 ? null : "FlexLab found problems on the objects this run changed — fix them:\n" + string.Join("\n", found.Distinct().Take(10).Select(f => "- " + f));
+        }
+
+        /// Missing scripts and references that point at nothing on these objects ("where: what"); `where` prefixes each (a prefab's path).
+        public static List<string> Broken(IEnumerable<GameObject> gos, string where)
+        {
+            var found = new List<string>();
+            foreach (var go in gos)
+            {
+                if (!go) continue;
+                var path = (where != null ? where + " › " : "") + global::Hot.PathOf(go);
+                if (GameObjectUtility.GetMonoBehavioursWithMissingScriptCount(go) > 0) found.Add($"{path}: a missing script (a component whose script is gone)");
+                foreach (var c in go.GetComponents<Component>())
+                {
+                    if (!c) continue;
+                    var it = new SerializedObject(c).GetIterator(); bool enter = true;
+                    while (it.Next(enter))
+                    {
+                        enter = it.propertyType != SerializedPropertyType.String;
+                        if (it.propertyType == SerializedPropertyType.ObjectReference && it.objectReferenceValue == null && it.objectReferenceInstanceIDValue != 0)
+                            found.Add($"{path}: {c.GetType().Name}.{it.propertyPath} points at a deleted object (Missing)");
+                    }
+                }
+                if (found.Count > 40) break;
+            }
+            return found;
         }
 
         /// The scene objects (GameObject fileID → name) whose YAML differs between two copies of a scene: a component counts for its GameObject.

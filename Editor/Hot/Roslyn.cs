@@ -77,7 +77,7 @@ namespace FlexLab.Live.Hot
             => refs.Where(r => { var n = Path.GetFileNameWithoutExtension(r); return !Names.Any(n.StartsWith); }).Concat(Files).ToArray();
 
         /// Compile one file into a dll. null — success, otherwise the error text.
-        public static string Build(string source, string[] refs, string outDll, string name = "HotCompiler")
+        public static string Build(string source, string[] refs, string outDll, string name = "HotCompiler", bool exe = false)
         {
             var treeT = cs.GetType("Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree");
             var parse = treeT.GetMethods(BindingFlags.Public | BindingFlags.Static)
@@ -90,7 +90,7 @@ namespace FlexLab.Live.Hot
             for (int i = 0; i < refs.Length; i++) refArr.SetValue(Call(fromFile, null, ("path", refs[i])), i);
 
             var optT = cs.GetType("Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions");
-            var kind = Enum.Parse(ca.GetType("Microsoft.CodeAnalysis.OutputKind"), "DynamicallyLinkedLibrary");
+            var kind = Enum.Parse(ca.GetType("Microsoft.CodeAnalysis.OutputKind"), exe ? "ConsoleApplication" : "DynamicallyLinkedLibrary");
             var ctor = optT.GetConstructors().OrderByDescending(c => c.GetParameters().Length).First();
             var opts = Call(ctor, null, ("outputKind", kind));
 

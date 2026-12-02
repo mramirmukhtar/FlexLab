@@ -18,10 +18,10 @@ namespace FlexLab.Live.Hot
             {
                 // Values change in the game — keep repainting the Inspector while new fields are on screen.
                 if (shown && EditorApplication.isPlaying && EditorApplication.timeSinceStartup - last > 0.2)
-                { last = EditorApplication.timeSinceStartup; shown = false; foreach (var w in Resources.FindObjectsOfTypeAll<EditorWindow>()) if (w.GetType().Name == "InspectorWindow") w.Repaint(); }
+                { last = EditorApplication.timeSinceStartup; shown = false; foreach (var w in Resources.FindObjectsOfTypeAll(inspector ??= typeof(Editor).Assembly.GetType("UnityEditor.InspectorWindow"))) ((EditorWindow)w).Repaint(); }
             };
         }
-        static bool shown; static double last;
+        static bool shown; static double last; static Type inspector;
 
         static void Draw(Editor editor)
         {

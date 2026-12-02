@@ -4,7 +4,7 @@ using UnityEditorInternal;
 namespace FlexLab.Live
 {
     /// The game in Play is paused while nobody needs it, so an idle game doesn't heat the machine:
-    /// - while FlexLab AI works but isn't checking in the game (it thinks or edits) — after 10 s without a check;
+    /// - while FlexLab AI works in the Play it entered but isn't checking (it thinks or edits) — after 2 s without a check (never the person's own Play);
     /// - while nobody works and Unity isn't in front — after 60 s.
     /// Never while a check runs, while FlexLab AI enters or leaves Play, or while the person has the Game view in front
     /// (they play). A check resumes the game (the same pause FlexLab keeps between checks), and so does the person coming
@@ -39,7 +39,8 @@ namespace FlexLab.Live
                 if (Ours && playing) { EditorApplication.isPaused = false; Ours = false; }
                 return;
             }
-            double idle = LiveAgent.Busy ? 10 : active ? double.MaxValue : 60;
+            // FlexLab AI at work in the Play it entered: paused soon; the person's own Play: only when Unity is in the background
+            double idle = LiveAgent.Busy && SessionState.GetBool(AgentPlay.AgentPlayKey, false) ? 2 : active ? double.MaxValue : 60;
             if (now - needed > idle) { EditorApplication.isPaused = true; Ours = true; }
         }
     }

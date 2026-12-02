@@ -72,6 +72,8 @@ namespace FlexLab.Live
 
         // ── drawing ──
         public static bool Paint => Event.current.type == EventType.Repaint;
+        /// Buttons are rounded rectangles (not pills or circles), in every theme.
+        public const float ButtonRadius = 7f;
         public static void Box(Rect r, Color c, float radius) { if (Paint && c.a > 0) GUI.DrawTexture(r, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0, c, 0, radius); }
         public static void Frame(Rect r, Color c, float radius, float w = 1) { if (Paint) GUI.DrawTexture(r, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0, c, w, radius); }
         public static bool Over(Rect r) => r.Contains(Event.current.mousePosition);
@@ -254,7 +256,7 @@ namespace FlexLab.Live
             var tint = new Color(accent.r, accent.g, accent.b, hov ? 0.3f : 0.2f);
             var fill = primary ? (hov ? Color.Lerp(accent, Color.white, 0.12f) : accent) : selected ? tint : hov ? sel : hover;
             if (!enabled) fill.a *= 0.5f;
-            Box(r, fill, 9);
+            Box(r, fill, ButtonRadius);
             var st = new GUIStyle(sBtn); st.normal.textColor = primary ? Color.white : !enabled ? faint : text;
             if (fontSize > 0) st.fontSize = fontSize;
             GUI.Label(r, label, st);
@@ -283,7 +285,7 @@ namespace FlexLab.Live
         public static bool Pill(Rect r, string label, bool primary)
         {
             bool hov = Over(r);
-            Box(r, primary ? (hov ? Color.Lerp(accent, Color.white, 0.12f) : accent) : (hov ? sel : hover), 9);
+            Box(r, primary ? (hov ? Color.Lerp(accent, Color.white, 0.12f) : accent) : (hov ? sel : hover), ButtonRadius);
             var st = new GUIStyle(sBtn); st.normal.textColor = primary ? Color.white : text;
             GUI.Label(r, label, st);
             return GUI.Button(r, GUIContent.none, GUIStyle.none);

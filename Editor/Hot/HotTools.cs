@@ -132,6 +132,61 @@ public static class Hot
     public static string Shot(string name, Component target) => ShotOf(target, name);
     public static string Shot(string name, Vector3 point, float size = 4) => ShotOf(point, name, size);
 
+    /// What a camera sees, as text — usually instead of a screenshot (exact, ~10× cheaper): the objects on screen, biggest first, with
+    /// where they are on it (pixels from the bottom-left), how much of the view they take, distance, what hides them, their material.
+    /// Hot.Look() — the game camera; Hot.Look("scene") — the person's Scene view; Hot.Look(cam).
+    public static string Look(string which = "game", int max = 30)
+    {
+        var sv = UnityEditor.SceneView.lastActiveSceneView;
+        if (which == "scene" && sv && sv.camera) return Look(sv.camera, max, "the Scene view");
+        var cam = Camera.main ? Camera.main : Object.FindFirstObjectByType<Camera>();
+        return cam ? Look(cam, max) : sv && sv.camera ? Look(sv.camera, max, "the Scene view (no game camera)") : "Look: no camera";
+    }
+    public static string Look(Camera cam, int max = 30, string label = null)
+    {
+        if (!cam) return "Look: no camera";
+        float W = cam.pixelWidth, H = cam.pixelHeight;
+        if (W < 2 || H < 2) { W = 1920; H = 1080; }
+        var planes = GeometryUtility.CalculateFrustumPlanes(cam);
+        var from = cam.transform.position;
+        Physics.SyncTransforms();
+        var rows = new List<(float area, string line)>();
+        foreach (var grp in Object.FindObjectsByType<Renderer>(FindObjectsSortMode.None)
+                     .Where(r => r.enabled && r.gameObject.activeInHierarchy && (cam.cullingMask & (1 << r.gameObject.layer)) != 0 && (r.hideFlags & HideFlags.HideInHierarchy) == 0
+                                 && !(r is ParticleSystemRenderer) && GeometryUtility.TestPlanesAABB(planes, r.bounds))
+                     .GroupBy(r => r.gameObject))
+        {
+            var b = grp.First().bounds; foreach (var r in grp) b.Encapsulate(r.bounds);
+            float x0 = float.MaxValue, y0 = float.MaxValue, x1 = float.MinValue, y1 = float.MinValue; bool front = false;
+            for (int i = 0; i < 8; i++)
+            {
+                var c = b.center + Vector3.Scale(b.extents, new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1));
+                var p = cam.WorldToScreenPoint(c);
+                if (p.z <= 0) { p = cam.WorldToScreenPoint(cam.transform.position + cam.transform.forward * cam.nearClipPlane + Vector3.ProjectOnPlane(c - from, cam.transform.forward)); }
+                else front = true;
+                x0 = Mathf.Min(x0, p.x); y0 = Mathf.Min(y0, p.y); x1 = Mathf.Max(x1, p.x); y1 = Mathf.Max(y1, p.y);
+            }
+            if (!front) continue;
+            x0 = Mathf.Clamp(x0, 0, W); x1 = Mathf.Clamp(x1, 0, W); y0 = Mathf.Clamp(y0, 0, H); y1 = Mathf.Clamp(y1, 0, H);
+            var area = (x1 - x0) * (y1 - y0) / (W * H);
+            if (area < 0.0005f) continue;
+            var go = grp.Key;
+            string hidden = "";
+            var to = b.center - from;
+            if (Physics.Raycast(from, to.normalized, out var hit, to.magnitude * 0.98f, cam.cullingMask, QueryTriggerInteraction.Ignore)
+                && !hit.transform.IsChildOf(go.transform) && !go.transform.IsChildOf(hit.transform))
+                hidden = ", centre hidden behind " + PathOf(hit.collider.gameObject);
+            var m = grp.First().sharedMaterial;
+            var col = m && m.HasProperty("_BaseColor") ? m.GetColor("_BaseColor") : m && m.HasProperty("_Color") ? m.GetColor("_Color") : (Color?)null;
+            rows.Add((area, $"{PathOf(go)} — screen ({x0:0},{y0:0})–({x1:0},{y1:0}), {area * 100:0.#}% of view, {to.magnitude:0.#} m{hidden}" +
+                (m ? $", {m.name}{(col is Color cc ? " #" + ColorUtility.ToHtmlStringRGB(cc) : "")}" : "")));
+        }
+        var sb = new System.Text.StringBuilder($"{label ?? "camera " + PathOf(cam.gameObject)} at {from} looking {cam.transform.forward}, {W:0}×{H:0} px; {rows.Count} object(s) on screen, biggest first:\n");
+        foreach (var r in rows.OrderByDescending(r => r.area).Take(max)) sb.Append("  " + r.line + "\n");
+        if (rows.Count > max) sb.Append($"  … {rows.Count - max} smaller\n");
+        return sb.ToString();
+    }
+
     // ── the game's UI (uGUI): what can be clicked and clicking it, without hunting for objects and screen points ──
     static System.Type UiType(string name) => System.AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("UnityEngine.UI." + name, false)).FirstOrDefault(t => t != null);
     static string UiLabel(Component c)
@@ -505,10 +560,23 @@ public static class Hot
 
     /// Exactly n game frames, then the check goes on: yield return Hot.Step(5); the game keeps running (a paused game stays paused after them).
     public static object Step(int frames = 1) => new StepWait { Frames = System.Math.Max(1, frames) };
-    public static void Pause() => UnityEditor.EditorApplication.isPaused = true;
+    public static void Pause() { FlexLab.Live.Hot.HotReload.OwnPause = true; UnityEditor.EditorApplication.isPaused = true; }
     public static void Resume() => UnityEditor.EditorApplication.isPaused = false;
     /// Game frame number (Time.frameCount).
     public static int Frame => Time.frameCount;
+
+    static float? timeWas, captureWas;
+    /// Game time runs x times faster for this check — for long waits (a flight, a timer, a walk across the level); set back when the
+    /// check ends. Not for checks of frame-by-frame input feel.
+    public static void Fast(float x = 4) { if (timeWas == null) timeWas = Time.timeScale; Time.timeScale = x; }
+    /// Every frame advances exactly dt game seconds, however slow the editor is — repeatable traces and before/after compares; set back
+    /// when the check ends.
+    public static void Fixed(float dt = 1 / 60f) { if (captureWas == null) captureWas = Time.captureDeltaTime; Time.captureDeltaTime = dt; }
+    internal static void ResetTime()
+    {
+        if (timeWas is float t) { if (Application.isPlaying) Time.timeScale = t; timeWas = null; }
+        if (captureWas is float c) { Time.captureDeltaTime = c; captureWas = null; }
+    }
 
     internal sealed class UntilWait { public System.Func<bool> Cond; public float Timeout; public string What; }
     internal sealed class StepWait { public int Frames; }

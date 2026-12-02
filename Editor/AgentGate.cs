@@ -26,7 +26,7 @@ namespace FlexLab.Live
     {
         const int BudgetMs = 3500, MaxErrors = 8, AllErrors = 400;
         const string UsedKey = "FlexLab.AgentGate.Used";
-        static MethodInfo project;
+        static MethodInfo project, usages;
         static Task warming;
         static CAssembly[] assemblies;    // the project's script assemblies; read again after each compile
         static string root;
@@ -194,6 +194,25 @@ namespace FlexLab.Live
             });
         }
 
+        /// api {usages}: where project symbols are used, by meaning (the gate's compilation of the scripts as they are on disk). Any thread.
+        public static async Task<string> Usages(string[] queries)
+        {
+            var jobs = await AgentMcp.OnMain(() =>
+            {
+                WarmUp();
+                assemblies = null;   // scripts added since the last look
+                return Ordered(Project().Where(a => a.sourceFiles.Length > 0 && a.sourceFiles[0].StartsWith("Assets/")).Select(JobFor).ToList());
+            });
+            return await Task.Run(() =>
+            {
+                if (warming != null && !warming.Wait(90000)) return "usages: the code index is still warming up — try again in a moment";
+                if (usages == null) return "usages: the code index couldn't start (see the Console) — use grep";
+                var res = (string)usages.Invoke(null, new object[] { jobs.Select(j => j.name).ToArray(), jobs.Select(j => j.files).ToArray(), jobs.Select(j => j.refs).ToArray(),
+                    jobs.Select(j => j.defines).ToArray(), jobs.Select(j => j.unsafeCode).ToArray(), queries, 24000, 60000 });
+                return (root != null ? res.Replace(root, "") : res).TrimEnd();
+            });
+        }
+
         // the assembly a script belongs to (Unity knows it by its folder, also before importing it)
         static string Owner(string path)
         {
@@ -269,7 +288,8 @@ namespace FlexLab.Live
                 var err = RoslynC.Build(src, refs, dll, "FlexLabGateCompiler");
                 if (err != null) throw new Exception("the gate compiler did not compile:\n" + err);
             }
-            project = System.Reflection.Assembly.Load(File.ReadAllBytes(dll)).GetType("FlexLab.Live.GateCompiler.Gate").GetMethod("Project");
+            var gate = System.Reflection.Assembly.Load(File.ReadAllBytes(dll)).GetType("FlexLab.Live.GateCompiler.Gate");
+            project = gate.GetMethod("Project"); usages = gate.GetMethod("Usages");
         }
 
         static List<string> References()

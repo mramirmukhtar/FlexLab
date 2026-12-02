@@ -6,7 +6,9 @@ FlexLab AI gives one topic with the tool `mcp__flexlab__help {topic:"<name>"}`; 
 - **Check the mechanic in the game yourself** with `flexlab run` (`--everywhere` — on everyone in the room). In scope already:
   `System`, `System.Linq`, `System.Collections.Generic`, `UnityEngine`, `UnityEditor`, and the project's own types without their
   namespace — write `Object.FindObjectsByType<Health>(…).Where(…)`, not fully qualified names. Helpers: `Hot.Find<T>()`, `Hot.All<T>()`,
-  `Hot.PathOf(go)`, `Hot.Say(x)`; **to see what you built: `Hot.Shot("name", target)`** — the object or point framed from the front,
+  `Hot.PathOf(go)`, `Hot.Say(x)`; **what is on screen, as text: `Hot.Look()`** (game camera; `Hot.Look("scene")` — the Scene view) —
+  objects biggest first with screen rect, % of view, distance, what hides them, material: use it for "is it visible / where / what
+  overlaps" instead of a picture; **to see how what you built looks: `Hot.Shot("name", target)`** — the object or point framed from the front,
   side and above next to the game view, one image, without moving the player; `Hot.Shot("name")` — the game view as the player sees
   it; `Color Hot.ColorAt(Vector3 worldPoint)` — the colour the game camera shows there (materials, shaders) instead of hand-made pixel reads
   (it says when the point is out of view); `Hot.ColorAtScreen(x, y)` — at a screen point (0–1), with the object there (vignette, UI, fog);
@@ -120,14 +122,10 @@ FlexLab AI gives one topic with the tool `mcp__flexlab__help {topic:"<name>"}`; 
 
 ## tools — FlexLab AI's own MCP tools in detail
 - `mcp__flexlab__api` — a project class before using or extending it: `{types:["GunTool"]}` gives its base, members with signatures,
-  docs and file:line, derived types and the scene objects that carry it (also classes changed or added in Play); `{find:"GunTool.Fire"}`
-  gives one declaration and its body.
+  docs and file:line, derived types and the scene objects that carry it (also classes changed or added in Play).
 - `mcp__flexlab__inspect` — how an object or asset is really set up: `{target:"Player/CameraPivot"}` or `{target:"Assets/…/X.mat"}`
   gives components with their values, where references point, children, the prefab and its overrides (a camera: URP data and
   Volume overrides).
-- `mcp__flexlab__probe` — measure the level: `{rays:[{from:[x,y,z], dir:[x,y,z]}]}` says what each ray hits and how much flat surface,
-  floor and free space is around it; `{surfaces:{minW:1.2, minH:2, facing:"wall", standable:true}}` lists walls or floors with that
-  much clear flat area, nearest first.
 - `mcp__flexlab__run` without code — `{play:"on"|"off"|"restart"}` enters, leaves or restarts Play and answers once the game is running,
   with the console errors from startup; `{recheck:true, names?}` reruns kept checks; `{}` gives the last code edit's outcome and whether
   the game is in Play. `run {play:true}` with code from Edit mode enters Play and runs the check (`play:"restart"` with code: on a fresh

@@ -177,7 +177,13 @@ namespace FlexLab.Live
             {
                 GUI.Label(new Rect(x + 4, y, cw, 20), "What's new", new GUIStyle(sTitle) { fontSize = 13 });
                 y += 24;
-                foreach (var c in FlexUpdate.Local.Take(3)) y = Hint(x + 4, y, cw - 4, c.version + "\n" + c.text) + 6;
+                // the latest three, then every earlier version below (the whole history, newest first)
+                var all = FlexUpdate.Local;
+                for (int i = 0; i < all.Count; i++)
+                {
+                    if (i == 3) { GUI.Label(new Rect(x + 4, y + 4, cw, 20), "Earlier updates", new GUIStyle(sTitle) { fontSize = 12, normal = { textColor = muted } }); y += 28; }
+                    y = Hint(x + 4, y, cw - 4, all[i].version + "\n" + all[i].text) + 6;
+                }
             }
             Mark("update", u0, y);
 
@@ -577,6 +583,7 @@ namespace FlexLab.Live
             S("Keep things made in Play", "Objects and components added during Play stay after Play.", Hot.HotKeep.Enabled, v => Hot.HotKeep.Enabled = v);
             S("Undo broken edits by itself", "An edit that keeps throwing errors is taken back.", Hot.HotReload.AutoRollback, v => Hot.HotReload.AutoRollback = v);
             S("Run in the background", "The game keeps running when Unity is not in focus.", Hot.HotReload.KeepTicking, v => Hot.HotReload.KeepTicking = v);
+            S("Flight recorder", "Keeps the last 20 s of Play, so Clip 20 s can show a moment to FlexLab AI.", FlightRecorder.Enabled, v => FlightRecorder.Enabled = v);
             S("Send errors to FlexLab", "Only FlexLab's own errors, without your project, name or file paths.", FlexReport.Enabled, v => FlexReport.Enabled = v);
             S("Dictation through Groq", FlexDictation.MicDenied ? "Off: Unity got no sound from the microphone, so Chrome is used. On tries again." : "Voice typing in FlexLab AI through Groq; off uses Chrome.",
               FlexDictation.GroqOn && !FlexDictation.MicDenied, v => FlexDictation.GroqOn = v);

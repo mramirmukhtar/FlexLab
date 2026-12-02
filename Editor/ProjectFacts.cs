@@ -31,6 +31,7 @@ namespace FlexLab.Live
                 var builtIn = new[] { "Default", "TransparentFX", "Ignore Raycast", "Water", "UI" };
                 var layers = Enumerable.Range(0, 32).Select(i => (i, n: LayerMask.LayerToName(i))).Where(x => x.n.Length > 0 && !builtIn.Contains(x.n)).Select(x => $"{x.i} {x.n}").ToList();
                 if (layers.Count > 0) sb.Append("- project layers: " + string.Join(", ", layers) + "\n");
+                sb.Append(AgentContext.Settings());
                 var project = new Lazy<AgentApi.Project>(() => { AgentApi.ClearDecls(); return AgentApi.Load(); });
                 sb.Append(Conventions());
                 var rules = RuleFiles();
@@ -58,7 +59,7 @@ namespace FlexLab.Live
                     sb.Append("- the project's scripts in the open scene (script = file: objects):\n");
                     foreach (var g in own.Take(MaxScripts))
                     {
-                        var objs = g.Select(m => m.gameObject).Distinct().ToList();
+                        var objs = g.Select(m => m.gameObject).Distinct().OrderBy(o => global::Hot.PathOf(o), StringComparer.Ordinal).ToList();   // the same example each time: the facts don't "change"
                         sb.Append($"  {g.Key.Name} = {files[g.Key]}: {(global::Hot.PathOf(objs[0]))}" +
                                   (objs.Count > 1 ? $" (+{objs.Count - 1} more)" : "") + "\n");
                     }
@@ -119,8 +120,6 @@ namespace FlexLab.Live
             var player = !Camera.main ? null : Camera.main.GetComponentInParent<CharacterController>() ? Camera.main.GetComponentInParent<CharacterController>().transform
                        : Camera.main.GetComponentInParent<Rigidbody>() ? Camera.main.GetComponentInParent<Rigidbody>().transform : Camera.main.transform.parent ?? Camera.main.transform;
             if (player) sb.Append("- " + Room(player) + "\n");
-            var sel = Selection.activeGameObject;
-            if (sel && sel.scene.IsValid()) sb.Append($"- selected in the editor: {(global::Hot.PathOf(sel))} at {V(sel.transform.position)}\n");
             var sv = SceneView.lastActiveSceneView;
             if (sv && sv.camera) sb.Append($"- the person's Scene view looks at {V(sv.pivot)} from {V(sv.camera.transform.position)}\n");
         }

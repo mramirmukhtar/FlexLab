@@ -106,6 +106,8 @@ namespace FlexLab.Live.Pipeline
         {
             var only = string.IsNullOrWhiteSpace(files) || files.Trim() == "all" ? null : files.Split(',').Select(f => f.Trim().Replace('\\', '/')).Where(f => f.Length > 0)
                 .SelectMany(f => f.EndsWith(".meta") || !(File.Exists(f + ".meta") || !File.Exists(f) && f.StartsWith("Assets/")) ? new[] { f } : new[] { f, f + ".meta" }).Distinct().ToList();
+            var w0 = EditorApplication.timeSinceStartup;   // several commits sent at once: each waits for the one before
+            while (FlexGit.Busy && EditorApplication.timeSinceStartup - w0 < 120) await Task.Delay(200);
             FlexGit.Save(string.IsNullOrWhiteSpace(message) ? null : message, only);
             var t0 = EditorApplication.timeSinceStartup;
             await Task.Delay(300);
