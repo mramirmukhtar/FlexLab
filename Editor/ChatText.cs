@@ -24,15 +24,16 @@ namespace FlexLab.Live
         /// Tests: where links and Copy buttons were last drawn, in screen points.
         public static readonly Dictionary<string, Rect> Clickable = new();
 
-        enum R : byte { Text, Bold, Italic, BoldItalic, H1, H2, H3, Code, Mono, Kw, Type, Str, Com, Num, Faint, Link, Count }
+        enum R : byte { Text, Bold, Italic, BoldItalic, H1, H2, H3, Code, Mono, Kw, Type, Str, Com, Num, Faint, Link, LinkBold, Count }
+        static bool IsLink(R r) => r is R.Link or R.LinkBold;
         enum K : byte { Para, Head, Item, Code, Table, Quote, Rule }
         enum D : byte { CodeBox, QuoteBar, Rule, TableFrame, TableHead, TableLine }
 
         class Lk { public string url, file, scene; public int line; }
-        struct Tok { public string s; public R role; public short link; public byte kind; public float w, padL, padR; }   // kind: 0 word, 1 space, 2 line break
+        struct Tok { public string s; public R role; public short link; public byte kind; public float w, padL, padR; public bool strike; }   // kind: 0 word, 1 space, 2 line break
         class Blk { public K kind; public int level; public List<Tok> toks; public string marker, lang, code; public byte[] roles; public List<List<List<Tok>>> rows; public List<Blk> inner; }
         class Doc { public List<Blk> blocks = new(); public List<Lk> links = new(); public string raw; public int w1 = -1, w2 = -1; public Layout l1, l2; }
-        struct Seg { public Rect r; public string s; public R role; public short link; public string sep; public bool dim, noSel, bg; }
+        struct Seg { public Rect r; public string s; public R role; public short link; public string sep; public bool dim, noSel, bg, strike; }
         struct Deco { public Rect r; public D kind; }
         class CopyBtn { public Rect r; public string code; }
         class Layout { public float h, maxX; public List<Seg> segs = new(); public List<Deco> decos = new(); public List<CopyBtn> copies = new(); public List<Lk> links; public string raw; }
@@ -45,7 +46,7 @@ namespace FlexLab.Live
         // ── styles ──
         static GUIStyle[] st; static float[] lh; static Font mono; static float charW, monoLH;
         static readonly GUIContent tmp = new();
-        const float Gap = 8, Indent = 18;
+        const float Gap = 12, Indent = 20;
         static void Styles()
         {
             if (st != null && mono) return;
@@ -57,10 +58,11 @@ namespace FlexLab.Live
                 return s;
             }
             st = new GUIStyle[(int)R.Count]; lh = new float[(int)R.Count];
-            st[(int)R.Text] = M(13); st[(int)R.Bold] = M(13, FontStyle.Bold); st[(int)R.Italic] = M(13, FontStyle.Italic); st[(int)R.BoldItalic] = M(13, FontStyle.BoldAndItalic);
-            st[(int)R.H1] = M(19, FontStyle.Bold); st[(int)R.H2] = M(16, FontStyle.Bold); st[(int)R.H3] = M(14, FontStyle.Bold);
+            // body text like the Claude app's (15 px, line height ~1.6): 14 pt here, where the editor's 13 pt reads small
+            st[(int)R.Text] = M(14); st[(int)R.Bold] = M(14, FontStyle.Bold); st[(int)R.Italic] = M(14, FontStyle.Italic); st[(int)R.BoldItalic] = M(14, FontStyle.BoldAndItalic);
+            st[(int)R.H1] = M(20, FontStyle.Bold); st[(int)R.H2] = M(17, FontStyle.Bold); st[(int)R.H3] = M(15, FontStyle.Bold);
             foreach (var r in new[] { R.Code, R.Mono, R.Kw, R.Type, R.Str, R.Com, R.Num }) st[(int)r] = M(12, FontStyle.Normal, mono);
-            st[(int)R.Faint] = M(11); st[(int)R.Link] = M(13);
+            st[(int)R.Faint] = M(11); st[(int)R.Link] = M(14); st[(int)R.LinkBold] = M(14, FontStyle.Bold);
             float body = Mathf.Ceil(st[0].lineHeight) + 6;
             for (int i = 0; i < lh.Length; i++) lh[i] = body;
             lh[(int)R.H1] = Mathf.Ceil(st[(int)R.H1].lineHeight) + 8; lh[(int)R.H2] = Mathf.Ceil(st[(int)R.H2].lineHeight) + 7; lh[(int)R.H3] = Mathf.Ceil(st[(int)R.H3].lineHeight) + 6;
@@ -83,18 +85,18 @@ namespace FlexLab.Live
             bool d = EditorGUIUtility.isProSkin;
             switch (r)
             {
-                case R.Link: return d ? accent : Hex("#B9532F");
-                case R.Code: return resolved ? (d ? accent : Hex("#B9532F")) : dim ? muted : text;
+                case R.Link: case R.LinkBold: return d ? accent : Hex("#B9532F");
+                case R.Code: return dim ? muted : text;
                 case R.Kw: return d ? Hex("#CF9BD0") : Hex("#9A2D96");
                 case R.Type: return d ? Hex("#7FC6CF") : Hex("#0B7380");
                 case R.Str: return d ? Hex("#AFCB8C") : Hex("#3A7D34");
-                case R.Com: return d ? Hex("#7F7B73") : Hex("#8F8B82");
+                case R.Com: return d ? Hex("#7F7F7F") : Hex("#8F8B82");
                 case R.Num: return d ? Hex("#E3AE78") : Hex("#A55F00");
                 case R.Faint: return muted;
                 default: return dim ? muted : text;
             }
         }
-        static Color CodeBg => EditorGUIUtility.isProSkin ? Hex("#1D1C1B") : Hex("#F1EFE8");
+        static Color CodeBg => EditorGUIUtility.isProSkin ? Hex("#212121") : Hex("#F1EFE8");
         static Color InlineBg => EditorGUIUtility.isProSkin ? new Color(1, 1, 1, 0.08f) : new Color(0, 0, 0, 0.06f);
         static Color SelBg => new(accent.r, accent.g, accent.b, EditorGUIUtility.isProSkin ? 0.35f : 0.28f);
 
@@ -281,6 +283,10 @@ namespace FlexLab.Live
                     }
                     sb.Append(c, n); i += n; continue;
                 }
+                if (!user && c == '~' && i + 1 < s.Length && s[i + 1] == '~' && (strikeNow || s.IndexOf("~~", i + 2, StringComparison.Ordinal) > i + 2))
+                {   // ~~strike~~
+                    Flush(); strikeNow = !strikeNow; i += 2; continue;
+                }
                 if (!user && c == '[')
                 {   // [text](url)
                     int close = s.IndexOf(']', i + 1);
@@ -289,12 +295,14 @@ namespace FlexLab.Live
                         int end = s.IndexOf(')', close + 2);
                         if (end > close)
                         {
-                            var label = Regex.Replace(s.Substring(i + 1, close - i - 1), @"[*_`]", "");
+                            var raw = s.Substring(i + 1, close - i - 1);
+                            var label = Regex.Replace(raw, @"[*_`]", "");
+                            bool boldLabel = b || Regex.IsMatch(raw, @"^\s*(\*\*|__).+(\*\*|__)\s*$");   // **[x](u)** and [**x**](u) stay bold
                             var url = s.Substring(close + 2, end - close - 2).Trim();
                             int sp = url.IndexOf(' '); if (sp > 0) url = url.Substring(0, sp);   // [x](url "title")
                             Flush();
                             var lk = FileOnlyRx.IsMatch(url) && !url.Contains("://") ? FileLink(url) : new Lk { url = url };
-                            Emit(label, lk != null ? R.Link : Cur(), lk != null ? Add(d, lk) : (short)-1, toks);
+                            Emit(label, lk != null ? (boldLabel ? R.LinkBold : R.Link) : Cur(), lk != null ? Add(d, lk) : (short)-1, toks);
                             i = end + 1; continue;
                         }
                     }
@@ -307,9 +315,10 @@ namespace FlexLab.Live
                 }
                 sb.Append(c); i++;
             }
-            Flush();
+            Flush(); strikeNow = false;
             return toks;
         }
+        static bool strikeNow;   // inside ~~…~~ while a piece of text is parsed
 
         static short Add(Doc d, Lk k) { d.links.Add(k); return (short)(d.links.Count - 1); }
 
@@ -328,7 +337,7 @@ namespace FlexLab.Live
                 }
                 if (lk == null) continue;
                 if (m.Index > at) Emit(s.Substring(at, m.Index - at), r, -1, toks);
-                Emit(m.Value, R.Link, Add(d, lk), toks);
+                Emit(m.Value, r is R.Bold or R.BoldItalic ? R.LinkBold : R.Link, Add(d, lk), toks);
                 at = m.Index + m.Length;
             }
             if (at < s.Length) Emit(at == 0 ? s : s.Substring(at), r, -1, toks);
@@ -351,7 +360,7 @@ namespace FlexLab.Live
             else if (code.Length <= 120 && code.Trim().Length > 0 && !NotSceneRx.IsMatch(code)) link = Add(d, new Lk { scene = code });
             int first = toks.Count;
             Emit(code, R.Code, link, toks);
-            if (toks.Count > first) { var t = toks[first]; t.padL = 4; toks[first] = t; t = toks[^1]; t.padR = 4; toks[^1] = t; }
+            if (toks.Count > first) { var t = toks[first]; t.padL = 3; toks[first] = t; t = toks[^1]; t.padR = 3; toks[^1] = t; }
         }
 
         static void Emit(string s, R r, short link, List<Tok> toks)
@@ -365,13 +374,13 @@ namespace FlexLab.Live
                 if (c == ' ' || c == '\t')
                 {
                     while (j < s.Length && (s[j] == ' ' || s[j] == '\t')) j++;
-                    toks.Add(new Tok { kind = 1, s = r == R.Code ? s.Substring(i, j - i) : " ", role = r, link = link, w = r == R.Code ? SpaceW(r) * (j - i) : SpaceW(r) });
+                    toks.Add(new Tok { kind = 1, s = r == R.Code ? s.Substring(i, j - i) : " ", role = r, link = link, w = r == R.Code ? SpaceW(r) * (j - i) : SpaceW(r), strike = strikeNow });
                 }
                 else
                 {
                     while (j < s.Length && s[j] != ' ' && s[j] != '\t' && s[j] != '\n') j++;
                     var w = s.Substring(i, j - i);
-                    toks.Add(new Tok { kind = 0, s = w, role = r, link = link, w = W(r, w) });
+                    toks.Add(new Tok { kind = 0, s = w, role = r, link = link, w = W(r, w), strike = strikeNow });
                 }
                 i = j;
             }
@@ -448,7 +457,7 @@ namespace FlexLab.Live
             foreach (var b in blocks)
             {
                 if (prev != null)
-                    y += b.kind == K.Head ? (b.level <= 2 ? 14 : 10) : prev.kind == K.Head ? 4 : prev.kind == K.Item && b.kind == K.Item ? 3 : Gap;
+                    y += b.kind == K.Head ? (b.level <= 2 ? 16 : 12) : prev.kind == K.Head ? 6 : prev.kind == K.Item && b.kind == K.Item ? 4 : Gap;
                 float ix = x + b.level * Indent;
                 switch (b.kind)
                 {
@@ -459,7 +468,7 @@ namespace FlexLab.Live
                     {
                         bool num = char.IsDigit(b.marker[0]);
                         float gutter = num ? Mathf.Max(20, W(R.Text, b.marker) + 6) : 16;
-                        L.segs.Add(new Seg { r = new Rect(ix + (num ? 0 : 3), y, W(R.Text, b.marker), lh[0]), s = b.marker, role = R.Text, link = -1, sep = " ", dim = true });
+                        L.segs.Add(new Seg { r = new Rect(ix + (num ? 0 : 3), y, W(R.Text, b.marker), lh[0]), s = b.marker, role = R.Text, link = -1, sep = " ", dim = !num });   // numbers in the text's colour, bullets quieter
                         y = Flow(L, b.toks, ix + gutter + 2, w - (ix - x) - gutter - 2, y, dim, "\n");
                         break;
                     }
@@ -492,12 +501,12 @@ namespace FlexLab.Live
                 while (i < line.Count)
                 {
                     int j = i; var sb = new StringBuilder();
-                    while (j < line.Count && line[j].t.role == line[i].t.role && line[j].t.link == line[i].t.link) { sb.Append(line[j].t.s); j++; }
+                    while (j < line.Count && line[j].t.role == line[i].t.role && line[j].t.link == line[i].t.link && line[j].t.strike == line[i].t.strike) { sb.Append(line[j].t.s); j++; }
                     var a = line[i]; var z = line[j - 1];
                     var text = sb.ToString();
                     if (z.t.kind == 1 && j == line.Count) text = text.TrimEnd();
                     float sx = a.x, sw = z.x + z.t.w - a.x;
-                    L.segs.Add(new Seg { r = new Rect(x + sx, y, sw, h), s = text, role = a.t.role, link = a.t.link, sep = "", dim = dim, bg = a.t.role == R.Code });
+                    L.segs.Add(new Seg { r = new Rect(x + sx, y, sw, h), s = text, role = a.t.role, link = a.t.link, sep = "", dim = dim, bg = a.t.role == R.Code, strike = a.t.strike });
                     L.maxX = Mathf.Max(L.maxX, x + z.x + z.t.w + z.t.padR);
                     i = j;
                 }
@@ -511,7 +520,18 @@ namespace FlexLab.Live
                 if (t.kind == 2) { EmitLine(true, false); continue; }
                 if (t.kind == 1) { if (line.Count > 0) { pend = t; hasPend = true; } continue; }
                 float sw = hasPend ? pend.w : 0, need = t.padL + t.w + t.padR;
-                if (line.Count > 0 && cx + sw + need > w) { EmitLine(false, false); sw = 0; }
+                if (line.Count > 0 && cx + sw + need > w)
+                {
+                    // no space before this piece: it is glued to the pieces before it (**word**, `code`, a link) — they go down together
+                    var carry = new List<Tok>();
+                    if (!hasPend)
+                    {
+                        int k = line.Count; while (k > 0 && line[k - 1].t.kind == 0) k--;
+                        if (k > 0) { for (int q = k; q < line.Count; q++) carry.Add(line[q].t); line.RemoveRange(k, line.Count - k); while (line.Count > 0 && line[^1].t.kind == 1) line.RemoveAt(line.Count - 1); }
+                    }
+                    EmitLine(false, false); sw = 0;
+                    foreach (var ct in carry) { cx += ct.padL; line.Add((ct, cx)); cx += ct.w + ct.padR; }
+                }
                 if (line.Count == 0 && need > w)
                 {   // a word longer than the line (a long URL or path): cut it by characters
                     var s = t.s; int k = 0;
@@ -732,7 +752,10 @@ namespace FlexLab.Live
                     {
                         EditorGUIUtility.AddCursorRect(sr, MouseCursor.Link);
                         Clickable[Key(lk)] = GUIToScreen(sr);
-                        if (Over(sr)) Box(new Rect(sr.x, sr.y + sr.height / 2 + st[(int)s.role].lineHeight / 2 - 1, sr.width, 1), Col(s.role, false, true), 0);
+                        bool web = lk.url != null, hov = Over(sr);
+                        var ul = new Rect(sr.x, sr.y + sr.height / 2 + st[(int)s.role].lineHeight / 2 - 1, sr.width, 1);
+                        if (hov) Box(ul, web ? Col(R.Link, false, true) : text_, 0);
+                        else if (IsLink(s.role)) { var uc = web ? Col(R.Link, false, true) : muted; Box(ul, new Color(uc.r, uc.g, uc.b, web ? 0.45f : 0.3f), 0); }   // links: a quiet underline
                     }
                 }
                 if (s.bg)
@@ -741,9 +764,10 @@ namespace FlexLab.Live
                     Box(new Rect(sr.x - 3, sr.y + (sr.height - bh) / 2, sr.width + 6, bh), InlineBg, 4);
                 }
                 var style = st[(int)s.role];
-                style.normal.textColor = s.role == R.Faint ? muted : s.link >= 0 && s.role == R.Link ? Col(R.Link, false, true) : Col(s.role, s.dim && s.role != R.Code, resolved);
+                style.normal.textColor = s.role == R.Faint ? muted : s.link >= 0 && IsLink(s.role) ? (L.links[s.link].url != null ? Col(R.Link, false, true) : text_) : Col(s.role, s.dim && s.role != R.Code, resolved);
                 tmp.text = s.s;
                 style.Draw(sr, tmp, false, false, false, false);
+                if (s.strike) Box(new Rect(sr.x, sr.y + sr.height / 2, sr.width, 1.2f), style.normal.textColor, 0);   // ~~strike~~
             }
             for (int i = 0; i < L.copies.Count; i++)
             {   // over the code box

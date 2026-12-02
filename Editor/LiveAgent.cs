@@ -69,6 +69,8 @@ namespace FlexLab.Live
             public int helpers;   // background helpers still at work: the request isn't done until they are and the agent has put it together
             public float stopping;   // Stop asked it to interrupt (when): the process stays for the next request
             public int thinkTok;     // thinking tokens of the current step so far (shown while it thinks)
+            public int outTok, msgTok;   // tokens written in this request: finished messages, and the message being written
+            [Newtonsoft.Json.JsonIgnore] public string partial;   // the text being written now (streamed), shown until its message comes whole
         }
         static Dictionary<string, Run> runs;
         static Dictionary<string, Run> Runs => runs ??= (Newtonsoft.Json.JsonConvert.DeserializeObject<List<Run>>(SessionState.GetString("FlexLab.Live.AgentRuns", "[]")) ?? new List<Run>()).ToDictionary(r => r.chat);
@@ -87,6 +89,10 @@ namespace FlexLab.Live
         public static string ElapsedIn(Chat c) { var r = RunOf(c); var t = r == null ? 0 : (int)(EditorApplication.timeSinceStartup - r.startedAt); return t < 60 ? t + " s" : $"{t / 60}:{t % 60:00}"; }
         /// What this chat's agent is doing now (null: it doesn't work).
         public static string NowIn(Chat c) => BusyIn(c) ? RunOf(c).now : null;
+        /// The text this chat's agent is writing right now (as it streams), or null.
+        public static string PartialIn(Chat c) => BusyIn(c) ? RunOf(c).partial : null;
+        /// Tokens this chat's agent wrote in the current request so far.
+        public static int TokensIn(Chat c) { var r = RunOf(c); return r == null || !r.working ? 0 : r.outTok + r.msgTok; }
 
         static LiveAgent()
         {
@@ -737,7 +743,7 @@ namespace FlexLab.Live
             var run = RunOf(chat);
             if (run != null && Alive(run) && run.setup == setup)
             {   // its process is still there (the chat was used a moment ago): the request goes straight into it
-                run.working = true; run.gotResult = false; run.answeredEarly = false; run.lastRaw = null; run.now = "thinking"; run.stopping = 0; run.thinkTok = 0;
+                run.working = true; run.gotResult = false; run.answeredEarly = false; run.lastRaw = null; run.now = "thinking"; run.stopping = 0; run.thinkTok = 0; run.outTok = run.msgTok = 0; run.partial = null;
                 run.startedAt = (float)EditorApplication.timeSinceStartup; SaveRuns();
                 Send(run, Prompt(text, files, chat));
                 Hot.HotReload.KeepAwakeForAgent(); Changed?.Invoke();
@@ -750,7 +756,7 @@ namespace FlexLab.Live
             File.WriteAllText(inp, "", new UTF8Encoding(false));
             run = new Run { chat = chat.id, inFile = inp, outFile = outp, setup = setup, working = true, now = "thinking", startedAt = (float)EditorApplication.timeSinceStartup };
             Send(run, Prompt(text, files, chat));
-            var args = new List<string> { "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", model };
+            var args = new List<string> { "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--model", model };
             // FlexLab's own tools (checks in the game with their pictures in the reply) as an MCP server in this editor
             // JSON options go as files, not in the command line: no quoting trouble in cmd.exe on Windows
             string Cfg(string name, string json) { var f = Path.GetFullPath(Path.Combine(Dir, $"cfg-{stamp}-{name}.json")); File.WriteAllText(f, json, new UTF8Encoding(false)); return f; }
@@ -1055,7 +1061,7 @@ namespace FlexLab.Live
                 EditorApplication.delayCall += () => { if (EditorApplication.isPlaying && !Busy) EditorApplication.ExitPlaymode(); }; run.now = null; run.idleSince = (float)EditorApplication.timeSinceStartup;
             if (error != null) Add(chat, Kind.Error, error == "stopped" ? "Stopped. What was done before stays (Ctrl+Z or Restore from autosave in FlexLab)." : "Failed: " + error);
             else if (!run.gotResult) Add(chat, Kind.Error, "Claude Code returned nothing. " + Explain(run.lastRaw));
-            run.gotResult = false; run.answeredEarly = false; run.lastRaw = null; run.stopping = 0; run.thinkTok = 0;
+            run.gotResult = false; run.answeredEarly = false; run.lastRaw = null; run.stopping = 0; run.thinkTok = 0; run.partial = null;
             if (run.pid == 0) Forget(run);
             SaveRuns();
             limitsAt = -999;   // a run used some of the limit — show the new numbers
@@ -1074,7 +1080,8 @@ namespace FlexLab.Live
             if (Runs.Count == 0) return;
             var now = EditorApplication.timeSinceStartup;
             if (now < nextTick) return;
-            nextTick = now + 0.2;   // 5 times a second is plenty — the game keeps its frames
+            // 5 times a second is plenty — the game keeps its frames; while an answer streams, 12 times (the text flows, not jumps)
+            nextTick = now + (Runs.Values.Any(r => r.partial != null) ? 0.08 : 0.2);
             foreach (var w in waiting.ToList()) ResumeIfFree(w.Key);   // a waiting chat goes on as soon as the other's short lease on its file ends
             foreach (var run in Runs.Values.ToList())
             {
@@ -1131,6 +1138,21 @@ namespace FlexLab.Live
                 return;
             }
             if ((string)ev["session_id"] is string sid && sid.Length > 0 && chat != null) chat.session = sid;
+            if ((string)ev["type"] == "stream_event")
+            {   // the answer as it is written (--include-partial-messages): shown live, replaced by the whole message when it comes
+                if (!run.working || ev["event"] is not JObject se) return;
+                switch ((string)se["type"])
+                {
+                    case "message_start": run.msgTok = 0; break;
+                    case "content_block_start": if ((string)se["content_block"]?["type"] == "text") run.partial = ""; break;
+                    case "content_block_delta":
+                        if ((string)se["delta"]?["type"] == "text_delta" && run.partial != null) { run.partial += (string)se["delta"]["text"]; Changed?.Invoke(); }
+                        break;
+                    case "message_delta": if ((int?)se["usage"]?["output_tokens"] is int ot) run.msgTok = ot; break;
+                    case "message_stop": run.outTok += run.msgTok; run.msgTok = 0; break;
+                }
+                return;
+            }
             if ((string)ev["type"] == "system" && (string)ev["subtype"] == "background_tasks_changed" && ev["tasks"] is JArray bg)
             {
                 run.helpers = bg.Count;
@@ -1177,20 +1199,26 @@ namespace FlexLab.Live
                         {
                             var tool = (string)b["name"]; var input = b["input"] as JObject;
                             var s = Describe(tool, input); run.now = s;
-                            if (Add(chat, Kind.Step, s) is Line step) { step.tool = tool; step.toolId = (string)b["id"]; step.detail = Clip(StepDetail(tool, input)); Save(chat); }
+                            if (Add(chat, Kind.Step, s) is Line step)
+                            {
+                                step.tool = tool; step.toolId = (string)b["id"]; step.detail = Clip(StepDetail(tool, input));
+                                if (tool == "Read") AddShot(step, (string)input?["file_path"]);   // a picture it looks at shows in the chat too
+                                Save(chat);
+                            }
                         }
                         else if ((string)b["type"] == "text" && ((string)b["text"])?.Trim().Length > 0)
-                        {   // its own words: a note between steps (kept as a step) or the start of the answer
-                            var note = Plain(((string)b["text"]).Trim().Split('\n')[0]);
-                            run.now = Short(note, 60);
-                            if ((string)ev["message"]?["stop_reason"] != "end_turn" && chat != null) Add(chat, Kind.Step, "“" + Short(note, 110) + "”");
+                        {   // its own words, in full and in place between its steps (like Claude Code); the answer at the end is the last of them
+                            run.partial = null;
+                            var said = ((string)b["text"]).Trim();
+                            run.now = Short(Plain(said.Split('\n')[0]), 60);
+                            if ((string)ev["message"]?["stop_reason"] != "end_turn" && chat != null) Add(chat, Kind.Ai, said);
                         }
                     }
                     // the final answer: shown now — the result line comes 2–3 s later with the same text
                     if ((string)ev["message"]?["stop_reason"] == "end_turn" && chat != null)
                     {
                         var answer = string.Join("\n", (ev["message"]?["content"] as JArray ?? new JArray()).Where(b => (string)b["type"] == "text").Select(b => (string)b["text"])).Trim();
-                        if (answer.Length > 0) { Add(chat, Kind.Ai, Plain(answer)); run.answeredEarly = true; }
+                        if (answer.Length > 0) { Add(chat, Kind.Ai, answer); run.answeredEarly = true; }
                         if (run.helpers == 0 && run.stopping == 0)
                         {   // the request is done: no need to wait 2–3 s for the result line (its numbers are read when it comes)
                             run.gotResult = true;
@@ -1244,12 +1272,20 @@ namespace FlexLab.Live
                         }
                         Add(chat, Kind.Error, "Claude Code returned an error: " + Explain(text ?? (string)ev["subtype"]));
                     }
-                    else if (!run.answeredEarly) Add(chat, Kind.Ai, string.IsNullOrWhiteSpace(text) ? "Done." : Plain(text));
+                    else if (!run.answeredEarly && !SaidAlready(chat, text)) Add(chat, Kind.Ai, string.IsNullOrWhiteSpace(text) ? "Done." : text.Trim());
                     var secs = EditorApplication.timeSinceStartup - run.startedAt;
                     if (secs > 0) Add(chat, Kind.Done, secs < 60 ? $"{secs:0} s" : $"{(int)secs / 60} min {(int)secs % 60} s");
                     FinishTurn(run, null, read: false);   // this request is done; the process waits for the next one
                     break;
             }
+        }
+
+        /// The result's text is the last thing the agent wrote, already shown in place as it came.
+        static bool SaidAlready(Chat chat, string text)
+        {
+            if (chat == null || string.IsNullOrWhiteSpace(text)) return false;
+            int me = chat.lines.FindLastIndex(x => x.kind == Kind.Me && !x.queued && !x.midRun), ai = chat.lines.FindLastIndex(x => x.kind == Kind.Ai);
+            return ai > me && chat.lines[ai].text == text.Trim();
         }
 
         /// After a request: the files it changed (since its checkpoint), each with its own revert.
@@ -1310,6 +1346,8 @@ namespace FlexLab.Live
                 || (check || (step.tool ?? "").StartsWith("mcp__")) && (text.Contains("ECONNREFUSED") || text.Contains("Exception"))
                 || check && head.Contains(" ERROR ");
             step.result = Clip(text.Trim());
+            if (step.tool == "Bash")   // "flexlab shot" and the like: the screenshot it wrote shows in the chat
+                foreach (Match m in Regex.Matches(text, @"[^\s""'`]+\.(png|jpe?g)\b", RegexOptions.IgnoreCase)) AddShot(step, m.Value);
             if (content is JArray arr)
                 foreach (var img in arr.Where(x => (string)x["type"] == "image"))
                     try
@@ -1320,6 +1358,20 @@ namespace FlexLab.Live
                     }
                     catch { }
             Save(chat); Changed?.Invoke();
+        }
+
+        /// A picture the agent made or looked at, kept on its step so the chat shows it (not the person's own attachments: those show on their message).
+        static void AddShot(Line step, string path)
+        {
+            try
+            {
+                step.files ??= new List<string>();
+                if (string.IsNullOrEmpty(path) || !FlexSystem.IsImage(path) || !File.Exists(path)) return;
+                var f = Path.GetFullPath(path);
+                if (f.StartsWith(Path.GetFullPath(AttachDir)) || step.files.Contains(f)) return;
+                step.files.Add(f);
+            }
+            catch { }   // odd characters in agent text: no picture, no error
         }
 
         /// An agent step in plain words.
@@ -1865,7 +1917,10 @@ namespace FlexLab.Live
         }
 
         // ── conversation ──
-        enum B { Me, Ai, Steps, Error, Done, Busy, Empty, Plan, Files, Permit }
+        enum B { Me, Ai, Steps, Error, Done, Busy, Empty, Plan, Files, Permit, Live }
+        static readonly string[] Spark = { "·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢" };
+        static readonly Regex Took = new(@"^\d+ (s|min \d+ s)$");
+        static bool Stopped(LiveAgent.Line l) => l.kind == LiveAgent.Kind.Error && (l.text ?? "").StartsWith("Stopped.");
         struct Block { public B type; public int a, b; public float h, gap; public bool open; public string key; }
 
         void Main(Rect r, bool sideOn)
@@ -1916,12 +1971,11 @@ namespace FlexLab.Live
             {
                 var l = lines[i];
                 if (IsStep(l))
-                {   // the steps between two answers: one summary line ("Read 3 files, ran 2 commands ›"); open, a row per step
+                {   // the steps between two pieces of text, like Claude Code: a row each, in order ("Read Player.cs", "Edited Player.cs +3 −1");
+                    // a long run of them shows its last rows and one line for the earlier ones
                     int j = i; while (j + 1 < lines.Count && IsStep(lines[j + 1])) j++;
-                    bool live = busyHere && lines.Skip(j + 1).All(x => x.queued);   // the steps of the work going on now
                     var key = chat.id + ":" + i; bool open = expanded.Contains(key);
-                    int from = open ? i : live ? Mathf.Max(i, j - 4) : j + 1;
-                    blocks.Add(new Block { type = B.Steps, a = i, b = j, key = key, open = open || live, h = StepsH(chat.id, lines, from, j, cw - 24), gap = 8 });
+                    blocks.Add(new Block { type = B.Steps, a = i, b = j, key = key, open = open, h = StepsH(chat.id, lines, StepsFrom(i, j, open), j, cw), gap = 8 });
                     i = j; continue;
                 }
                 switch (l.kind)
@@ -1937,28 +1991,30 @@ namespace FlexLab.Live
                         // the latest answer, not answered yet — the card is clickable (a step or the time line after it doesn't
                         // turn it off; if the agent still works, the answer reaches it right away, like a message typed then)
                         bool live = q != null && !lines.Skip(i + 1).Any(x => x.kind is LiveAgent.Kind.Me or LiveAgent.Kind.Ai);
-                        float h = (body.Length > 0 ? ChatText.Height(body, cw - 24) : 0) + (q != null ? CardH(q, opts, cw - 24) + (body.Length > 0 ? 8 : 0) : 0);
-                        blocks.Add(new Block { type = B.Ai, a = i, h = h, gap = 10, open = live }); break;
+                        float h = (body.Length > 0 ? ChatText.Height(body, cw) : 0) + (q != null ? CardH(q, opts, cw) + (body.Length > 0 ? 8 : 0) : 0);
+                        blocks.Add(new Block { type = B.Ai, a = i, h = h, gap = 12, open = live }); break;
                     }
                     case LiveAgent.Kind.Plan:
                         blocks.Add(new Block { type = B.Plan, a = i, h = l.text.Split('\n').Length * 20 + 14, gap = 8 }); break;
                     case LiveAgent.Kind.Error:
-                        blocks.Add(new Block { type = B.Error, a = i, h = TextH(l, sErr, cw - 24) + 16, gap = 10 }); break;
+                        blocks.Add(Stopped(l) ? new Block { type = B.Done, a = i, h = 20, gap = 8 } : new Block { type = B.Error, a = i, h = TextH(l, sErr, cw - 40) + 36, gap = 10 }); break;
                     case LiveAgent.Kind.Files: continue;   // no changed-files card (like Claude Code: Rewind under the message instead)
                     default:
-                        blocks.Add(new Block { type = B.Done, a = i, h = 16, gap = 4 }); break;
+                        blocks.Add(new Block { type = B.Done, a = i, h = 20, gap = 6 }); break;
                 }
             }
+            var partial = busyHere ? LiveAgent.PartialIn(chat) : null;   // the text being written now, as it streams
+            if (!string.IsNullOrWhiteSpace(partial)) blocks.Add(new Block { type = B.Live, h = ChatText.Height(partial.Trim(), cw), gap = 12 });
             if (busyHere) blocks.Add(new Block { type = B.Busy, h = 22, gap = 10 });
             var asks = AgentPermission.For(chat.id);   // permission cards waiting for the person
-            for (int k = 0; k < asks.Count; k++) blocks.Add(new Block { type = B.Permit, a = k, key = asks[k].id, h = PermitH(asks[k], cw - 24), gap = 10 });
+            for (int k = 0; k < asks.Count; k++) blocks.Add(new Block { type = B.Permit, a = k, key = asks[k].id, h = PermitH(asks[k], cw), gap = 10 });
 
             float total = 14; foreach (var b in blocks) total += b.gap + b.h; total += 10;
             bool bar = total > area.height; float vw = area.width - (bar ? 16 : 0);
             float x0 = (vw - cw) / 2;
 
             // stick to the bottom until the person scrolls up
-            var newSig = chat.id + lines.Count + LiveAgent.NowIn(chat) + busyHere + asks.Count;
+            var newSig = chat.id + lines.Count + LiveAgent.NowIn(chat) + busyHere + asks.Count + (partial?.Length ?? 0) + total;
             if (newSig != sig) { if (stick || !newSig.StartsWith(chat.id) || !sig.StartsWith(chat.id)) scroll.y = total; sig = newSig; }
             scroll = GUI.BeginScrollView(area, scroll, new Rect(0, 0, vw, total), false, false, GUIStyle.none, GUI.skin.verticalScrollbar);
             if (Event.current.type == EventType.ScrollWheel || Paint) stick = scroll.y >= total - area.height - 24;
@@ -1971,7 +2027,7 @@ namespace FlexLab.Live
                 // off-screen messages aren't drawn (long chats stay fast)
                 if (y + b.h < scroll.y - 40 || y > scroll.y + area.height + 40) { y += b.h; continue; }
                 var full = new Rect(x0, y, cw, b.h);
-                var l = b.type is B.Busy or B.Empty or B.Permit ? null : lines[b.a];
+                var l = b.type is B.Busy or B.Empty or B.Permit or B.Live ? null : lines[b.a];
                 switch (b.type)
                 {
                     case B.Empty:
@@ -2013,18 +2069,19 @@ namespace FlexLab.Live
                         break;
                     }
                     case B.Ai:
-                    {
-                        IconTube(new Rect(full.x, y, 18, 18), accent);
+                    {   // its text as Claude Code shows it: no bubble, no avatar, the column's full width
                         var (body, q, opts) = Question(l.text);
-                        float th = body.Length > 0 ? ChatText.Height(body, cw - 24) : 0;
-                        if (th > 0) ChatText.Draw(new Rect(full.x + 24, y, cw - 24, th), body);
-                        if (q != null) Card(new Rect(full.x + 24, y + th + (th > 0 ? 8 : 0), cw - 24, CardH(q, opts, cw - 24)), q, opts, b.open, chat);
+                        float th = body.Length > 0 ? ChatText.Height(body, cw) : 0;
+                        if (th > 0) ChatText.Draw(new Rect(full.x, y, cw, th), body);
+                        if (q != null) Card(new Rect(full.x, y + th + (th > 0 ? 8 : 0), cw, CardH(q, opts, cw)), q, opts, b.open, chat);
                         break;
                     }
+                    case B.Live:
+                        ChatText.Draw(new Rect(full.x, y, cw, b.h), partial.Trim()); break;
                     case B.Plan:
                     {   // the agent's plan: ✓ done · ● now · ○ next
-                        var r = new Rect(full.x + 24, y, cw - 24, b.h);
-                        Box(r, new Color(hover.r, hover.g, hover.b, 0.6f), 8);
+                        var r = new Rect(full.x, y, cw, b.h);
+                        Box(r, new Color(hover.r, hover.g, hover.b, 0.6f), 8); Frame(r, line, 8);
                         float py = r.y + 7;
                         foreach (var item in l.text.Split('\n'))
                         {
@@ -2038,11 +2095,25 @@ namespace FlexLab.Live
                         break;
                     }
                     case B.Error:
-                        Box(full, errBg, 10);
-                        EditorGUI.SelectableLabel(new Rect(full.x + 12, y + 8, cw - 24, b.h - 16), l.text, sErr);
+                    {   // a failure says so plainly: a red card with what went wrong
+                        Box(full, errBg, 10); Frame(full, new Color(bad.r, bad.g, bad.b, 0.45f), 10);
+                        StatusMark(new Rect(full.x + 6, y + 5, 22, 22), bad, "!");
+                        GUI.Label(new Rect(full.x + 32, y + 6, cw - 44, 20), "Error", new GUIStyle(sErr) { fontStyle = FontStyle.Bold });
+                        EditorGUI.SelectableLabel(new Rect(full.x + 32, y + 28, cw - 40, b.h - 34), l.text.StartsWith("Failed: ") ? l.text.Substring(8) : l.text, sErr);
                         break;
+                    }
                     case B.Done:
-                        GUI.Label(new Rect(full.x + 24, y, cw - 24, 16), "✓  " + l.text, sStep); break;
+                    {   // the time a request took ("Done in 56 s"), Stopped, or a short note (a rewind)
+                        bool took = Took.IsMatch(l.text ?? ""), stop = Stopped(l);
+                        var ds = new GUIStyle(sStep) { fontSize = 12 };
+                        var mark = new Rect(full.x, y + 4, 12, 12);
+                        if (stop) Box(Center(mark, 9, 9), muted, 2);
+                        else if (took) GUI.Label(new Rect(full.x - 1, y, 14, 20), "✓", new GUIStyle(ds) { normal = { textColor = green } });
+                        var dt = stop ? "Stopped · what was done before stays (Ctrl+Z or Restore from autosave)" : took ? "Done in " + l.text : l.text;
+                        float dx = stop || took ? 18 : 0;
+                        GUI.Label(new Rect(full.x + dx, y, cw - dx, 20), new GUIContent(Fit(dt, ds, cw - dx), dt), ds);
+                        break;
+                    }
                     case B.Files:
                     {   // what the request changed: open, see the diff, or put one file back
                         Box(full, hover, 10);
@@ -2077,19 +2148,20 @@ namespace FlexLab.Live
                     case B.Steps:
                         Steps(full, b, lines, busyHere && lines.Skip(b.b + 1).All(x => x.queued)); break;
                     case B.Permit:
-                        IconTube(new Rect(full.x, y, 18, 18), accent);
-                        PermitCard(new Rect(full.x + 24, y, cw - 24, b.h), asks[b.a]); break;
+                        PermitCard(new Rect(full.x, y, cw, b.h), asks[b.a]); break;
                     case B.Busy:
-                    {
+                    {   // like Claude Code's status line: a turning spark, what it does, for how long, how much it wrote
                         float t = (float)EditorApplication.timeSinceStartup;
-                        var g = new GUIStyle(sGlyph); g.normal.textColor = new Color(accent.r, accent.g, accent.b, 0.45f + 0.55f * Mathf.Abs(Mathf.Sin(t * 2.2f)));
-                        IconTube(new Rect(full.x, y, 18, 18), g.normal.textColor);
-                        // the current step is already in the step list — here only "thinking / writing" and how long it runs
+                        var sp = new GUIStyle(sGlyph) { fontSize = 15, alignment = TextAnchor.MiddleCenter };
+                        GUI.Label(new Rect(full.x - 3, y, 18, 20), Spark[(int)(t * 8) % Spark.Length], sp);
                         var now = LiveAgent.NowIn(chat) ?? "thinking";
-                        var lastReal = lines.LastOrDefault(x => !x.queued);
-                        if (lastReal != null && lastReal.kind == LiveAgent.Kind.Step && lastReal.text == now) now = "working";
-                        var dots = new string('.', 1 + (int)(t * 2.5f) % 3);
-                        GUI.Label(new Rect(full.x + 24, y, cw - 24, 20), now + dots + "   " + LiveAgent.ElapsedIn(chat), new GUIStyle(sStep) { fontSize = 12 });
+                        var verb = !string.IsNullOrWhiteSpace(partial) ? "Writing" : now.StartsWith("think") ? "Thinking" : now.Contains("helper") ? char.ToUpperInvariant(now[0]) + now.Substring(1) : "Working";
+                        int tok = LiveAgent.TokensIn(chat);
+                        var tail = LiveAgent.ElapsedIn(chat) + (tok > 0 ? " · ↓ " + (tok >= 1000 ? $"{tok / 1000f:0.#}k" : tok.ToString()) + " tokens" : "");
+                        var vs = new GUIStyle(sStep) { fontSize = 13, normal = { textColor = accent } };
+                        var vt = verb + "…"; float vw2 = vs.CalcSize(new GUIContent(vt)).x;
+                        GUI.Label(new Rect(full.x + 18, y, vw2, 20), vt, vs);
+                        GUI.Label(new Rect(full.x + 18 + vw2 + 8, y, cw - vw2 - 26, 20), tail, new GUIStyle(sStep) { fontSize = 12 });
                         break;
                     }
                 }
@@ -2278,7 +2350,7 @@ namespace FlexLab.Live
         }
 
         // ── the agent's steps, like Claude Code: a summary line; open, a row per step in a rounded box; a row opens to its detail ──
-        const float StepHead = 24, StepRow = 24, ThumbH = 90;
+        const float StepRow = 26, ThumbH = 90;
         static bool IsStep(LiveAgent.Line l) => l.kind == LiveAgent.Kind.Step || l.kind == LiveAgent.Kind.Check;   // Check: a saved chat's check card
         static GUIStyle sMono;
         static GUIStyle Mono => sMono ??= new GUIStyle(sStep)
@@ -2354,7 +2426,7 @@ namespace FlexLab.Live
             if (l.kind == LiveAgent.Kind.Check) { var rest = (l.text ?? "").Split('\n').Skip(1); return (null, Cut(string.Join("\n", rest).Trim())); }
             return (Cut(l.detail), Cut(l.result));
         }
-        static bool Openable(LiveAgent.Line l) { var (d, r) = StepBody(l); return d != null || r != null || l.files?.Count > 0; }
+        static bool Openable(LiveAgent.Line l) { var (d, r) = StepBody(l); return d != null || r != null; }
 
         readonly Dictionary<(LiveAgent.Line, float), float> bodyHeights = new();
         float BodyH(LiveAgent.Line l, float w)
@@ -2363,95 +2435,226 @@ namespace FlexLab.Live
             var k = (l, w);
             if (bodyHeights.TryGetValue(k, out var h)) return h;
             var (d, r) = StepBody(l);
+            if (DiffOf(l) is { } diff)
+            {   // the file, its lines (at most DiffMax and a "more" line), and why it failed
+                h = 16 + DiffLH + 2 + Mathf.Min(diff.Count, DiffMax + 1) * DiffLH;
+                if (l.failed && r != null) h += Mono.CalcHeight(new GUIContent(r), w - 20) + 6;
+                return bodyHeights[k] = h;
+            }
             h = 16;
             if (d != null) h += Mono.CalcHeight(new GUIContent(d), w - 20);
             if (d != null && r != null) h += 13;
             if (r != null) h += Mono.CalcHeight(new GUIContent(r), w - 20);
-            if (l.files?.Count > 0) h += ThumbH + 8;
             return bodyHeights[k] = h;   // not kept while a step waits for its result
         }
 
+        /// The first row a run of steps shows: all of them when there are few or it was opened, else the last six.
+        static int StepsFrom(int a, int b, bool open) => open || b - a + 1 <= 8 ? a : b - 5;
+
         float StepsH(string chatId, List<LiveAgent.Line> lines, int from, int to, float w)
         {
-            if (from > to) return StepHead;
-            float h = StepHead + 4 + 2;
+            int a = from; while (a > 0 && IsStep(lines[a - 1])) a--;   // the run's first step
+            float h = to - a + 1 > 8 ? StepRow : 0;
             for (int i = from; i <= to; i++)
             {
-                h += StepRow;
-                if (expanded.Contains(chatId + ":s:" + i) && Openable(lines[i])) { var bh = BodyH(lines[i], w - 36); h += bh + 6; if (string.IsNullOrEmpty(lines[i].result)) bodyHeights.Remove((lines[i], w - 36)); }
+                h += StepRow + ShotsH(lines[i]);
+                if (expanded.Contains(chatId + ":s:" + i) && Openable(lines[i])) { var bh = BodyH(lines[i], w - 18); h += bh + 6; if (string.IsNullOrEmpty(lines[i].result)) bodyHeights.Remove((lines[i], w - 18)); }
             }
             return h;
         }
 
+        /// A step in Claude Code's words: "Read Player.cs", "Edited Player.cs", "Ran …" — the one at work keeps its present tense.
+        static string Past(string t, bool running)
+        {
+            if (string.IsNullOrEmpty(t)) return "";
+            if (running) return char.ToUpperInvariant(t[0]) + t.Substring(1);
+            var m = Regex.Match(t, @"^(\w+)(.*)$", RegexOptions.Singleline);
+            if (!m.Success) return t;
+            var v = m.Groups[1].Value;
+            var past = v switch
+            {
+                "reads" => "Read", "edits" => "Edited", "writes" => "Wrote", "runs" => "Ran", "searches" => "Searched", "finds" => "Found",
+                "looks" => "Looked", "checks" => "Checked", "gives" => "Gave", "uses" => "Used", "loads" => "Loaded", "asks" => "Asked",
+                "updates" => "Updated", "waits" => "Waited", "stops" => "Stopped", "deletes" => "Deleted", "moves" => "Moved", "copies" => "Copied",
+                "makes" => "Made", "marks" => "Marked", "prints" => "Printed", "processes" => "Processed", "opens" => "Opened", "takes" => "Took",
+                "restarts" => "Restarted", "undoes" => "Undid", "saves" => "Saved", "thinks" => "Thought",
+                _ => char.ToUpperInvariant(v[0]) + v.Substring(1),
+            };
+            return past + m.Groups[2].Value;
+        }
+
+        /// An edit as diff lines ('-' gone, '+' new, ' ' kept): lines the old and new text share at their start and end are kept lines.
+        readonly Dictionary<LiveAgent.Line, List<(char k, string t)>> diffs = new();
+        List<(char k, string t)> DiffOf(LiveAgent.Line l)
+        {
+            bool edit = l.tool is "Edit" or "MultiEdit", write = l.tool == "Write";
+            if (!(edit || write) || string.IsNullOrEmpty(l.detail)) return null;
+            if (diffs.TryGetValue(l, out var got)) return got;
+            if (diffs.Count > 2000) diffs.Clear();
+            var src = l.detail.Replace("\t", "    ").Split('\n').Skip(1).ToList();
+            var outp = new List<(char, string)>();
+            if (write) outp.AddRange(src.Select(x => ('+', x)));
+            else
+            {
+                var hunk = new List<string>();
+                void Flush()
+                {
+                    var olds = hunk.Where(x => x.StartsWith("- ") || x == "-").Select(x => x.Length > 2 ? x.Substring(2) : "").ToList();
+                    var news = hunk.Where(x => x.StartsWith("+ ") || x == "+").Select(x => x.Length > 2 ? x.Substring(2) : "").ToList();
+                    int p = 0; while (p < olds.Count && p < news.Count && olds[p] == news[p]) p++;
+                    int q = 0; while (q < olds.Count - p && q < news.Count - p && olds[olds.Count - 1 - q] == news[news.Count - 1 - q]) q++;
+                    if (outp.Count > 0) outp.Add(('…', ""));
+                    for (int i = Mathf.Max(0, p - 2); i < p; i++) outp.Add((' ', olds[i]));   // two lines of context are plenty
+                    for (int i = p; i < olds.Count - q; i++) outp.Add(('-', olds[i]));
+                    for (int i = p; i < news.Count - q; i++) outp.Add(('+', news[i]));
+                    for (int i = news.Count - q; i < Mathf.Min(news.Count, news.Count - q + 2); i++) outp.Add((' ', news[i]));
+                    hunk.Clear();
+                }
+                foreach (var x in src) { if (x == "…") Flush(); else hunk.Add(x); }
+                Flush();
+            }
+            return diffs[l] = outp;
+        }
+        static GUIStyle sMonoLine;
+        static GUIStyle MonoLine => sMonoLine ??= new GUIStyle(Mono) { wordWrap = false, clipping = TextClipping.Clip };
+        static float DiffLH => Mathf.Ceil(Mono.lineHeight) + 5;
+        const int DiffMax = 40;
+
         void Steps(Rect r, Block b, List<LiveAgent.Line> lines, bool live)
         {
             var e = Event.current; var chatId = Chat.id;
-            var head = new Rect(r.x + 24, r.y, r.width - 24, StepHead - 2);
-            bool hov = Over(head);
-            var st = new GUIStyle(sStep) { fontSize = 12, normal = { textColor = hov ? text : muted } };
-            var sum = StepSummary(lines, b.a, b.b);
-            if (live) sum = "Working · " + char.ToLowerInvariant(sum[0]) + sum.Substring(1);
-            int failed = 0; for (int i = b.a; i <= b.b; i++) if (StepRowText(lines[i]).failed) failed++;
-            float sw = Mathf.Min(st.CalcSize(new GUIContent(sum)).x, head.width - 80);
-            GUI.Label(new Rect(head.x, head.y, sw, head.height), Fit(sum, st, sw), st);
-            float cx = head.x + sw + 2;
-            if (failed > 0)
-            {
-                var fs = new GUIStyle(st) { normal = { textColor = errText } }; var ft = $"· {failed} failed";
-                float fw = fs.CalcSize(new GUIContent(ft)).x; GUI.Label(new Rect(cx + 4, head.y, fw, head.height), ft, fs); cx += fw + 6;
+            int from = StepsFrom(b.a, b.b, b.open);
+            float y = r.y;
+            if (from > b.a || b.open && b.b - b.a + 1 > 8)
+            {   // a long run: one line for its earlier steps (what they were), click to show them all
+                var head = new Rect(r.x, y, r.width, StepRow);
+                bool hov = Over(head);
+                var st = new GUIStyle(sStep) { fontSize = 12, normal = { textColor = hov ? text : muted } };
+                var sum = b.open ? "Show fewer steps" : $"{from - b.a} earlier steps · " + char.ToLowerInvariant(StepSummary(lines, b.a, from - 1)[0]) + StepSummary(lines, b.a, from - 1).Substring(1);
+                float sw = Mathf.Min(st.CalcSize(new GUIContent(sum)).x, head.width - 30);
+                GUI.Label(new Rect(head.x + 18, head.y, sw, head.height), Fit(sum, st, sw), st);
+                float hx = head.x + 18 + sw;
+                int nf = 0; for (int i = b.a; i < from; i++) if (StepRowText(lines[i]).failed) nf++;
+                if (nf > 0 && !b.open)
+                {   // a failure among the hidden steps still shows
+                    var fs = new GUIStyle(st) { normal = { textColor = errText } }; var ft = $" · {nf} failed";
+                    float fw = fs.CalcSize(new GUIContent(ft)).x; GUI.Label(new Rect(hx, head.y, fw, head.height), ft, fs); hx += fw;
+                }
+                IconChevron(new Rect(hx, head.y + 5, 16, 16), hov ? text : muted, b.open);
+                EditorGUIUtility.AddCursorRect(head, MouseCursor.Link);
+                if (e.type == EventType.MouseDown && e.button == 0 && hov) { if (!expanded.Remove(b.key)) expanded.Add(b.key); e.Use(); Repaint(); }
+                if (!b.open) y += StepRow;
             }
-            IconChevron(new Rect(cx - 2, head.y + 3, 16, 16), hov ? text : muted, expanded.Contains(b.key));
-            if (e.type == EventType.MouseDown && e.button == 0 && hov) { if (!expanded.Remove(b.key)) expanded.Add(b.key); e.Use(); Repaint(); }
-            if (!b.open) return;
-
-            bool all = expanded.Contains(b.key);
-            int from = all ? b.a : Mathf.Max(b.a, b.b - 4);
-            var box = new Rect(r.x + 24, r.y + StepHead + 2, r.width - 24, r.height - StepHead - 2);
-            Box(box, new Color(hover.r, hover.g, hover.b, 0.45f), 8); Frame(box, line, 8);
-            float y = box.y + 2;
+            if (b.open && b.b - b.a + 1 > 8) y += StepRow;
+            float t = (float)EditorApplication.timeSinceStartup;
             for (int i = from; i <= b.b; i++)
             {
-                var l = lines[i]; var (rt, bad) = StepRowText(l);
-                bool can = Openable(l), open = can && expanded.Contains(chatId + ":s:" + i), last = live && i == b.b;
-                if (i > from) Box(new Rect(box.x + 1, y, box.width - 2, 1), line, 0);
-                var row = new Rect(box.x, y, box.width, StepRow);
+                var l = lines[i]; var (rt, failed) = StepRowText(l);
+                bool running = live && i == b.b && string.IsNullOrEmpty(l.result) && l.kind != LiveAgent.Kind.Check;
+                bool can = Openable(l), open = can && expanded.Contains(chatId + ":s:" + i);
+                var row = new Rect(r.x, y, r.width, StepRow);
                 bool rh = can && Over(row);
-                if (rh) Box(new Rect(row.x + 1, row.y + 1, row.width - 2, row.height - 2), new Color(sel.r, sel.g, sel.b, 0.6f), 6);
-                if (can) IconChevron(new Rect(row.x + 6, row.y + 4, 16, 16), rh ? text : faint, open);
-                if (bad) GUI.Label(new Rect(row.x + 24, row.y, 14, StepRow), "✗", new GUIStyle(sStep) { fontStyle = FontStyle.Bold, normal = { textColor = errText } });
-                else Box(new Rect(row.x + 28, row.y + StepRow / 2 - 3, 6, 6), last ? accent : faint, 3);
-                var s2 = new GUIStyle(sStep) { normal = { textColor = bad ? errText : last || rh ? text : muted } };
-                GUI.Label(new Rect(row.x + 42, row.y, row.width - 50, StepRow), new GUIContent(Fit(rt, s2, row.width - 50), rt), s2);
+                // the mark: green done, red failed, a pulsing accent dot while it works, grey for a note
+                var dot = Center(new Rect(row.x, row.y, 12, StepRow), 7, 7);
+                var dc = failed ? bad : running ? new Color(accent.r, accent.g, accent.b, 0.4f + 0.6f * Mathf.Abs(Mathf.Sin(t * 3))) : StepKind(l) != null ? green : faint;
+                Box(dot, dc, 3.5f);
+                var ls = new GUIStyle(sStep) { fontSize = 13, normal = { textColor = rh || running ? text : muted } };
+                var label = Past(rt, running) + (running ? "…" : "");
+                float x = row.x + 18, room = row.width - 18 - 22;
+                var diff = DiffOf(l);
+                string extra = null; int plus = 0, minus = 0;
+                if (diff != null) { plus = diff.Count(d => d.k == '+'); minus = diff.Count(d => d.k == '-'); }
+                else if (l.tool == "Bash" && !string.IsNullOrEmpty(l.detail) && !(l.text ?? "").StartsWith("checks")) extra = l.detail.TrimStart('$', ' ').Split('\n')[0];
+                else if (StepKind(l) == "check" && !string.IsNullOrEmpty(l.result)) extra = l.result.Split('\n').Select(x => x.Trim()).FirstOrDefault(x => x.Length > 0);   // what the check found
+                float lw = Mathf.Min(ls.CalcSize(new GUIContent(label)).x, room);
+                GUI.Label(new Rect(x, row.y, lw, StepRow), new GUIContent(Fit(label, ls, lw), rt), ls);
+                x += lw + 8;
+                if (failed)
+                {   // a failed step says so beside its name (its row opens to the error)
+                    var fs = new GUIStyle(sStep) { fontSize = 12, normal = { textColor = errText } };
+                    float fw = fs.CalcSize(new GUIContent("failed")).x; GUI.Label(new Rect(x, row.y, fw, StepRow), "failed", fs); x += fw + 6;
+                }
+                if (diff != null && !failed)
+                {
+                    var ps = new GUIStyle(MonoLine) { fontSize = 11, alignment = TextAnchor.MiddleLeft, normal = { textColor = green } };
+                    var ms = new GUIStyle(ps) { normal = { textColor = bad } };
+                    if (plus > 0) { var pt = "+" + plus; float pw = ps.CalcSize(new GUIContent(pt)).x; GUI.Label(new Rect(x, row.y, pw, StepRow), pt, ps); x += pw + 5; }
+                    if (minus > 0) { var mt = "−" + minus; float mw = ms.CalcSize(new GUIContent(mt)).x; GUI.Label(new Rect(x, row.y, mw, StepRow), mt, ms); x += mw + 5; }
+                }
+                else if (extra != null && row.xMax - 24 - x > 40)
+                {   // the command itself, in code type, as much as fits
+                    var cs = new GUIStyle(MonoLine) { fontSize = 11, alignment = TextAnchor.MiddleLeft, normal = { textColor = faint } };
+                    float cw = Mathf.Min(cs.CalcSize(new GUIContent(extra)).x, row.xMax - 24 - x);
+                    GUI.Label(new Rect(x, row.y, cw, StepRow), Fit(extra, cs, cw), cs);
+                    x += cw + 4;
+                }
+                if (can && (rh || open)) IconChevron(new Rect(x - 2, row.y + 5, 16, 16), rh ? text : muted, open);
+                if (can) EditorGUIUtility.AddCursorRect(row, MouseCursor.Link);
                 if (can && e.type == EventType.MouseDown && e.button == 0 && rh) { var k = chatId + ":s:" + i; if (!expanded.Remove(k)) expanded.Add(k); e.Use(); Repaint(); }
                 y += StepRow;
+                y += Shots(new Rect(r.x + 18, y, r.width - 18, 0), l);   // its screenshots, always in sight (like pictures in Claude)
                 if (!open) continue;
-                // the detail: a code box — what it was given, a line, what came back; a check's pictures under it (click: open)
-                float bh = BodyH(l, box.width - 36);
-                var db = new Rect(box.x + 24, y, box.width - 36, bh);
-                Box(db, field, 6); Frame(db, line, 6);
-                var (d, res) = StepBody(l);
+                float bh = BodyH(l, r.width - 18);
+                var db = new Rect(r.x + 18, y, r.width - 18, bh);
+                Box(db, CodeBg, 8); Frame(db, line, 8);
                 float dy = db.y + 8;
+                var (d, res) = StepBody(l);
+                if (diff != null)
+                {   // the edit: removed lines red, added green, like a code review
+                    float dl = DiffLH;
+                    var path = (l.detail ?? "").Split('\n')[0].Replace('\\', '/');
+                    var root = Path.GetFullPath(".").Replace('\\', '/') + "/";
+                    if (path.StartsWith(root)) path = path.Substring(root.Length);   // Assets/…, not the whole disk path
+                    GUI.Label(new Rect(db.x + 10, dy, db.width - 20, dl), Fit(path, MonoLine, db.width - 20), new GUIStyle(MonoLine) { normal = { textColor = muted } });
+                    dy += dl + 2;
+                    int n = 0;
+                    foreach (var (k, txt) in diff)
+                    {
+                        if (n++ >= DiffMax) { GUI.Label(new Rect(db.x + 10, dy, db.width - 20, dl), $"… {diff.Count - DiffMax} more lines", new GUIStyle(MonoLine) { normal = { textColor = faint } }); dy += dl; break; }
+                        var lr = new Rect(db.x + 1, dy, db.width - 2, dl);
+                        if (k == '+') Box(lr, new Color(green.r, green.g, green.b, 0.14f), 0);
+                        else if (k == '-') Box(lr, new Color(bad.r, bad.g, bad.b, 0.16f), 0);
+                        var lsx = new GUIStyle(MonoLine) { normal = { textColor = k == '+' ? (dark ? Hex("#B5E0BC") : Hex("#1E6B2C")) : k == '-' ? (dark ? Hex("#F2B8B0") : Hex("#9E2B1F")) : muted } };
+                        GUI.Label(new Rect(lr.x + 9, dy, 14, dl), k == '…' ? "⋯" : k.ToString(), lsx);
+                        GUI.Label(new Rect(lr.x + 24, dy, lr.width - 30, dl), txt, lsx);
+                        dy += dl;
+                    }
+                    if (failed && res != null) { var rs = new GUIStyle(Mono) { normal = { textColor = errText } }; float h = rs.CalcHeight(new GUIContent(res), db.width - 20); EditorGUI.SelectableLabel(new Rect(db.x + 10, dy + 6, db.width - 20, h), res, rs); }
+                    y += bh + 6;
+                    continue;
+                }
                 if (d != null) { float h = Mono.CalcHeight(new GUIContent(d), db.width - 20); EditorGUI.SelectableLabel(new Rect(db.x + 10, dy, db.width - 20, h), d, Mono); dy += h; }
                 if (d != null && res != null) { Box(new Rect(db.x + 8, dy + 6, db.width - 16, 1), line, 0); dy += 13; }
                 if (res != null)
                 {
-                    var rs = new GUIStyle(Mono) { normal = { textColor = bad ? errText : muted } };
+                    var rs = new GUIStyle(Mono) { normal = { textColor = failed ? errText : muted } };
                     float h = rs.CalcHeight(new GUIContent(res), db.width - 20); EditorGUI.SelectableLabel(new Rect(db.x + 10, dy, db.width - 20, h), res, rs); dy += h;
-                }
-                float px = db.x + 10;
-                foreach (var f in l.files ?? new List<string>())
-                {
-                    var tex = Thumb(f); if (tex == null) continue;
-                    var tile = new Rect(px, dy + 6, 160, ThumbH);
-                    if (tile.xMax > db.xMax - 6) break;
-                    if (Paint) GUI.DrawTexture(tile, tex, ScaleMode.ScaleAndCrop, true, 0, Color.white, 0, 6);
-                    EditorGUIUtility.AddCursorRect(tile, MouseCursor.Link);
-                    if (GUI.Button(tile, new GUIContent("", "Open the picture"), GUIStyle.none)) EditorUtility.OpenWithDefaultApp(f);   // not "file://" + a Windows path
-                    px += 166;
                 }
                 y += bh + 6;
             }
         }
+        const float ShotH = 150;
+        static float ShotsH(LiveAgent.Line l) => l.files?.Count > 0 ? ShotH + 10 : 0;
+        /// A step's pictures (a check's screenshots, a screenshot it took or looked at) in one row under it, as many as fit; click opens one.
+        float Shots(Rect r, LiveAgent.Line l)
+        {
+            float h = ShotsH(l); if (h == 0) return 0;
+            float px = r.x;
+            foreach (var f in l.files)
+            {
+                var tex = Thumb(f); if (tex == null) continue;
+                float w = Mathf.Clamp(ShotH * tex.width / Mathf.Max(1, tex.height), 60, 300);
+                var tile = new Rect(px, r.y + 4, w, ShotH);
+                if (tile.xMax > r.xMax && px > r.x) break;
+                tile.width = Mathf.Min(tile.width, r.xMax - px);
+                if (Paint) { GUI.DrawTexture(tile, tex, ScaleMode.ScaleAndCrop, true, 0, Color.white, 0, 8); Frame(tile, line, 8); }
+                EditorGUIUtility.AddCursorRect(tile, MouseCursor.Link);
+                if (GUI.Button(tile, new GUIContent("", "Open the picture"), GUIStyle.none)) EditorUtility.OpenWithDefaultApp(f);   // not "file://" + a Windows path
+                px += tile.width + 6;
+            }
+            return h;
+        }
+        static Color CodeBg => EditorGUIUtility.isProSkin ? Hex("#212121") : Hex("#F1EFE8");
 
         // ── the latest Console error, above the input: "Fix this" sends it (with its stack) to FlexLab AI; ✕ hides it ──
         string dismissedErr;
@@ -2478,7 +2681,7 @@ namespace FlexLab.Live
             var sug = input.Length == 0 && attach.Count == 0 && !busyHere ? AgentSuggest.For(chat.id) : null;
             if (sug != null && (AgentPermission.Waiting(chat.id) || chat.lines.LastOrDefault(l => l.kind != LiveAgent.Kind.Done) is { kind: LiveAgent.Kind.Ai } last && Question(last.text).q != null)) sug = null;
             Box(box, field, 14);
-            Frame(box, focused || FlexDictation.Active ? new Color(accent.r, accent.g, accent.b, 0.7f) : line, 14);
+            Frame(box, FlexDictation.Active ? new Color(accent.r, accent.g, accent.b, 0.7f) : focused ? Color.Lerp(line, muted, 0.45f) : line, 14);   // like the app: a quiet border, a little lighter in focus
 
             float top = box.y + 10;
             if (selH > 0) { var hr = new Rect(box.x + 10, top, box.width - 20, 22); if (SkillMatches().Count > 0) SkillHint(hr); else if (Mentions().Count > 0) MentionHint(hr); else SelectionHint(hr); top += selH; }
@@ -2931,7 +3134,7 @@ namespace FlexLab.Live
                 big = new Texture2D(2, 2, TextureFormat.RGBA32, false);
                 if (!big.LoadImage(File.ReadAllBytes(path))) return null;
                 // a small copy (a full screenshot is tens of MB in memory)
-                float k = Mathf.Min(1, 192f / Mathf.Max(big.width, big.height));
+                float k = Mathf.Min(1, 480f / Mathf.Max(big.width, big.height));
                 int w = Mathf.Max(1, (int)(big.width * k)), h = Mathf.Max(1, (int)(big.height * k));
                 var rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32);
                 var prev = RenderTexture.active; Graphics.Blit(big, rt); RenderTexture.active = rt;

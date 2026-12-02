@@ -26,16 +26,17 @@ namespace FlexLab.Live
         {
             if (inited && dark == EditorGUIUtility.isProSkin) return;
             inited = true; bool d = dark = EditorGUIUtility.isProSkin;
-            bg = d ? Hex("#262624") : Hex("#FAF9F5");
-            side = d ? Hex("#1F1E1D") : Hex("#F0EEE6");
-            line = d ? Hex("#3A3935") : Hex("#E0DDD3");
-            text = d ? Hex("#ECEAE4") : Hex("#1F1E1D");
-            muted = d ? Hex("#9C9890") : Hex("#6F6C65");
-            faint = d ? Hex("#6E6B64") : Hex("#A7A399");
-            bubble = d ? Hex("#3A3935") : Hex("#EAE7DD");
-            field = d ? Hex("#30302E") : Hex("#FFFFFF");
-            hover = d ? Hex("#33322F") : Hex("#E7E4DA");
-            sel = d ? Hex("#3B3A36") : Hex("#DFDBCF");
+            // dark: the Claude app's neutral greys (page #181818, your message #262626, input #303030)
+            bg = d ? Hex("#181818") : Hex("#FAF9F5");
+            side = d ? Hex("#1F1F1F") : Hex("#F0EEE6");
+            line = d ? Hex("#2E2E2E") : Hex("#E0DDD3");
+            text = d ? Hex("#ECECEC") : Hex("#1F1E1D");
+            muted = d ? Hex("#9B9B9B") : Hex("#6F6C65");
+            faint = d ? Hex("#6B6B6B") : Hex("#A7A399");
+            bubble = d ? Hex("#262626") : Hex("#EAE7DD");
+            field = d ? Hex("#303030") : Hex("#FFFFFF");
+            hover = d ? Hex("#232323") : Hex("#E7E4DA");
+            sel = d ? Hex("#2E2E2E") : Hex("#DFDBCF");
             accent = Hex("#D97757");
             errBg = d ? new Color(0.55f, 0.2f, 0.15f, 0.28f) : new Color(0.93f, 0.55f, 0.45f, 0.2f);
             errText = d ? Hex("#F0A090") : Hex("#A63A22");
@@ -43,7 +44,7 @@ namespace FlexLab.Live
             sText = S(13, text); sTitle = S(13, text, false, FontStyle.Bold, TextAnchor.MiddleLeft);
             sSideTitle = S(12, text, false); sSideSub = S(10, muted, false);
             sStep = S(11, muted, false, FontStyle.Normal, TextAnchor.MiddleLeft); sMuted = S(11, muted, true);
-            sErr = S(12, errText); sInput = S(13, text); sHint = S(13, faint, false);
+            sErr = S(12, errText); sInput = S(14, text); sHint = S(14, faint, false);
             sChip = S(11, muted, false, FontStyle.Normal, TextAnchor.MiddleLeft);
             sGlyph = S(14, accent, false, FontStyle.Bold, TextAnchor.UpperLeft);
             sArrow = S(15, Color.white, false, FontStyle.Bold, TextAnchor.MiddleCenter);
@@ -182,7 +183,7 @@ namespace FlexLab.Live
             bool hov = Over(row);
             if (hov) Box(row, hover, 8);
             var track = new Rect(row.xMax - 40, row.center.y - 9, 32, 18);
-            Box(track, on ? accent : (dark ? Hex("#4A4945") : Hex("#CFCBC0")), 9);
+            Box(track, on ? accent : (dark ? Hex("#4A4A4A") : Hex("#CFCBC0")), 9);
             Box(new Rect(on ? track.xMax - 16 : track.x + 2, track.y + 2, 14, 14), Color.white, 7);
             var st = new GUIStyle(sSideTitle) { wordWrap = true, alignment = TextAnchor.MiddleLeft, fontSize = 12 };
             GUI.Label(new Rect(row.x + 10, row.y, row.width - 60, row.height), new GUIContent(label, tip), st);
@@ -195,7 +196,7 @@ namespace FlexLab.Live
             bool hov = Over(row);
             if (hov) Box(row, hover, 8);
             var track = new Rect(row.xMax - 40, row.center.y - 9, 32, 18);
-            Box(track, on ? accent : (dark ? Hex("#4A4945") : Hex("#CFCBC0")), 9);
+            Box(track, on ? accent : (dark ? Hex("#4A4A4A") : Hex("#CFCBC0")), 9);
             Box(new Rect(on ? track.xMax - 16 : track.x + 2, track.y + 2, 14, 14), Color.white, 7);
             float w = row.width - 60, top = row.y + (row.height - 36) / 2;
             GUI.Label(new Rect(row.x + 10, top, w, 18), Fit(label, sSideTitle, w), new GUIStyle(sSideTitle) { fontSize = 12, alignment = TextAnchor.MiddleLeft });

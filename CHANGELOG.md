@@ -1,5 +1,10 @@
 # What's new in FlexLab
 
+## 0.6.28 — 2026-12-02
+- FlexLab AI looks and reads like the Claude app: Claude's dark greys, larger text, bold, italic, strikethrough, code and links kept in answers.
+- The answer appears as it is written; each step is its own line (Read, Edited +1 −1 with the change in red and green, Ran, Checked in the game with what it found), failures in red; Thinking / Working with time, then "Done in N s".
+- Screenshots the agent takes or looks at show in the chat right under their step; click one to open it.
+
 ## 0.6.27 — 2026-12-01
 - Faster again on everyday tasks: Unity compiles in the background while the agent thinks; edits across several files are no longer refused one by one; a check can be patched instead of resent; Hot.Trace follows several objects at once. Six small tasks: 450 s (was 527 s), all six verified in the game.
 - Rewind is one button: it undoes only what FlexLab AI changed for that message — its files and scene edits; your own later edits and other chats' changes stay, conflicts are shown.
