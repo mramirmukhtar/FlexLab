@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.51 — 2026-12-03
+- The notes above the input (Fix this, Compact) have a quiet button, and a click on the text opens the whole note.
+
 ## 0.6.50 — 2026-12-03
 - Replay: send right away — say what's wrong there or in the chat. Mark 1 covers the whole clip from the start: drag its ends to trim. Each part goes to the agent frame by frame on one sheet; your words go into the chat message as 1, 2, 3. No red except the paint.
 - The Clip button lights and blinks only while it records; paused or after Play it is the quiet "Last clip".

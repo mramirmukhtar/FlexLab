@@ -2466,16 +2466,16 @@ namespace FlexLab.Live
 
             var err = LiveAgent.LastError;
             bool showErr = err != null && err != dismissedErr && !LiveAgent.Busy;
-            float errH = showErr ? 34 : 0;
             bool showCompact = !showErr && LiveAgent.CompactWorth(chat) && chat.id + chat.doneAt != dismissedCompact;
-            if (showCompact) errH = 34;
+            float chipH = showErr ? ChipH(ErrText(err), boxW) : showCompact ? ChipH(CompactText(chat), boxW) : 0;
+            float errH = chipH > 0 ? chipH + 6 : 0;
             float tasksH = Tasks(new Rect(boxX, Header + 6, boxW, 0), chat, false);
             if (tasksH > 0) Tasks(new Rect(boxX, Header + 6, boxW, tasksH), chat, true);
             float top = Header + 1 + (tasksH > 0 ? tasksH + 10 : 0);
             var area = new Rect(r.x, top, r.width, box.y - 8 - top - errH);
             Messages(area, chat);
-            if (showErr) ErrorChip(new Rect(boxX, box.y - errH, boxW, 28), err);
-            if (showCompact) CompactChip(new Rect(boxX, box.y - errH, boxW, 28), chat);
+            if (showErr) ErrorChip(new Rect(boxX, box.y - errH, boxW, chipH), err);
+            if (showCompact) CompactChip(new Rect(boxX, box.y - errH, boxW, chipH), chat);
             if (LiveAgent.OnBranch(chat) || LiveAgent.BusyIn(chat)) Composer(box, th, attH, selH, chat);
             else
             {   // a chat started on another git branch: read only — its work and files belong to that branch
@@ -3599,30 +3599,51 @@ namespace FlexLab.Live
         static string QuoteArg(string a) => "\"" + a.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
         static Color CodeBg => EditorGUIUtility.isProSkin ? Hex("#212121") : Hex("#F1EFE8");
 
-        // ── the latest Console error, above the input: "Fix this" sends it (with its stack) to FlexLab AI; ✕ hides it ──
+        // ── a note above the input (the latest Console error, a big chat): one line; a click on its text opens it to the whole text ──
+        string chipOpen;   // the text of the note opened in full (another note starts closed)
+        static GUIStyle sChipText, sChipWrap;
+        const float ChipBtnW = 74, ChipXW = 22;
+        float ChipH(string msg, float w)
+        {
+            if (chipOpen != msg) return 28;
+            sChipWrap ??= new GUIStyle(sSideSub) { fontSize = 11, wordWrap = true, alignment = TextAnchor.UpperLeft, normal = { textColor = text } };
+            return Mathf.Min(260, Mathf.Max(28, sChipWrap.CalcHeight(new GUIContent(msg), w - ChipBtnW - ChipXW - 30) + 14));
+        }
+        /// The note's text: one line, or (opened) all of it; a click on it opens or closes it.
+        void ChipText(Rect r, string msg, string prefix)
+        {
+            sChipText ??= new GUIStyle(sSideSub) { fontSize = 11, alignment = TextAnchor.MiddleLeft, normal = { textColor = text } };
+            sChipWrap ??= new GUIStyle(sSideSub) { fontSize = 11, wordWrap = true, alignment = TextAnchor.UpperLeft, normal = { textColor = text } };
+            var tr = new Rect(r.x + 10, r.y, r.width - ChipBtnW - ChipXW - 26, r.height);
+            bool open = chipOpen == msg;
+            if (open) GUI.Label(new Rect(tr.x, tr.y + 7, tr.width, tr.height - 7), prefix + msg, sChipWrap);
+            else GUI.Label(tr, new GUIContent(Fit(prefix + msg.Split('\n')[0].Trim(), sChipText, tr.width - 4), "Click to read it all"), sChipText);
+            EditorGUIUtility.AddCursorRect(tr, MouseCursor.Link);
+            if (Event.current.type == EventType.MouseDown && Event.current.button == 0 && tr.Contains(Event.current.mousePosition)) { chipOpen = open ? null : msg; Event.current.Use(); Repaint(); }
+        }
+        Rect ChipBtn(Rect r) => new(r.xMax - ChipBtnW - ChipXW - 10, r.y + 3, ChipBtnW, 22);
+        Rect ChipX(Rect r) => new(r.xMax - ChipXW - 4, r.y, ChipXW, 28);
+
+        // the latest Console error: "Fix this" sends it (with its stack) to FlexLab AI; ✕ hides it
         string dismissedErr;
+        static string ErrText(string err) => string.Join("\n", err.Split('\n').Take(14)).Trim();
         void ErrorChip(Rect r, string err)
         {
             Box(r, errBg, 10); Frame(r, new Color(errText.r, errText.g, errText.b, 0.45f), 10);
-            float bw = 74, xw = 22;
-            var first = err.Split('\n')[0].Trim();
-            var st = new GUIStyle(sSideSub) { fontSize = 11, alignment = TextAnchor.MiddleLeft, normal = { textColor = text } };
-            GUI.Label(new Rect(r.x + 10, r.y, r.width - bw - xw - 26, r.height), new GUIContent(Fit("⚠  " + first, st, r.width - bw - xw - 30), err), st);
-            if (Pill(new Rect(r.xMax - bw - xw - 10, r.y + 3, bw, r.height - 6), "Fix this", true)) { dismissedErr = err; LiveAgent.FixError(err, LiveAgent.LastErrorStack, Chat); }
-            if (GUI.Button(new Rect(r.xMax - xw - 4, r.y, xw, r.height), new GUIContent("✕", "Hide this error"), new GUIStyle(sSideSub) { alignment = TextAnchor.MiddleCenter })) dismissedErr = err;
+            ChipText(r, ErrText(err), "⚠  ");
+            if (Pill(ChipBtn(r), "Fix this", false)) { dismissedErr = err; LiveAgent.FixError(err, LiveAgent.LastErrorStack, Chat); }
+            if (GUI.Button(ChipX(r), new GUIContent("✕", "Hide this error"), new GUIStyle(sSideSub) { alignment = TextAnchor.MiddleCenter })) dismissedErr = err;
         }
 
-        // ── a big idle chat, above the input: "Compact" asks Claude Code for a summary in place of the old turns; ✕ hides it ──
+        // a big idle chat: "Compact" asks Claude Code for a summary in place of the old turns; ✕ hides it
         string dismissedCompact;
+        static string CompactText(LiveAgent.Chat chat) => $"This chat is big ({chat.ctx / 1000}K tokens): the next request reads it all again at full price. Compact keeps the task, decisions and changed files.";
         void CompactChip(Rect r, LiveAgent.Chat chat)
         {
-            Box(r, field, 10); Frame(r, new Color(accent.r, accent.g, accent.b, 0.45f), 10);
-            float bw = 84, xw = 22;
-            var st = new GUIStyle(sSideSub) { fontSize = 11, alignment = TextAnchor.MiddleLeft, normal = { textColor = text } };
-            var msg = $"This chat is big ({chat.ctx / 1000}K tokens): the next request reads it all again at full price. Compact keeps the task, decisions and changed files.";
-            GUI.Label(new Rect(r.x + 10, r.y, r.width - bw - xw - 26, r.height), new GUIContent(Fit(msg, st, r.width - bw - xw - 30), msg), st);
-            if (Pill(new Rect(r.xMax - bw - xw - 10, r.y + 3, bw, r.height - 6), "Compact", true)) { dismissedCompact = chat.id + chat.doneAt; LiveAgent.Compact(chat); }
-            if (GUI.Button(new Rect(r.xMax - xw - 4, r.y, xw, r.height), new GUIContent("✕", "Not now"), new GUIStyle(sSideSub) { alignment = TextAnchor.MiddleCenter })) dismissedCompact = chat.id + chat.doneAt;
+            Box(r, field, 10); Frame(r, line, 10);
+            ChipText(r, CompactText(chat), "");
+            if (Pill(ChipBtn(r), "Compact", false)) { dismissedCompact = chat.id + chat.doneAt; LiveAgent.Compact(chat); }
+            if (GUI.Button(ChipX(r), new GUIContent("✕", "Not now"), new GUIStyle(sSideSub) { alignment = TextAnchor.MiddleCenter })) dismissedCompact = chat.id + chat.doneAt;
         }
 
         // ── input ──
