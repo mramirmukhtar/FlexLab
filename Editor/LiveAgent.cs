@@ -3122,13 +3122,13 @@ namespace FlexLab.Live
             return h;
         }
         /// A picture in the chat: click — it opens beside the chat (fits the panel, grows with it); drag — the file goes where it's dropped
-        /// (Project window, the input, other windows); right click — open, copy the picture, copy its path, show it in the folder.
+        /// (Project window, the input, other windows); right click — Copy image, Save image.
         static Vector2 picDown; static string picPressed;
         void Picture(Rect tile, string f)
         {
             var e = Event.current;
             EditorGUIUtility.AddCursorRect(tile, MouseCursor.Link);
-            if (Over(tile) && Paint) GUI.Label(tile, new GUIContent("", "Click to open · drag · right click to copy"));
+            if (Over(tile) && Paint) GUI.Label(tile, new GUIContent("", "Click to open · right click to copy or save"));
             switch (e.type)
             {
                 case EventType.MouseDown when e.button == 0 && Over(tile): picDown = e.mousePosition; picPressed = f; e.Use(); break;
@@ -3148,12 +3148,12 @@ namespace FlexLab.Live
                 case EventType.MouseDown when e.button == 1 && Over(tile):
                 {
                     var m = new GenericMenu();
-                    m.AddItem(new GUIContent("Open beside the chat"), false, () => ShowPreview(f, 0));
-                    m.AddItem(new GUIContent("Open in its app"), false, () => EditorUtility.OpenWithDefaultApp(f));
-                    m.AddSeparator("");
-                    m.AddItem(new GUIContent("Copy picture"), false, () => CopyPicture(f));
-                    m.AddItem(new GUIContent("Copy path"), false, () => EditorGUIUtility.systemCopyBuffer = f);
-                    m.AddItem(new GUIContent(Application.platform == RuntimePlatform.OSXEditor ? "Show in Finder" : "Show in Explorer"), false, () => EditorUtility.RevealInFinder(f));
+                    m.AddItem(new GUIContent("Copy image"), false, () => CopyPicture(f));
+                    m.AddItem(new GUIContent("Save image"), false, () =>
+                    {
+                        var to = EditorUtility.SaveFilePanel("Save image", Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Path.GetFileName(f), Path.GetExtension(f).TrimStart('.'));
+                        if (!string.IsNullOrEmpty(to)) try { File.Copy(f, to, true); } catch (Exception ex) { Debug.LogWarning("[live] couldn't save the image: " + ex.Message); }
+                    });
                     m.ShowAsContext(); e.Use(); break;
                 }
             }
