@@ -34,6 +34,7 @@ namespace FlexLab.Live
             public int ctx, ctxMax;   // how full the conversation's context is (tokens of the last turn / the model's window)
             public bool fork;         // a fork of another chat: its first request goes on from that conversation as a new one (--fork-session)
             public string parent;     // id of the chat this one was forked from (the list shows it as a branch under that chat); null: top-level
+            public string branch;     // the git branch it was started on: the list shows the current branch's chats (null: no git, shows everywhere)
             public bool Empty => lines.Count == 0;
             public string Title => string.IsNullOrWhiteSpace(title) ? "New chat" : title;
         }
@@ -328,8 +329,66 @@ namespace FlexLab.Live
         // ── chats ──
         static Dictionary<string, Chat> All { get { if (all == null) LoadAll(); return all; } }
         /// Chats for the list on the left, newest first; an empty chat shows only while it is the open one.
-        public static List<Chat> Chats => All.Values.Where(c => !c.archived && (!c.Empty || c == current)).OrderByDescending(c => c.updated).ToList();
-        public static List<Chat> Archived => All.Values.Where(c => c.archived).OrderByDescending(c => c.updated).ToList();
+        public static List<Chat> Chats => All.Values.Where(c => !c.archived && OnBranch(c) && (!c.Empty || c == current)).OrderByDescending(c => c.updated).ToList();
+        public static List<Chat> Archived => All.Values.Where(c => c.archived && OnBranch(c)).OrderByDescending(c => c.updated).ToList();
+        /// Chats started on other git branches: out of the list, under "Other branches" at its bottom.
+        public static List<Chat> OtherBranches => All.Values.Where(c => !c.archived && !c.Empty && !OnBranch(c)).OrderByDescending(c => c.updated).ToList();
+
+        // ── chats per git branch: switching branches switches the chat list with it (other branches' chats stay on disk) ──
+        public static bool OnBranch(Chat c) => c.branch == null || GitBranch == null || c.branch == GitBranch;
+        static string gitBranch; static double branchAt = -10;
+        /// The project's current git branch (read from .git/HEAD, at most every 2 s); null when the project isn't in git.
+        public static string GitBranch
+        {
+            get
+            {
+                if (EditorApplication.timeSinceStartup - branchAt < 2) return gitBranch;
+                branchAt = EditorApplication.timeSinceStartup;
+                try
+                {
+                    for (var d = new DirectoryInfo(Directory.GetCurrentDirectory()); d != null; d = d.Parent)
+                    {
+                        var g = Path.Combine(d.FullName, ".git");
+                        if (File.Exists(g))   // a worktree: ".git" names its git folder
+                        {
+                            var line = File.ReadAllText(g).Trim();
+                            if (line.StartsWith("gitdir:")) { var gd = line.Substring(7).Trim(); g = Path.IsPathRooted(gd) ? gd : Path.Combine(d.FullName, gd); }
+                        }
+                        if (!Directory.Exists(g)) continue;
+                        var head = File.ReadAllText(Path.Combine(g, "HEAD")).Trim();
+                        return gitBranch = head.StartsWith("ref: refs/heads/") ? head.Substring(16) : "(no branch)";
+                    }
+                }
+                catch { }
+                return gitBranch = null;
+            }
+        }
+        /// Chats from before chats had a branch: the branch the project was on when each was started, from git's own log of checkouts.
+        static void TagOldChats()
+        {
+            var cur = GitBranch; if (cur == null) return;
+            var old = all.Values.Where(c => c.branch == null).ToList(); if (old.Count == 0) return;
+            var moves = new List<(long at, string from, string to)>();
+            try
+            {
+                var log = Autosave.Git(Directory.GetCurrentDirectory(), null, "reflog show --date=unix --format=%gd%x09%gs HEAD").outp;
+                foreach (var l in log.Split('\n'))
+                {
+                    var m = Regex.Match(l, @"\{(\d+)\}\tcheckout: moving from (.+) to (.+)$");
+                    if (m.Success) moves.Add((long.Parse(m.Groups[1].Value), m.Groups[2].Value.Trim(), m.Groups[3].Value.Trim()));
+                }
+            }
+            catch { }
+            moves.Sort((a, b) => a.at.CompareTo(b.at));
+            foreach (var c in old)
+            {
+                long at = DateTime.TryParseExact(c.id.Length >= 15 ? c.id.Substring(0, 15) : "", "yyyyMMdd-HHmmss", null, System.Globalization.DateTimeStyles.AssumeLocal, out var made)
+                    ? new DateTimeOffset(made).ToUnixTimeSeconds() : new DateTimeOffset(new DateTime(c.updated, DateTimeKind.Local)).ToUnixTimeSeconds();
+                var before = moves.LastOrDefault(x => x.at <= at);
+                c.branch = before.to ?? (moves.Count > 0 ? moves[0].from : cur);
+                Save(c);
+            }
+        }
 
         /// Archive: out of the list, kept on disk (the "Archived" list at the bottom); unarchive brings it back.
         public static void Archive(Chat c, bool on)
@@ -378,7 +437,7 @@ namespace FlexLab.Live
         public static Chat Get(string id) => string.IsNullOrEmpty(id) || deleted.Contains(id) ? null : All.TryGetValue(id, out var c) ? c : Create(id);
         static readonly HashSet<string> deleted = new();
         /// A window's list, newest first: an empty chat shows only in the window that shows it.
-        public static List<Chat> ChatsFor(Chat shown) => All.Values.Where(c => !c.archived && (!c.Empty || c == shown)).OrderByDescending(c => c.updated).ToList();
+        public static List<Chat> ChatsFor(Chat shown) => All.Values.Where(c => !c.archived && (c == shown || !c.Empty && OnBranch(c))).OrderByDescending(c => c.updated).ToList();
         /// New chat (the "+" button). If the open chat is still empty, it already is the new one.
         public static Chat NewChat() { var c = NewChat(Current); Open(c); return c; }
         /// A new chat for a window that shows `from` (null: a new window): `from` itself if it is still empty.
@@ -592,7 +651,7 @@ namespace FlexLab.Live
             Changed?.Invoke();
         }
 
-        static Chat Create(string id = null) { var c = new Chat { id = id ?? DateTime.Now.ToString("yyyyMMdd-HHmmss-") + Guid.NewGuid().ToString("N").Substring(0, 6), updated = DateTime.Now.Ticks }; All[c.id] = c; return c; }
+        static Chat Create(string id = null) { var c = new Chat { id = id ?? DateTime.Now.ToString("yyyyMMdd-HHmmss-") + Guid.NewGuid().ToString("N").Substring(0, 6), updated = DateTime.Now.Ticks, branch = GitBranch }; All[c.id] = c; return c; }
         static string FileOf(Chat c) => Path.Combine(ChatsDir, c.id + ".json");
         static void Save(Chat c) { if (c == null || c.Empty) return; try { Directory.CreateDirectory(ChatsDir); File.WriteAllText(FileOf(c), JsonUtility.ToJson(c)); } catch { } }
 
@@ -612,6 +671,7 @@ namespace FlexLab.Live
             if (!Directory.Exists(ChatsDir)) return;
             foreach (var f in Directory.GetFiles(ChatsDir, "*.json"))
                 try { var c = JsonUtility.FromJson<Chat>(File.ReadAllText(f)); if (c != null && !string.IsNullOrEmpty(c.id)) all[c.id] = c; } catch { }
+            TagOldChats();
         }
 
         static string AutoTitle(Chat c)
@@ -1519,6 +1579,7 @@ namespace FlexLab.Live
         // scroll and list. Saved with the window (the layout, a script reload): the chat it shows and whether its list is open.
         [SerializeField] string chatId;
         [SerializeField] bool chatsOpen, chatsOpenSet;
+        [SerializeField] string seenBranch;   // the git branch this window last showed chats of
         [SerializeField] bool extra;   // opened by "New window" (FlexLab AI's own Open() leaves it where it is)
         /// The window the person used last: a chat opened by code (a fork, say) shows there.
         static LiveAgentWindow lastUsed;
@@ -1529,6 +1590,12 @@ namespace FlexLab.Live
             {
                 var c = LiveAgent.Get(chatId);
                 if (c == null || c.archived) { c = LiveAgent.Current; if (c.archived) c = LiveAgent.ChatsFor(null).FirstOrDefault() ?? LiveAgent.NewChat(null); }
+                var b = LiveAgent.GitBranch;
+                if (b != seenBranch)
+                {   // another git branch: its own latest chat (or a new one) — unless the agent is still working in this one
+                    if (!LiveAgent.OnBranch(c) && !LiveAgent.BusyIn(c)) c = LiveAgent.ChatsFor(null).FirstOrDefault() ?? LiveAgent.NewChat(null);
+                    seenBranch = b; showOther = false;
+                }
                 chatId = c.id;
                 return c;
             }
@@ -1756,19 +1823,28 @@ namespace FlexLab.Live
             GUI.Label(new Rect(r.x + 40, 0, r.width - 80, Header), "Chats", sTitle);
             if (IconButton(new Rect(r.xMax - 34, 8, 26, 26), IconPlus, "New chat")) { NewChat(); if (full) drawer = false; }
 
-            var archivedCount = LiveAgent.Archived.Count;
+            var cur = Chat;
+            var archivedCount = LiveAgent.Archived.Count; var other = LiveAgent.OtherBranches;
             if (showArchived && archivedCount == 0) showArchived = false;
-            var cur = Chat; var chats = showArchived ? LiveAgent.Archived : LiveAgent.ChatsFor(cur);
-            const float rowH = 48;
-            float foot = archivedCount > 0 ? 34 : 0;
+            if (showOther && other.Count == 0) showOther = false;
+            var chats = showArchived ? LiveAgent.Archived : showOther ? other : LiveAgent.ChatsFor(cur);
+            // at the bottom: "Other branches (N)" (chats started on other git branches) and "Archived (N)"; inside one of them, "← Back to chats"
+            var feet = new List<(string label, Action click)>();
+            if (showArchived || showOther) feet.Add(("←  Back to chats", () => { showArchived = showOther = false; }));
+            else
+            {
+                if (other.Count > 0) feet.Add(($"Other branches ({other.Count})", () => showOther = true));
+                if (archivedCount > 0) feet.Add(($"Archived ({archivedCount})", () => showArchived = true));
+            }
+            float foot = feet.Count * 30 + (feet.Count > 0 ? 4 : 0);
             var area = new Rect(r.x, Header + 2, r.width, r.height - Header - 2 - foot);
-            if (foot > 0)
-            {   // "Archived (N)" / "← Chats" at the bottom
-                var fr = new Rect(r.x + 6, r.yMax - foot + 2, r.width - 12, foot - 6);
+            for (int k = 0; k < feet.Count; k++)
+            {
+                var fr = new Rect(r.x + 6, r.yMax - foot + 2 + k * 30, r.width - 12, 28);
                 bool fh = Over(fr); if (fh) Box(fr, hover, 7);
                 var fs = new GUIStyle(sSideSub) { fontSize = 11, alignment = TextAnchor.MiddleLeft, normal = { textColor = fh ? text : muted } };
-                GUI.Label(new Rect(fr.x + 10, fr.y, fr.width - 10, fr.height), showArchived ? "←  Back to chats" : $"Archived ({archivedCount})", fs);
-                if (e.type == EventType.MouseDown && e.button == 0 && fh) { showArchived = !showArchived; sideScroll = Vector2.zero; e.Use(); }
+                GUI.Label(new Rect(fr.x + 10, fr.y, fr.width - 10, fr.height), feet[k].label, fs);
+                if (e.type == EventType.MouseDown && e.button == 0 && fh) { feet[k].click(); sideScroll = Vector2.zero; e.Use(); }
             }
             var rows = TreeRows(chats, cur);
             // like Claude Code's session list: a chat is a full row (title, date); its forks are plain one-line rows indented under it
@@ -1783,7 +1859,7 @@ namespace FlexLab.Live
                 var c = rows[i].chat; bool child = rows[i].depth > 0;
                 float rh = RowH(rows[i]);
                 var row = new Rect(6 + rows[i].depth * Indent, ry, vw - 12 - rows[i].depth * Indent, rh - 4); ry += rh;
-                bool hov = Over(row), selected = c == cur && !showArchived, running = LiveAgent.BusyIn(c);
+                bool hov = Over(row), selected = c == cur && !showArchived && !showOther, running = LiveAgent.BusyIn(c);
                 Box(row, selected ? sel : hov ? hover : Color.clear, 8);
                 float right = (running || NeedsYou(c) && !hov ? 20 : hov ? 30 : 6) + (rows[i].kids ? 24 : 0);
                 if (rows[i].kids)
@@ -1821,7 +1897,7 @@ namespace FlexLab.Live
                     }
                 }
                 else GUI.Label(new Rect(row.x + 10, row.y + (child ? 5 : 7), row.width - 10 - right, 17), Fit(title, ts, row.width - 10 - right), ts);
-                if (!child) GUI.Label(new Rect(row.x + 10, row.y + 25, row.width - 10 - right, 14), running ? (LiveAgent.NowIn(c) ?? "working") + "…" : When(c.updated), sSideSub);
+                if (!child) GUI.Label(new Rect(row.x + 10, row.y + 25, row.width - 10 - right, 14), running ? (LiveAgent.NowIn(c) ?? "working") + "…" : When(c.updated) + (showOther && c.branch != null ? " · " + c.branch : ""), sSideSub);
                 if (running) { float a = 0.55f + 0.45f * Mathf.Sin((float)EditorApplication.timeSinceStartup * 5); Box(new Rect(row.xMax - 14, row.y + (child ? 10 : 12), 7, 7), new Color(accent.r, accent.g, accent.b, a), 3.5f); }
                 else if (!hov && NeedsYou(c)) Box(new Rect(row.xMax - 16, row.y + (child ? 9 : 11), 9, 9), accent, 4.5f);   // waits for the person: a steady accent dot
 
@@ -1839,7 +1915,7 @@ namespace FlexLab.Live
             GUI.EndScrollView();
         }
 
-        bool showArchived;
+        bool showArchived, showOther;
         const float Indent = 24;
         HashSet<string> collapsedSet; string lastCur;
         HashSet<string> collapsed => collapsedSet ??= new HashSet<string>(EditorPrefs.GetString("FlexLab.Live.AgentCollapsed", "").Split(',').Where(x => x.Length > 0));

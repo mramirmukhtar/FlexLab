@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.29 — 2026-12-02
+- Chats follow your git branch: each chat remembers the branch it was started on, the list shows the current branch's chats, and switching branches opens that branch's chat. Other branches' chats wait under "Other branches" at the bottom of the list.
+
 ## 0.6.28 — 2026-12-02
 - FlexLab AI looks and reads like the Claude app: Claude's dark greys, larger text, bold, italic, strikethrough, code and links kept in answers.
 - The answer appears as it is written; each step is its own line (Read, Edited +1 −1 with the change in red and green, Ran, Checked in the game with what it found), failures in red; Thinking / Working with time, then "Done in N s".
