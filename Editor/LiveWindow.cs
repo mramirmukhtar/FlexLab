@@ -587,7 +587,7 @@ namespace FlexLab.Live
             S("Keep things made in Play", "Objects and components added during Play stay after Play.", Hot.HotKeep.Enabled, v => Hot.HotKeep.Enabled = v);
             S("Undo broken edits by itself", "An edit that keeps throwing errors is taken back.", Hot.HotReload.AutoRollback, v => Hot.HotReload.AutoRollback = v);
             S("Run in the background", "The game keeps running when Unity is not in focus.", Hot.HotReload.KeepTicking, v => Hot.HotReload.KeepTicking = v);
-            S("Flight recorder", "Keeps the last 20 s of Play, so Clip 20 s can show a moment to FlexLab AI.", FlightRecorder.Enabled, v => FlightRecorder.Enabled = v);
+            S("Black Box", "Keeps the last 20 s of Play for Replay", FlightRecorder.Enabled, v => FlightRecorder.Enabled = v);
             S("Send errors to FlexLab", "Only FlexLab's own errors, without your project, name or file paths.", FlexReport.Enabled, v => FlexReport.Enabled = v);
             S("Dictation through Groq", FlexDictation.MicDenied ? "Off: Unity got no sound from the microphone, so Chrome is used. On tries again." : "Voice typing in FlexLab AI through Groq; off uses Chrome.",
               FlexDictation.GroqOn && !FlexDictation.MicDenied, v => FlexDictation.GroqOn = v);

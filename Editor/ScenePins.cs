@@ -123,7 +123,7 @@ namespace FlexLab.Live
         {
             if (Event.current.type != EventType.Repaint) return;
             FlexUI.Init();
-            var t = Now == Mode.Pin ? "Click to place pins  ·  right-click one to remove  ·  Esc to finish" : "Draw a path  ·  close the loop for an area  ·  right-click one to remove  ·  Esc to finish";
+            var t = Now == Mode.Pin ? "Click: pin  ·  Right-click: remove  ·  Esc: done" : "Draw: path or loop  ·  Right-click: remove  ·  Esc: done";
             var st = FlexUI.S(12, Color.white, false, FontStyle.Normal, TextAnchor.MiddleLeft);
             float w = st.CalcSize(new GUIContent(t)).x + 34, x = (sv.position.width - w) / 2;
             Handles.BeginGUI();

@@ -1,5 +1,9 @@
 # What's new in FlexLab
 
+## 0.6.58 — 2026-12-03
+- Much less text in FlexLab AI: short tooltips (or none), short menus, hints and statuses; the usage tip is just the percentages.
+- The recorder is the Black Box; its button is Replay (Last replay after Play).
+
 ## 0.6.57 — 2026-12-03
 - The + menu is short and clean (Screenshot, Selected objects, Pins, Sketch, File, Folder); a small card beside an item says what it does.
 - Pins and sketches: a small line at the top of the Scene view while you place them (no big notice); right-click a pin or a line to remove just that one.

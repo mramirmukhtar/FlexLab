@@ -159,7 +159,7 @@ namespace FlexLab.Live
             EditorGUI.DrawRect(new Rect(0, 0, position.width, position.height), bg);
             if (frames.Count == 0)
             {
-                GUI.Label(new Rect(0, 0, position.width, position.height), "Nothing clipped yet.\nIn Play, press “Clip 20 s” at the top of the FlexLab AI chat:\nthe game pauses and its last 20 seconds open here.",
+                GUI.Label(new Rect(0, 0, position.width, position.height), "No replay yet.\nIn Play, press Replay in FlexLab AI.",
                     new GUIStyle(EditorStyles.label) { alignment = TextAnchor.MiddleCenter, wordWrap = true, normal = { textColor = muted }, fontSize = 13 });
                 return;
             }
@@ -196,11 +196,11 @@ namespace FlexLab.Live
         {
             Box(new Rect(r.x, r.yMax - 1, r.width, 1), line, 0);
             var play = new Rect(10, 7, 30, 26);
-            if (Pill(play, playing ? "❚❚" : "▶", false, playing ? "Pause (Space)" : "Play (Space) — the selected mark's part, else the whole clip")) { playing = !playing; playClock = 0; }
+            if (Pill(play, playing ? "❚❚" : "▶", false, playing ? "Pause" : "Play")) { playing = !playing; playClock = 0; }
             GUI.Label(new Rect(play.xMax + 10, 7, 210, 26), $"{Clock(cur)}   ·   frame {cur + 1} of {frames.Count}", stClock);
             float x = play.xMax + 230, right = r.xMax - 40;
             var add = new Rect(r.xMax - 36, 7, 26, 26);
-            if (Pill(add, "+", false, "A new mark on this frame (N) — or just paint over what's wrong")) { NewMark(cur); focusText = true; }
+            if (Pill(add, "+", false, "New mark")) { NewMark(cur); focusText = true; }
             for (int i = 0; i < marks.Count; i++)
             {
                 var m = marks[i]; var label = $"{i + 1}  " + (string.IsNullOrWhiteSpace(m.text) ? "what's wrong?" : m.text.Trim());
@@ -291,11 +291,11 @@ namespace FlexLab.Live
         {
             int n = marks.Count;
             var send = new Rect(r.xMax - 160, r.y, 160, r.height);
-            if (Pill(send, n > 1 ? $"Send {n} to chat" : "Send to chat", true, "Into the FlexLab AI chat: each mark's part frame by frame (every 2nd when it is long), the paint with a close crop, what was under it and how it moved, the console. Write what's wrong here or in the chat (Enter)")) Send();
+            if (Pill(send, n > 1 ? $"Send {n} to chat" : "Send to chat", true, null)) Send();
             var box = new Rect(r.x, r.y, send.x - 8 - r.x, r.height);
             if (Sel is not Mark m)
             {
-                GUI.Label(new Rect(box.x + 4, box.y, box.width, box.height), n == 0 ? "Paint over what's wrong, + for another mark — or just send" : "Click a mark (top or under the filmstrip) to edit it — or paint on another moment for a new one.", stHint);
+                GUI.Label(new Rect(box.x + 4, box.y, box.width, box.height), n == 0 ? "Paint over what's wrong" : "Click a mark to edit", stHint);
                 return;
             }
             var chip = new Rect(box.x, box.y, 150, box.height);
@@ -305,7 +305,7 @@ namespace FlexLab.Live
             bool flash = EditorApplication.timeSinceStartup - flashAt < 1.2;
             Box(fr, field, 10);
             if (flash || GUI.GetNameOfFocusedControl() == "markText") Frame(fr, flash ? bad : Color.Lerp(line, muted, 0.45f), 10, flash ? 2 : 1);
-            if (string.IsNullOrEmpty(m.text)) GUI.Label(new Rect(fr.x + 14, fr.y, fr.width - 28, fr.height), "What's wrong (or write it in the chat)", stHint);
+            if (string.IsNullOrEmpty(m.text)) GUI.Label(new Rect(fr.x + 14, fr.y, fr.width - 28, fr.height), "What's wrong?", stHint);
             GUI.SetNextControlName("markText");
             m.text = EditorGUI.TextField(new Rect(fr.x + 12, fr.y + 4, fr.width - 24, fr.height - 8), m.text, stField);
             if (focusText && e.type == EventType.Repaint) { focusText = false; EditorGUI.FocusTextInControl("markText"); Repaint(); }

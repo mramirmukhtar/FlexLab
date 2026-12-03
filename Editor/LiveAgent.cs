@@ -137,11 +137,11 @@ namespace FlexLab.Live
         public static readonly string[] AccessTitles = { "Auto", "Manual", "Accept edits", "Plan", "Bypass permissions" };
         public static readonly string[] AccessTips =
         {
-            "Claude handles permission decisions",
-            "Always ask before making changes",
-            "Automatically accept all file edits",
-            "Create a plan before making changes",
-            "Accepts all permissions",
+            "Claude decides",
+            "Asks before changes",
+            "Edits without asking",
+            "Plans first",
+            "Never asks",
         };
         public static string Access
         {
@@ -2170,7 +2170,7 @@ namespace FlexLab.Live
             {
                 var bar = new Rect(0, 0, W, 32);
                 Box(bar, new Color(accent.r, accent.g, accent.b, 0.16f), 0);
-                GUI.Label(new Rect(12, 7, W - 120, 18), FlexUpdate.Updating ? "Updating FlexLab…" : "A new version of FlexLab is out", new GUIStyle(sSideTitle) { fontSize = 12 });
+                GUI.Label(new Rect(12, 7, W - 120, 18), FlexUpdate.Updating ? "Updating FlexLab…" : "FlexLab update", new GUIStyle(sSideTitle) { fontSize = 12 });
                 if (!FlexUpdate.Updating && Pill(new Rect(W - 96, 4, 86, 24), "Update", true)) FlexUpdate.Update();
                 GUI.BeginGroup(new Rect(0, 32, W, H - 32)); H -= 32;
                 try { Rest(W, H); } finally { GUI.EndGroup(); }
@@ -2401,20 +2401,20 @@ namespace FlexLab.Live
         {
             var m = new GenericMenu();
             m.AddItem(new GUIContent("Rename"), false, () => { renaming = c.id; renameText = c.Title; Repaint(); });
-            m.AddItem(new GUIContent("Open in new window   (⌘-click)"), false, () => OpenInNewWindow(c));
-            if (c.Empty) m.AddDisabledItem(new GUIContent("Fork — a copy to try another way"));
-            else m.AddItem(new GUIContent("Fork — a copy to try another way"), false, () => LiveAgent.Fork(c));
-            if (LiveAgent.BusyIn(c)) m.AddDisabledItem(new GUIContent("Archive (the agent is working)"));
+            m.AddItem(new GUIContent("Open in new window"), false, () => OpenInNewWindow(c));
+            if (c.Empty) m.AddDisabledItem(new GUIContent("Fork"));
+            else m.AddItem(new GUIContent("Fork"), false, () => LiveAgent.Fork(c));
+            if (LiveAgent.BusyIn(c)) m.AddDisabledItem(new GUIContent("Archive"));
             else
             {
                 int forks = LiveAgent.Branch(c).Count - 1;
-                m.AddItem(new GUIContent((c.archived ? "Unarchive" : "Archive") + (forks > 0 ? $" with its {forks} fork{(forks > 1 ? "s" : "")}" : "")), false, () => LiveAgent.Archive(c, !c.archived));
+                m.AddItem(new GUIContent((c.archived ? "Unarchive" : "Archive") + (forks > 0 ? $" + {forks} fork{(forks > 1 ? "s" : "")}" : "")), false, () => LiveAgent.Archive(c, !c.archived));
             }
             m.AddSeparator("");
-            if (LiveAgent.BusyIn(c)) m.AddDisabledItem(new GUIContent("Delete (the agent is working)"));
+            if (LiveAgent.BusyIn(c)) m.AddDisabledItem(new GUIContent("Delete"));
             else m.AddItem(new GUIContent("Delete"), false, () =>
             {
-                if (EditorUtility.DisplayDialog("Delete chat?", $"“{c.Title}” will be deleted for good. What the agent changed in the project stays." + (LiveAgent.ForksOf(c).Count > 0 ? " Its forks stay, as separate chats." : ""), "Delete", "Cancel")) LiveAgent.Delete(c);
+                if (EditorUtility.DisplayDialog("Delete chat?", $"“{c.Title}” — for good. Project changes stay." + (LiveAgent.ForksOf(c).Count > 0 ? " Forks stay." : ""), "Delete", "Cancel")) LiveAgent.Delete(c);
             });
             m.ShowAsContext();
         }
@@ -2456,7 +2456,7 @@ namespace FlexLab.Live
             {
                 // it lights and blinks only while it records (in Play, not paused); paused or after Play it is the quiet "Last clip"
                 bool playing = EditorApplication.isPlaying && !EditorApplication.isPaused, live = EditorApplication.isPlaying || FlightRecorder.Fresh;
-                var label = playing ? "Clip 20 s" : "Last clip";
+                var label = playing ? "Replay" : "Last replay";
                 var cs = new GUIStyle(sStep) { fontSize = 12, alignment = TextAnchor.MiddleLeft, normal = { textColor = text } };
                 catchW = cs.CalcSize(new GUIContent(label)).x + 34;
                 var cr = new Rect(r.xMax - 42 - catchW, 9, catchW, 24);
@@ -2466,7 +2466,7 @@ namespace FlexLab.Live
                 var dot = new Rect(cr.x + 11, cr.y + 8, 8, 8);
                 bool on = !playing || (EditorApplication.timeSinceStartup % 1.2) < 0.7;
                 if (on) Box(dot, playing ? bad : muted, 4);
-                GUI.Label(new Rect(dot.xMax + 7, cr.y, cr.width - 26, cr.height), new GUIContent(label, !playing && live ? "Open the last seconds of the Play that just ended, to paint over what's wrong" : live ? $"Recording: pause the game and open its last {Mathf.Max(1, FlightRecorder.Span):0} s, to paint over what's wrong" : "Open the last clip again"), cs);
+                GUI.Label(new Rect(dot.xMax + 7, cr.y, cr.width - 26, cr.height), new GUIContent(label), cs);
                 if (playing) recBlink = true;
                 if (Event.current.type == EventType.MouseDown && Event.current.button == 0 && hv)
                 { if (live) FlightRecorder.Catch(); else ReplayWindow.Open(); Event.current.Use(); }
@@ -2474,7 +2474,7 @@ namespace FlexLab.Live
             }
             GUI.Label(new Rect(tx, 0, r.xMax - 42 - catchW - tx, Header), Fit(chat.Title, sTitle, r.xMax - 42 - catchW - tx), sTitle);
             var commit = new Rect(r.xMax - 34, 8, 26, 26);   // no "+" here: the chat list has it
-            if (IconButton(commit, IconCommit, FlexGit.CanSave ? "Commit to git (no push)" : "Commit to git — only the host can in a room")) PopupWindow.Show(commit, new CommitPopup());
+            if (IconButton(commit, IconCommit, FlexGit.CanSave ? "Commit" : "Commit — host only")) PopupWindow.Show(commit, new CommitPopup());
             Box(new Rect(r.x, Header, r.width, 1), line, 0);
 
             // the input at the bottom — its height follows the text
@@ -2588,8 +2588,8 @@ namespace FlexLab.Live
                 var zs = new GUIStyle(sChip) { alignment = TextAnchor.MiddleCenter, fontSize = 15 };
                 if (GUI.Button(new Rect(zr.x, zr.y, 34, Bh), new GUIContent("−", "Zoom out"), zs)) ZoomBy(1 / 1.5f, ir.center, ir);
                 GUI.Label(new Rect(zr.x + 34, zr.y, 48, Bh), Mathf.RoundToInt(picZoom * 100) + "%", new GUIStyle(sChip) { alignment = TextAnchor.MiddleCenter, fontSize = 12 });
-                if (GUI.Button(new Rect(zr.x + 82, zr.y, 34, Bh), new GUIContent("+", "Zoom in (or the wheel over the picture)"), zs)) ZoomBy(1.5f, ir.center, ir);
-                if (GUI.Button(new Rect(zr.x + 116, zr.y, 34, Bh), new GUIContent("Fit", "Back to the whole picture (or double click it)"), new GUIStyle(zs) { fontSize = 12 })) { picZoom = 1; picPan = Vector2.zero; }
+                if (GUI.Button(new Rect(zr.x + 82, zr.y, 34, Bh), new GUIContent("+", "Zoom in"), zs)) ZoomBy(1.5f, ir.center, ir);
+                if (GUI.Button(new Rect(zr.x + 116, zr.y, 34, Bh), new GUIContent("Fit"), new GUIStyle(zs) { fontSize = 12 })) { picZoom = 1; picPan = Vector2.zero; }
                 return;
             }
             // the text, read again when the file changes on disk (the agent edits it while you look)
@@ -2795,7 +2795,7 @@ namespace FlexLab.Live
                         IconTube(new Rect(0, cy, vw, 56), accent, 52);
                         GUI.Label(new Rect(0, cy + 60, vw, 26), "FlexLab AI", new GUIStyle(sTitle) { fontSize = 20, alignment = TextAnchor.MiddleCenter });
                         var sub = new GUIStyle(sMuted) { fontSize = 12, alignment = TextAnchor.UpperCenter };
-                        var hello = "Builds and tests mechanics right in your game.\nCopy objects, components or screenshots — paste them here.";
+                        var hello = "Builds and tests mechanics in your game.";
                         GUI.Label(new Rect(x0, cy + 92, cw, sub.CalcHeight(new GUIContent(hello), cw) + 4), hello, sub);
                         break;
                     }
@@ -2845,7 +2845,7 @@ namespace FlexLab.Live
                             ChatText.Draw(new Rect(r.x + 12, r.y + 9 + fh, bw - 24, th), l.text, true);
                             if (folds) GUI.Label(new Rect(r.x + 12, r.yMax - 18, bw - 24, 16), "show less ⌃", new GUIStyle(sSideSub) { fontSize = 11, alignment = TextAnchor.MiddleRight });
                         }
-                        if (l.queued) GUI.Label(new Rect(full.x, r.yMax + 2, full.xMax - full.x - 6, 14), "queued — goes right after the current work", new GUIStyle(sSideSub) { alignment = TextAnchor.MiddleRight });
+                        if (l.queued) GUI.Label(new Rect(full.x, r.yMax + 2, full.xMax - full.x - 6, 14), "queued", new GUIStyle(sSideSub) { alignment = TextAnchor.MiddleRight });
                         else MeActions(new Rect(full.x, r.yMax + 4, full.xMax - full.x, 18), b.a, l, busyHere);
                         break;
                     }
@@ -2906,7 +2906,7 @@ namespace FlexLab.Live
                         var mark = new Rect(full.x, y + 4, 12, 12);
                         if (stop) Box(Center(mark, 9, 9), muted, 2);
                         else if (took || fin) GUI.Label(new Rect(full.x - 1, y, 14, 20), "✓", Sty(sStep, 12, green));
-                        var dt = stop ? "Stopped · what was done before stays (Ctrl+Z or Restore from autosave)" : took ? "Done in " + l.text : l.text;
+                        var dt = stop ? "Stopped" : took ? "Done in " + l.text : l.text;
                         float dx = stop || took || fin ? 18 : 0;
                         int pk = fin ? dt.LastIndexOf("  · ", StringComparison.Ordinal) : -1;
                         if (pk > 0)
@@ -2946,9 +2946,9 @@ namespace FlexLab.Live
                             if (st == "↶") continue;
                             var dr = new Rect(full.xMax - 84, ry, 36, 18); var rr = new Rect(full.xMax - 44, ry, 34, 18);
                             EditorGUIUtility.AddCursorRect(dr, MouseCursor.Link); EditorGUIUtility.AddCursorRect(rr, MouseCursor.Link);
-                            if (st != "A" && GUI.Button(dr, new GUIContent("diff", "What changed in this file"), sStep)) LiveAgent.ShowDiff(l, path);
+                            if (st != "A" && GUI.Button(dr, new GUIContent("diff"), sStep)) LiveAgent.ShowDiff(l, path);
                             if (Paint) IconRewind(new Rect(rr.x + 2, rr.y - 1, 20, 20), Over(rr) ? text : muted);
-                            if (GUI.Button(rr, new GUIContent("", "Put this file back as it was before the request"), GUIStyle.none)) LiveAgent.Say(chat, LiveAgent.RevertFile(l, path));
+                            if (GUI.Button(rr, new GUIContent("", "Revert file"), GUIStyle.none)) LiveAgent.Say(chat, LiveAgent.RevertFile(l, path));
                         }
                         break;
                     }
@@ -3070,7 +3070,7 @@ namespace FlexLab.Live
             var ts = new GUIStyle(fs) { normal = { background = null, textColor = text }, focused = { background = null, textColor = text }, hover = { background = null, textColor = text } };
             typed = GUI.TextField(tr, typed, ts);
             otherAnswer[ctl] = typed;
-            if (typed.Length == 0 && !focused) GUI.Label(tr, "Something else — type your answer, Enter sends", new GUIStyle(fs) { normal = { textColor = faint } });
+            if (typed.Length == 0 && !focused) GUI.Label(tr, "Something else…", new GUIStyle(fs) { normal = { textColor = faint } });
         }
 
         // ── "needs your input": a chat whose agent ended with a question card, or a permission card waits. Until the chat is
@@ -3180,8 +3180,8 @@ namespace FlexLab.Live
             y += sh + 16 + 6;
             var left = Mathf.Max(0, (int)(AgentPermission.TimeoutSeconds - ((DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds - a.created)));
             bool plan = a.tool == "ExitPlanMode";   // the plan: start it, or write what to change
-            GUI.Label(new Rect(r.x + 12, y, r.width - 24, 18), Fit(plan ? $"Or write what to change in the plan · waits {left / 60}:{left % 60:00}"
-                : $"{a.tool} · “for this chat”: {a.patternText} · denied by itself in {left / 60}:{left % 60:00}", sStep, r.width - 24), sStep);
+            GUI.Label(new Rect(r.x + 12, y, r.width - 24, 18), Fit(plan ? $"Or write what to change · {left / 60}:{left % 60:00}"
+                : $"{a.tool} · {a.patternText} · denies in {left / 60}:{left % 60:00}", sStep, r.width - 24), sStep);
             y += 18 + 8;
             var labels = plan ? new[] { "Start", "Change the plan" } : new[] { "Allow", "Allow for this chat", "Deny" };
             var choices = plan ? new[] { AgentPermission.Choice.Allow, AgentPermission.Choice.Deny } : new[] { AgentPermission.Choice.Allow, AgentPermission.Choice.AllowChat, AgentPermission.Choice.Deny };
@@ -3194,7 +3194,7 @@ namespace FlexLab.Live
                 Box(b, hov ? sel : i == 0 ? new Color(accent.r, accent.g, accent.b, 0.14f) : hover, 8);
                 os.normal.textColor = i == 0 && !hov ? accent : text;
                 GUI.Label(b, labels[i], os);
-                if (GUI.Button(b, new GUIContent("", i == 1 && !plan ? "Allow now and, in this chat, " + a.patternText : ""), GUIStyle.none)) { AgentPermission.Answer(a.id, choices[i]); GUIUtility.ExitGUI(); }
+                if (GUI.Button(b, new GUIContent("", i == 1 && !plan ? a.patternText : ""), GUIStyle.none)) { AgentPermission.Answer(a.id, choices[i]); GUIUtility.ExitGUI(); }
                 bx = b.xMax + 8;
             }
         }
@@ -3566,7 +3566,7 @@ namespace FlexLab.Live
         {
             var e = Event.current;
             EditorGUIUtility.AddCursorRect(tile, MouseCursor.Link);
-            if (Over(tile) && Paint) GUI.Label(tile, new GUIContent("", "Click to open · right click to copy or save"));
+            if (Over(tile) && Paint) GUI.Label(tile, new GUIContent("", ""));
             switch (e.type)
             {
                 case EventType.MouseDown when e.button == 0 && Over(tile): picDown = e.mousePosition; picPressed = f; e.Use(); break;
@@ -3639,7 +3639,7 @@ namespace FlexLab.Live
             var tr = new Rect(r.x + 10, r.y, r.width - ChipBtnW - ChipXW - 26, r.height);
             bool open = chipOpen == msg;
             if (open) GUI.Label(new Rect(tr.x, tr.y + 7, tr.width, tr.height - 7), prefix + msg, sChipWrap);
-            else GUI.Label(tr, new GUIContent(Fit(prefix + msg.Split('\n')[0].Trim(), sChipText, tr.width - 4), "Click to read it all"), sChipText);
+            else GUI.Label(tr, new GUIContent(Fit(prefix + msg.Split('\n')[0].Trim(), sChipText, tr.width - 4), ""), sChipText);
             EditorGUIUtility.AddCursorRect(tr, MouseCursor.Link);
             if (Event.current.type == EventType.MouseDown && Event.current.button == 0 && tr.Contains(Event.current.mousePosition)) { chipOpen = open ? null : msg; Event.current.Use(); Repaint(); }
         }
@@ -3654,18 +3654,18 @@ namespace FlexLab.Live
             Box(r, errBg, 10); Frame(r, new Color(errText.r, errText.g, errText.b, 0.45f), 10);
             ChipText(r, ErrText(err), "⚠  ");
             if (Pill(ChipBtn(r), "Fix this", false)) { dismissedErr = err; LiveAgent.FixError(err, LiveAgent.LastErrorStack, Chat); }
-            if (GUI.Button(ChipX(r), new GUIContent("✕", "Hide this error"), new GUIStyle(sSideSub) { alignment = TextAnchor.MiddleCenter })) dismissedErr = err;
+            if (GUI.Button(ChipX(r), new GUIContent("✕"), new GUIStyle(sSideSub) { alignment = TextAnchor.MiddleCenter })) dismissedErr = err;
         }
 
         // a big idle chat: "Compact" asks Claude Code for a summary in place of the old turns; ✕ hides it
         string dismissedCompact;
-        static string CompactText(LiveAgent.Chat chat) => $"This chat is big ({chat.ctx / 1000}K tokens): the next request reads it all again at full price. Compact keeps the task, decisions and changed files.";
+        static string CompactText(LiveAgent.Chat chat) => $"Big chat: {chat.ctx / 1000}K tokens";
         void CompactChip(Rect r, LiveAgent.Chat chat)
         {
             Box(r, field, 10); Frame(r, line, 10);
             ChipText(r, CompactText(chat), "");
             if (Pill(ChipBtn(r), "Compact", false)) { dismissedCompact = chat.id + chat.doneAt; LiveAgent.Compact(chat); }
-            if (GUI.Button(ChipX(r), new GUIContent("✕", "Not now"), new GUIStyle(sSideSub) { alignment = TextAnchor.MiddleCenter })) dismissedCompact = chat.id + chat.doneAt;
+            if (GUI.Button(ChipX(r), new GUIContent("✕"), new GUIStyle(sSideSub) { alignment = TextAnchor.MiddleCenter })) dismissedCompact = chat.id + chat.doneAt;
         }
 
         // ── input ──
@@ -3706,7 +3706,7 @@ namespace FlexLab.Live
                 var t = ScenePins.Now == ScenePins.Mode.None ? $"📍 {n}  ✕" : ScenePins.Now == ScenePins.Mode.Pin ? $"📍 pinning… {n}  ✕" : $"✎ sketching… {n}  ✕";
                 var ps = new GUIStyle(sChip) { normal = { textColor = accent } };
                 float pw = ps.CalcSize(new GUIContent(t)).x + 10;
-                if (GUI.Button(new Rect(cx + 2, rowY + 2, pw, 26), new GUIContent(t, "Marks in the Scene view — FlexLab AI gets them with your message (\"put it at pin 1\"). Click: stop drawing and clear them."), ps)) { ScenePins.Begin(ScenePins.Mode.None); ScenePins.Clear(); }
+                if (GUI.Button(new Rect(cx + 2, rowY + 2, pw, 26), new GUIContent(t, "Clear marks"), ps)) { ScenePins.Begin(ScenePins.Mode.None); ScenePins.Clear(); }
                 cx += pw + 4;
             }
             // the model's window: from this chat's last run, else what Claude Code reported for this model before (no guess)
@@ -3720,10 +3720,10 @@ namespace FlexLab.Live
                 if (GUI.Button(new Rect(cx + 4, rowY, cw2, 30), new GUIContent(ct), cs))
                 {
                     var m = new GenericMenu();
-                    m.AddDisabledItem(new GUIContent($"Context: {pct}% full ({chat.ctx / 1000}k of {max / 1000}k) — past ~80% it gets slower and forgets more"));
+                    m.AddDisabledItem(new GUIContent($"Context {pct}% ({chat.ctx / 1000}k of {max / 1000}k)"));
                     m.AddSeparator("");
-                    if (!string.IsNullOrEmpty(chat.session) && !LiveAgent.BusyIn(chat)) m.AddItem(new GUIContent("Compact this chat (keeps the task, decisions, changed files)"), false, () => LiveAgent.Compact(chat));
-                    else m.AddDisabledItem(new GUIContent("Compact this chat (when the agent is not working)"));
+                    if (!string.IsNullOrEmpty(chat.session) && !LiveAgent.BusyIn(chat)) m.AddItem(new GUIContent("Compact"), false, () => LiveAgent.Compact(chat));
+                    else m.AddDisabledItem(new GUIContent("Compact"));
                     m.AddItem(new GUIContent("New chat"), false, () => LiveAgent.NewChat());
                     m.ShowAsContext();
                 }
@@ -3732,7 +3732,7 @@ namespace FlexLab.Live
             if (EditorApplication.isPlaying)
             {
                 Box(new Rect(cx + 4, rowY + 12, 6, 6), green, 3);
-                GUI.Label(new Rect(cx + 15, rowY, 60, 30), new GUIContent("Play", "The game is running — the agent edits code live, no recompile"), sChip);
+                GUI.Label(new Rect(cx + 15, rowY, 60, 30), new GUIContent("Play", "Live edits"), sChip);
                 cx += 50;
             }
 
@@ -3745,14 +3745,14 @@ namespace FlexLab.Live
                 bool hov = Over(sb);
                 Box(sb, hov ? Color.Lerp(text, accent, 0.3f) : text, ButtonRadius + 1);
                 Box(Center(sb, 10, 10), field, 2);
-                if (GUI.Button(sb, new GUIContent("", "Stop the agent"), GUIStyle.none)) LiveAgent.Stop(chat);
+                if (GUI.Button(sb, new GUIContent("", "Stop"), GUIStyle.none)) LiveAgent.Stop(chat);
             }
             else
             {
                 bool hov = Over(sb) && can;
                 Box(sb, can ? (hov ? Color.Lerp(accent, Color.white, 0.12f) : accent) : new Color(muted.r, muted.g, muted.b, 0.3f), ButtonRadius + 1);
                 GUI.Label(new Rect(sb.x, sb.y - 1, sb.width, sb.height), "↑", sArrow);
-                if (GUI.Button(sb, new GUIContent("", busyHere ? "Send — it reaches FlexLab AI right away, in the middle of the work" : "Send (Enter). New line: Shift+Enter"), GUIStyle.none) && can) Send();
+                if (GUI.Button(sb, new GUIContent("", "Send"), GUIStyle.none) && can) Send();
             }
             var mic = new Rect(sb.x - 34, rowY + 2, 26, 26);
             if (e.type == EventType.ContextClick && mic.Contains(e.mousePosition)) { LanguageMenu(); e.Use(); }   // right-click: the language
@@ -3764,7 +3764,7 @@ namespace FlexLab.Live
                 IconMic(mic, Color.white);
                 if (GUI.Button(mic, new GUIContent("", "Stop dictation"), GUIStyle.none)) FlexDictation.Stop();
             }
-            else if (IconButton(mic, IconMic, $"Dictate ({LanguageName()}) — speak, click again when done. Right-click: language"))
+            else if (IconButton(mic, IconMic, $"Dictate · {LanguageName()}"))
             { dictBase = input; dictWindow = this; FlexDictation.Start(); }
 
             // subscription limits (or what dictation is doing), between the chips and the mic
@@ -3772,7 +3772,7 @@ namespace FlexLab.Live
             if (FlexDictation.Active || FlexDictation.Status.Length > 0)
             {
                 var msg = FlexDictation.Active && FlexDictation.Note.Length > 0 ? FlexDictation.Note + (FlexDictation.Listening ? " · speak" : "…")
-                    : FlexDictation.Active ? (FlexDictation.Transcribing ? "turning speech into text…" : FlexDictation.Listening ? (FlexDictation.Batch ? "listening · click the mic when done" : "listening · " + LanguageName()) : "starting dictation…") : FlexDictation.Status;
+                    : FlexDictation.Active ? (FlexDictation.Transcribing ? "transcribing…" : FlexDictation.Listening ? (FlexDictation.Batch ? "listening…" : "listening · " + LanguageName()) : "starting…") : FlexDictation.Status;
                 var ds = new GUIStyle(sChip) { alignment = TextAnchor.MiddleRight }; ds.normal.textColor = FlexDictation.Active ? accent : errText;
                 GUI.Label(mid, new GUIContent(Fit(msg, ds, mid.width), msg), ds);
                 if (!FlexDictation.Active && GUI.Button(mid, GUIContent.none, GUIStyle.none)) FlexDictation.ClearStatus();   // a problem line: click hides it
@@ -3806,17 +3806,16 @@ namespace FlexLab.Live
 
             if (input.Length == 0 && Paint && sug.HasValue)
             {
-                var (sugText, sugCost) = sug.Value;
+                var (sugText, _) = sug.Value;
                 var tag = "Tab";   // no price beside it: on a subscription it isn't money, and the figure only alarmed
                 var ts = new GUIStyle(sChip) { alignment = TextAnchor.UpperRight, normal = { textColor = faint } };
                 float tw = ts.CalcSize(new GUIContent(tag)).x + 4;
                 GUI.Label(new Rect(textR.x, textR.y, textR.width - tw - 8, textR.height), new GUIContent(Fit(sugText, sHint, textR.width - tw - 8),
-                    "FlexLab AI's guess at your next step. Tab puts it in the input — edit it or send it with Enter. Esc hides it." +
-                    (sugCost >= 0 ? $" Making it cost {AgentSuggest.Money(sugCost)} of usage (Claude Code read the chat once more)." : "") + " Turn it off in the model menu."), sHint);
+                    "Tab: use · Esc: hide"), sHint);
                 GUI.Label(new Rect(textR.xMax - tw, textR.y + 1, tw, 18), tag, ts);
             }
             else if (input.Length == 0 && Paint)
-                GUI.Label(textR, busyHere ? "Add something — it reaches FlexLab AI right away…" : "Describe a task or ask a question", sHint);
+                GUI.Label(textR, busyHere ? "Add to the task…" : "Ask or describe a task", sHint);
             // Cmd/Ctrl+V: files copied in Finder/Explorer or a picture (screenshot) → attached; text pastes as usual
             if (focused && e.type == EventType.ExecuteCommand && e.commandName == "Paste")
             {
@@ -3943,7 +3942,7 @@ namespace FlexLab.Live
         {
             var limits = LiveAgent.Limits;
             if (limits.Count == 0 || r.width < 40) return;
-            var tip = string.Join("\n", limits.Select(l => $"{l.name}: {l.used}% used" + (l.resets != null ? " · resets " + l.resets : ""))) + "\n(click to refresh)";
+            var tip = string.Join("\n", limits.Select(l => $"{l.name} {l.used}%"));
             var main = limits.Where(l => l.name == "5-hour" || l.name == "Week").ToList(); if (main.Count == 0) main = limits.Take(1).ToList();
             var full = string.Join(" · ", main.Select(l => $"{l.name} {l.used}%"));
             var worst = limits.Max(l => l.used);
@@ -4008,7 +4007,7 @@ namespace FlexLab.Live
                 var go = mentionObj;
                 res.Add(("whole " + go.name, PathOf(go), () => Take(LiveAgent.ObjectRef(go))));
                 foreach (var c in go.GetComponents<Component>().Where(c => c))
-                    res.Add((c.GetType().Name, $"{c.GetType().Name} on {PathOf(go)} (with its field values)", () => Take(LiveAgent.ObjectRef(go, c))));
+                    res.Add((c.GetType().Name, $"on {PathOf(go)}", () => Take(LiveAgent.ObjectRef(go, c))));
                 return res;
             }
             if (q != mentionQuery)
@@ -4021,7 +4020,7 @@ namespace FlexLab.Live
             foreach (var go in mentionCache.Where(g => g))
             {
                 var g = go;
-                res.Add((PathOf(g).Split('/').Last(), PathOf(g) + " — click, then pick a component", () => { mentionObj = g; Repaint(); }));
+                res.Add((PathOf(g).Split('/').Last(), PathOf(g), () => { mentionObj = g; Repaint(); }));
             }
             return res;
         }
@@ -4053,7 +4052,7 @@ namespace FlexLab.Live
             bool hov = Over(chip);
             Box(chip, hov ? sel_ : hover, ButtonRadius);
             st.normal.textColor = hov ? text : muted; st.alignment = TextAnchor.MiddleCenter;
-            GUI.Label(chip, new GUIContent(Fit(label, st, w - 16), "Add what is selected in the scene to the message"), st);
+            GUI.Label(chip, new GUIContent(Fit(label, st, w - 16), "Add selection"), st);
             if (GUI.Button(chip, GUIContent.none, GUIStyle.none)) AddFiles(sel.Select(LiveAgent.ObjectRef));
         }
         static Color sel_ => FlexUI.sel;
@@ -4111,16 +4110,16 @@ namespace FlexLab.Live
             if (Action(Btn(), IconCopy, "Copy", null)) EditorGUIUtility.systemCopyBuffer = l.text ?? "";
             if (point)
             {
-                if (Action(Btn(), IconPencil, "Edit\nThe conversation goes back to before this message; change it and send.", "Edit is unavailable while FlexLab AI is working."))
+                if (Action(Btn(), IconPencil, "Edit", null))
                     Later(() => { var err = LiveAgent.Rewind(chat, index, false); if (err != null) LiveAgent.Say(chat, err); else { focusInput = true; releaseInput = true; } });
-                if (Action(Btn(), IconRewind, "Rewind\nUndo what FlexLab AI changed for this message: its files and scene edits. Your edits and other chats' stay.", "Rewind is unavailable while FlexLab AI is working."))
+                if (Action(Btn(), IconRewind, "Rewind\nUndo this message's changes", null))
                     Later(() =>
                     {
                         var e = LiveAgent.UndoRequest(chat, index);
                         if (e != null) EditorUtility.DisplayDialog("FlexLab AI", e, "OK");
                         else if (LiveAgent.Unsent != null) { focusInput = true; releaseInput = true; }
                     });
-                if (Action(Btn(), IconFork, "Fork from here\nStarts a new chat from this point. This one stays as it is.", "Fork is unavailable while FlexLab AI is working."))
+                if (Action(Btn(), IconFork, "Fork", null))
                     Later(() => { var err = LiveAgent.ForkAt(chat, index); if (err != null) LiveAgent.Say(chat, err); });
             }
             var when = Ago(l);
@@ -4146,7 +4145,7 @@ namespace FlexLab.Live
             }
             if (Act(IconCopy, "Copy", true)) EditorGUIUtility.systemCopyBuffer = body ?? "";
             int me = chat.lines.FindLastIndex(index, x2 => x2.kind == LiveAgent.Kind.Me && !x2.queued && !x2.midRun);
-            if (me >= 0 && Act(IconFork, busy ? "Fork is unavailable while FlexLab AI is working." : "Fork from here\nStarts a new chat with everything up to this answer. This one stays as it is.", !busy))
+            if (me >= 0 && Act(IconFork, "Fork", !busy))
                 Later(() => { var err = LiveAgent.ForkAt(chat, me); if (err != null) LiveAgent.Say(chat, err); });
             var when = Ago(chat.lines[index]);
             if (when.Length > 0) GUI.Label(new Rect(x + 4, row.y, 160, 18), when, new GUIStyle(sSideSub) { fontSize = 11 });
@@ -4236,19 +4235,19 @@ namespace FlexLab.Live
             bool pin = ScenePins.Now == ScenePins.Mode.Pin, sketch = ScenePins.Now == ScenePins.Mode.Sketch;
             PopupWindow.Show(r, new AttachPopup(new List<AttachPopup.Item>
             {
-                new("Screenshot", "Grab part of the screen into the message", true, false, AreaShot),
+                new("Screenshot", "Part of the screen", true, false, AreaShot),
                 new(sel.Count > 0 ? $"Selected objects ({sel.Count})" : "Selected objects",
-                    sel.Count > 0 ? string.Join(", ", sel.Take(3).Select(g => g.name)) + (sel.Count > 3 ? "…" : "") + " — goes with the message"
-                                  : "Select something in the Hierarchy or Scene first",
+                    sel.Count > 0 ? string.Join(", ", sel.Take(3).Select(g => g.name)) + (sel.Count > 3 ? "…" : "")
+                                  : "Nothing selected",
                     sel.Count > 0, false, () => AddFiles(sel.Select(LiveAgent.ObjectRef))),
                 null,
-                new("Pins", "Click in the Scene to mark spots, then write “put a chest at pin 1”", true, pin,
+                new("Pins", "Mark spots in the Scene", true, pin,
                     () => ScenePins.Begin(pin ? ScenePins.Mode.None : ScenePins.Mode.Pin)),
-                new("Sketch", "Draw in the Scene: a line is a path, a loop is an area — “guards walk this path”", true, sketch,
+                new("Sketch", "Draw a path or area in the Scene", true, sketch,
                     () => ScenePins.Begin(sketch ? ScenePins.Mode.None : ScenePins.Mode.Sketch)),
                 null,
-                new("File…", "Attach a picture, a document, a model…", true, false, () => { var f = EditorUtility.OpenFilePanel("Attach a file", "", ""); if (!string.IsNullOrEmpty(f)) AddFiles(new[] { f }); }),
-                new("Folder…", "Attach a folder — the agent reads what is inside", true, false, () => { var f = EditorUtility.OpenFolderPanel("Attach a folder", "", ""); if (!string.IsNullOrEmpty(f)) AddFiles(new[] { f }); }),
+                new("File…", "Picture, document, model", true, false, () => { var f = EditorUtility.OpenFilePanel("Attach a file", "", ""); if (!string.IsNullOrEmpty(f)) AddFiles(new[] { f }); }),
+                new("Folder…", "A whole folder", true, false, () => { var f = EditorUtility.OpenFolderPanel("Attach a folder", "", ""); if (!string.IsNullOrEmpty(f)) AddFiles(new[] { f }); }),
             }));
         }
 
@@ -4300,8 +4299,8 @@ namespace FlexLab.Live
             m.AddDisabledItem(new GUIContent("Model"));
             foreach (var v in LiveAgent.Models) m.AddItem(new GUIContent(LiveAgent.ModelTitle(v)), LiveAgent.Model == v, () => LiveAgent.Model = v);
             m.AddSeparator("");
-            m.AddItem(new GUIContent("Big tasks with helpers — faster, costs more"), LiveAgent.BigHelpers, () => LiveAgent.BigHelpers = !LiveAgent.BigHelpers);
-            m.AddItem(new GUIContent("Suggest the next step (Tab) — a small cost each, shown with it"), AgentSuggest.On, () => AgentSuggest.On = !AgentSuggest.On);
+            m.AddItem(new GUIContent("Helpers for big tasks"), LiveAgent.BigHelpers, () => LiveAgent.BigHelpers = !LiveAgent.BigHelpers);
+            m.AddItem(new GUIContent("Suggest next step"), AgentSuggest.On, () => AgentSuggest.On = !AgentSuggest.On);
             var older = LiveAgent.OlderModels();
             if (older.Count > 0) m.AddSeparator("");
             foreach (var v in older) m.AddItem(new GUIContent("More models/" + LiveAgent.ModelTitle(v)), LiveAgent.Model == v, () => LiveAgent.Model = v);
@@ -4311,7 +4310,7 @@ namespace FlexLab.Live
         static void EffortMenu(Rect r)
         {
             var m = new GenericMenu();
-            m.AddDisabledItem(new GUIContent("Effort — how long it thinks"));
+            m.AddDisabledItem(new GUIContent("Effort"));
             for (int i = 0; i < LiveAgent.Efforts.Length; i++) { var v = LiveAgent.Efforts[i]; m.AddItem(new GUIContent(LiveAgent.EffortTitles[i]), LiveAgent.Effort == v, () => LiveAgent.Effort = v); }
             m.DropDown(r);
         }
@@ -4337,17 +4336,17 @@ namespace FlexLab.Live
             float listH = showSearched ? Mathf.Min(full, Mathf.Max(60, r.height - 380)) : 0;
             var card = new Rect(r.center.x - w / 2, Mathf.Max(24, r.center.y - 150 - listH / 2), w, 336 + listH);
             IconTube(new Rect(card.x, card.y, w, 50), accent, 44);
-            GUI.Label(new Rect(card.x, card.y + 56, w, 22), "FlexLab AI didn't find Claude Code", new GUIStyle(sTitle) { fontSize = 15, alignment = TextAnchor.MiddleCenter });
+            GUI.Label(new Rect(card.x, card.y + 56, w, 22), "Claude Code not found", new GUIStyle(sTitle) { fontSize = 15, alignment = TextAnchor.MiddleCenter });
             var body = new GUIStyle(sMuted) { fontSize = 12, alignment = TextAnchor.UpperCenter, wordWrap = true };
-            GUI.Label(new Rect(card.x, card.y + 84, w, 54), ClaudeFind.Searching ? "Looking in your shell…"
-                : "Copy the prompt and paste it into your Claude Code (VS Code, the Claude app or a terminal): it connects itself.", body);
+            GUI.Label(new Rect(card.x, card.y + 84, w, 54), ClaudeFind.Searching ? "Looking…"
+                : "Paste the prompt into your Claude Code — it connects itself.", body);
             float y = card.y + 142;
-            if (Pill(new Rect(card.x + 20, y, w - 40, 34), copiedAt > EditorApplication.timeSinceStartup - 3 ? "Copied — paste it into your Claude Code" : "Copy the prompt", true))
+            if (Pill(new Rect(card.x + 20, y, w - 40, 34), copiedAt > EditorApplication.timeSinceStartup - 3 ? "Copied" : "Copy prompt", true))
             { EditorGUIUtility.systemCopyBuffer = ClaudeFind.ConnectPrompt; copiedAt = EditorApplication.timeSinceStartup; }
             y += 40;
             if (Pill(new Rect(card.x + 20, y, w - 40, 30), "Look again", false)) LiveAgent.LookAgain();
             y += 36;
-            if (Pill(new Rect(card.x + 20, y, w - 40, 30), ClaudeFind.Choosing ? "Checking…" : "Choose claude…", false, "Pick the claude file (claude.exe, claude.cmd); FlexLab checks it with --version and remembers it", !ClaudeFind.Choosing)) ClaudeFind.Choose();
+            if (Pill(new Rect(card.x + 20, y, w - 40, 30), ClaudeFind.Choosing ? "Checking…" : "Choose claude…", false, "Pick the claude file", !ClaudeFind.Choosing)) ClaudeFind.Choose();
             y += 36;
             if (note.Length > 0) { GUI.Label(new Rect(card.x, y, w, 16), Fit(note, sMuted, w), new GUIStyle(sMuted) { fontSize = 11, alignment = TextAnchor.UpperCenter, normal = { textColor = text } }); y += 18; }
             // where FlexLab looked: collapsed; Copy to send it to whoever helps
