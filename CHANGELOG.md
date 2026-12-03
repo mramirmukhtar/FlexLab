@@ -1,5 +1,11 @@
 # What's new in FlexLab
 
+## 0.6.57 — 2026-12-03
+- The + menu is short and clean (Screenshot, Selected objects, Pins, Sketch, File, Folder); a small card beside an item says what it does.
+- Pins and sketches: a small line at the top of the Scene view while you place them (no big notice); right-click a pin or a line to remove just that one.
+- Fewer hover tips: none on the model, effort, mode and context chips — each menu says what it is at its top. The "+" at the chat's top right is gone (New chat is in the chat list).
+- Report a problem: the text clears the moment you press Send (and comes back if it couldn't be sent); reports carry only FlexLab's own errors, not your game's.
+
 ## 0.6.56 — 2026-12-03
 - Fixed a Unity crash: a pause point (or a live code change) in a FishNet network class with a virtual Awake gave wrong values and could crash the editor. Now its virtual members run right; a change that still can't be swapped safely is refused with a clear note.
 - Sub-chats open with your own words; the main chat's brief is a note in your language; a sub-chat's tasks are what you asked, not its steps. A sub-chat that ends on a question passes the question on.

@@ -55,9 +55,22 @@ namespace FlexLab.Live
         /// A FlexLab AI failure (Claude Code error, stopped, didn't answer).
         public static void Agent(string text) => incoming.Enqueue(new Entry { kind = "FlexLab AI", text = Short(text, 600), stack = "" });
 
-        /// A FlexLab error: FlexLab's code in the stack or its own "[live]" line.
-        static bool Ours(string text, string stack) =>
-            (text ?? "").Contains("[live]") || (stack ?? "").Contains("FlexLab.Live") || (stack ?? "").Contains("com.flexlab.live");
+        /// A FlexLab error: its own "[live]" line, or FlexLab's code is the first frame past Unity and .NET.
+        /// Not FlexLab's: a compile error in the game's code that Hot passes on, an exception thrown in the game's code
+        /// (even when FlexLab or the agent called it).
+        static bool Ours(string text, string stack)
+        {
+            text ??= "";
+            if (text.StartsWith("[hot]") && text.Contains(": error CS")) return false;
+            if (text.Contains("[live]")) return true;
+            foreach (var l in (stack ?? "").Split('\n'))
+            {
+                var s = l.Trim();
+                if (s.Length == 0 || s.StartsWith("UnityEngine.") || s.StartsWith("UnityEditor.") || s.StartsWith("System.")) continue;
+                return s.Contains("FlexLab.Live") || s.Contains("com.flexlab.live");
+            }
+            return false;
+        }
 
         static readonly System.Text.RegularExpressions.Regex HomeRx = new(@"(/Users/|/home/|[A-Za-z]:[\\/]Users[\\/])[^/\\\s""']+", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         static readonly System.Text.RegularExpressions.Regex AssetsRx = new(@"\bAssets[\\/][^\s""':,()\]\[]+");
@@ -262,6 +275,7 @@ namespace FlexLab.Live
             {
                 if (store != null) return;
                 try { store = File.Exists(FilePath) ? JsonUtility.FromJson<Store>(File.ReadAllText(FilePath)) ?? new Store() : new Store(); } catch { store = new Store(); }
+                store.pending.RemoveAll(x => x.kind != "FlexLab AI" && !Ours(x.text, x.stack));   // collected by an older version
             }
         }
         static void Save() { lock (gate) try { Directory.CreateDirectory(Dir); File.WriteAllText(FilePath, JsonUtility.ToJson(store)); } catch { } }

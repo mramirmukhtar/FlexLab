@@ -2459,7 +2459,7 @@ namespace FlexLab.Live
                 var label = playing ? "Clip 20 s" : "Last clip";
                 var cs = new GUIStyle(sStep) { fontSize = 12, alignment = TextAnchor.MiddleLeft, normal = { textColor = text } };
                 catchW = cs.CalcSize(new GUIContent(label)).x + 34;
-                var cr = new Rect(r.xMax - 72 - catchW, 9, catchW, 24);
+                var cr = new Rect(r.xMax - 42 - catchW, 9, catchW, 24);
                 bool hv = cr.Contains(Event.current.mousePosition);
                 Box(cr, hv ? hover : field, ButtonRadius);
                 if (playing) Frame(cr, new Color(accent.r, accent.g, accent.b, 0.55f), ButtonRadius);
@@ -2472,10 +2472,9 @@ namespace FlexLab.Live
                 { if (live) FlightRecorder.Catch(); else ReplayWindow.Open(); Event.current.Use(); }
                 catchW += 8;
             }
-            GUI.Label(new Rect(tx, 0, r.xMax - 72 - catchW - tx, Header), Fit(chat.Title, sTitle, r.xMax - 72 - catchW - tx), sTitle);
-            var commit = new Rect(r.xMax - 64, 8, 26, 26);
+            GUI.Label(new Rect(tx, 0, r.xMax - 42 - catchW - tx, Header), Fit(chat.Title, sTitle, r.xMax - 42 - catchW - tx), sTitle);
+            var commit = new Rect(r.xMax - 34, 8, 26, 26);   // no "+" here: the chat list has it
             if (IconButton(commit, IconCommit, FlexGit.CanSave ? "Commit to git (no push)" : "Commit to git — only the host can in a room")) PopupWindow.Show(commit, new CommitPopup());
-            if (IconButton(new Rect(r.xMax - 34, 8, 26, 26), IconPlus, "New chat")) NewChat();
             Box(new Rect(r.x, Header, r.width, 1), line, 0);
 
             // the input at the bottom — its height follows the text
@@ -3694,13 +3693,13 @@ namespace FlexLab.Live
             // left: attach, model, effort, in Play
             float cx = box.x + 6;
             var plus = new Rect(cx, rowY + 2, 26, 26);
-            if (IconButton(plus, IconPlus, "Add a screenshot, selected objects, files. Faster: Cmd/Ctrl+C on anything in Unity, then Cmd/Ctrl+V here — or drag it in.")) AttachMenu(plus);
+            if (IconButton(plus, IconPlus, null)) AttachMenu(plus);
             cx += 30;
-            if (Chip(ref cx, rowY, LiveAgent.ModelTitle(LiveAgent.Model), "Model", out var mr)) ModelMenu(mr);
+            if (Chip(ref cx, rowY, LiveAgent.ModelTitle(LiveAgent.Model), null, out var mr)) ModelMenu(mr);
             var eff = Array.IndexOf(LiveAgent.Efforts, LiveAgent.Effort); if (eff < 0) eff = 2;
-            if (Chip(ref cx, rowY, LiveAgent.EffortTitles[eff], "Effort: how long it thinks", out var er)) EffortMenu(er);
+            if (Chip(ref cx, rowY, LiveAgent.EffortTitles[eff], null, out var er)) EffortMenu(er);
             var acc = Array.IndexOf(LiveAgent.Accesses, LiveAgent.Access);
-            if (Chip(ref cx, rowY, LiveAgent.AccessTitles[acc], "What FlexLab AI may do without asking", out var ar)) AccessMenu(ar);
+            if (Chip(ref cx, rowY, LiveAgent.AccessTitles[acc], null, out var ar)) AccessMenu(ar);
             if (ScenePins.Marks.Count > 0 || ScenePins.Now != ScenePins.Mode.None)
             {   // pins/sketches go with the next requests; ✕ clears them
                 var n = ScenePins.Marks.Count;
@@ -3718,9 +3717,11 @@ namespace FlexLab.Live
                 var cs = new GUIStyle(sChip) { normal = { textColor = pct >= 80 ? errText : pct >= 60 ? accent : muted } };
                 var ct = pct + "%";
                 float cw2 = cs.CalcSize(new GUIContent(ct)).x + 8;
-                if (GUI.Button(new Rect(cx + 4, rowY, cw2, 30), new GUIContent(ct, $"This chat's context is {pct}% full ({chat.ctx / 1000}k of {max / 1000}k tokens). Past ~80% FlexLab AI gets slower and forgets more. Click: compact it or start a new chat."), cs))
+                if (GUI.Button(new Rect(cx + 4, rowY, cw2, 30), new GUIContent(ct), cs))
                 {
                     var m = new GenericMenu();
+                    m.AddDisabledItem(new GUIContent($"Context: {pct}% full ({chat.ctx / 1000}k of {max / 1000}k) — past ~80% it gets slower and forgets more"));
+                    m.AddSeparator("");
                     if (!string.IsNullOrEmpty(chat.session) && !LiveAgent.BusyIn(chat)) m.AddItem(new GUIContent("Compact this chat (keeps the task, decisions, changed files)"), false, () => LiveAgent.Compact(chat));
                     else m.AddDisabledItem(new GUIContent("Compact this chat (when the agent is not working)"));
                     m.AddItem(new GUIContent("New chat"), false, () => LiveAgent.NewChat());
@@ -4231,17 +4232,24 @@ namespace FlexLab.Live
 
         void AttachMenu(Rect r)
         {
-            var m = new GenericMenu();
-            m.AddItem(new GUIContent("Screenshot — select an area"), false, AreaShot);
             var sel = SelectedObjects();
-            if (sel.Count > 0) m.AddItem(new GUIContent($"Selected objects ({string.Join(", ", sel.Take(2).Select(g => g.name))}{(sel.Count > 2 ? "…" : "")})"), false, () => AddFiles(sel.Select(LiveAgent.ObjectRef)));
-            else m.AddDisabledItem(new GUIContent("Selected objects (select in Hierarchy or Scene)"));
-            m.AddItem(new GUIContent("Pin spots in the Scene view"), ScenePins.Now == ScenePins.Mode.Pin, () => ScenePins.Begin(ScenePins.Now == ScenePins.Mode.Pin ? ScenePins.Mode.None : ScenePins.Mode.Pin));
-            m.AddItem(new GUIContent("Sketch a path or area in the Scene view"), ScenePins.Now == ScenePins.Mode.Sketch, () => ScenePins.Begin(ScenePins.Now == ScenePins.Mode.Sketch ? ScenePins.Mode.None : ScenePins.Mode.Sketch));
-            m.AddSeparator("");
-            m.AddItem(new GUIContent("Files…"), false, () => { var f = EditorUtility.OpenFilePanel("Attach a file", "", ""); if (!string.IsNullOrEmpty(f)) AddFiles(new[] { f }); });
-            m.AddItem(new GUIContent("Folder…"), false, () => { var f = EditorUtility.OpenFolderPanel("Attach a folder", "", ""); if (!string.IsNullOrEmpty(f)) AddFiles(new[] { f }); });
-            m.DropDown(r);
+            bool pin = ScenePins.Now == ScenePins.Mode.Pin, sketch = ScenePins.Now == ScenePins.Mode.Sketch;
+            PopupWindow.Show(r, new AttachPopup(new List<AttachPopup.Item>
+            {
+                new("Screenshot", "Grab part of the screen into the message", true, false, AreaShot),
+                new(sel.Count > 0 ? $"Selected objects ({sel.Count})" : "Selected objects",
+                    sel.Count > 0 ? string.Join(", ", sel.Take(3).Select(g => g.name)) + (sel.Count > 3 ? "…" : "") + " — goes with the message"
+                                  : "Select something in the Hierarchy or Scene first",
+                    sel.Count > 0, false, () => AddFiles(sel.Select(LiveAgent.ObjectRef))),
+                null,
+                new("Pins", "Click in the Scene to mark spots, then write “put a chest at pin 1”", true, pin,
+                    () => ScenePins.Begin(pin ? ScenePins.Mode.None : ScenePins.Mode.Pin)),
+                new("Sketch", "Draw in the Scene: a line is a path, a loop is an area — “guards walk this path”", true, sketch,
+                    () => ScenePins.Begin(sketch ? ScenePins.Mode.None : ScenePins.Mode.Sketch)),
+                null,
+                new("File…", "Attach a picture, a document, a model…", true, false, () => { var f = EditorUtility.OpenFilePanel("Attach a file", "", ""); if (!string.IsNullOrEmpty(f)) AddFiles(new[] { f }); }),
+                new("Folder…", "Attach a folder — the agent reads what is inside", true, false, () => { var f = EditorUtility.OpenFolderPanel("Attach a folder", "", ""); if (!string.IsNullOrEmpty(f)) AddFiles(new[] { f }); }),
+            }));
         }
 
         /// Screenshot of any area of the screen (Unity, the game, a reference in the browser): macOS — the usual area capture,
@@ -4289,6 +4297,7 @@ namespace FlexLab.Live
         static void ModelMenu(Rect r)
         {
             var m = new GenericMenu();
+            m.AddDisabledItem(new GUIContent("Model"));
             foreach (var v in LiveAgent.Models) m.AddItem(new GUIContent(LiveAgent.ModelTitle(v)), LiveAgent.Model == v, () => LiveAgent.Model = v);
             m.AddSeparator("");
             m.AddItem(new GUIContent("Big tasks with helpers — faster, costs more"), LiveAgent.BigHelpers, () => LiveAgent.BigHelpers = !LiveAgent.BigHelpers);
@@ -4302,6 +4311,7 @@ namespace FlexLab.Live
         static void EffortMenu(Rect r)
         {
             var m = new GenericMenu();
+            m.AddDisabledItem(new GUIContent("Effort — how long it thinks"));
             for (int i = 0; i < LiveAgent.Efforts.Length; i++) { var v = LiveAgent.Efforts[i]; m.AddItem(new GUIContent(LiveAgent.EffortTitles[i]), LiveAgent.Effort == v, () => LiveAgent.Effort = v); }
             m.DropDown(r);
         }
@@ -4364,6 +4374,85 @@ namespace FlexLab.Live
 namespace FlexLab.Live
 {
     /// The permission mode picker of the chat, as in the Claude app: "Mode", each mode with a grey line under it, Auto marked Recommended, keys 1–5.
+    /// A small hover card in its own little window, beside a row of a popup (a popup can't draw outside itself).
+    class HoverTip : EditorWindow
+    {
+        static HoverTip one; string text;
+        public static void Show(Rect row, string text)
+        {
+            FlexUI.Init();
+            var c = new GUIContent(text);
+            float w = Mathf.Min(260, Mathf.Ceil(FlexUI.S(12, FlexUI.text, false).CalcSize(c).x) + 24);   // one line when it fits
+            float h = Mathf.Ceil(FlexUI.S(12, FlexUI.text, true).CalcHeight(c, w - 20)) + 14;
+            Hide();   // a fresh little window for each item: a reused one kept its first size and cut the text
+            one = CreateInstance<HoverTip>(); one.hideFlags = HideFlags.DontSave; one.text = text;
+            var at = new Rect(row.xMax + 8, row.center.y - h / 2, w, h);
+            one.minSize = one.maxSize = at.size; one.position = at;
+            // Unity's own tooltip window: never takes focus, so the menu under it stays open
+            var m = typeof(EditorWindow).GetMethod("ShowTooltip", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public, null, Type.EmptyTypes, null);
+            if (m != null) m.Invoke(one, null); else one.ShowPopup();
+            one.position = at;
+        }
+        public static void Hide() { if (one != null) one.Close(); one = null; }
+        void OnGUI()
+        {
+            FlexUI.Init();
+            var r = new Rect(0, 0, position.width, position.height);
+            bool d = EditorGUIUtility.isProSkin;
+            FlexUI.Box(r, d ? new Color(0.19f, 0.19f, 0.18f) : Color.white, 0); FlexUI.Frame(r, d ? new Color(1, 1, 1, 0.12f) : new Color(0, 0, 0, 0.12f), 0);
+            GUI.Label(new Rect(10, 7, r.width - 20, r.height - 14), text, FlexUI.S(12, FlexUI.text, true));
+        }
+    }
+
+    /// The "+" menu in FlexLab's style: short names; what an item does shows under the list while the mouse is on it.
+    class AttachPopup : PopupWindowContent
+    {
+        public class Item
+        {
+            public readonly string title, hint; public readonly bool enabled, on; public readonly System.Action act;
+            public Item(string title, string hint, bool enabled, bool on, System.Action act) { this.title = title; this.hint = hint; this.enabled = enabled; this.on = on; this.act = act; }
+        }
+        const float W = 210, Row = 26, Sep = 9, Pad = 5;
+        readonly List<Item> items; int hover = -1;
+        public AttachPopup(List<Item> items) { this.items = items; }
+        float ListH => Pad * 2 + items.Sum(i => i == null ? Sep : Row);
+        public override Vector2 GetWindowSize() => new Vector2(W, ListH);
+        public override void OnClose() => HoverTip.Hide();
+
+        public override void OnGUI(Rect r)
+        {
+            FlexUI.Init();
+            FlexUI.Box(r, FlexUI.bubble, 0); FlexUI.Frame(r, FlexUI.line, 0);
+            var e = Event.current;
+            if (e.type == EventType.KeyDown && e.keyCode == KeyCode.Escape) { editorWindow.Close(); return; }
+            float y = Pad; int now = -1;
+            for (int i = 0; i < items.Count; i++)
+            {
+                var it = items[i];
+                if (it == null) { FlexUI.Box(new Rect(12, y + Sep / 2, W - 24, 1), FlexUI.line, 0); y += Sep; continue; }
+                var row = new Rect(Pad, y, W - Pad * 2, Row); y += Row;
+                bool hov = row.Contains(e.mousePosition);
+                if (hov) now = i;
+                if (hov && it.enabled) FlexUI.Box(row, FlexUI.sel, 6);
+                GUI.Label(new Rect(row.x + 9, row.y, row.width - 34, row.height), it.title, FlexUI.S(13, it.enabled ? FlexUI.text : FlexUI.faint, false, FontStyle.Normal, TextAnchor.MiddleLeft));
+                if (it.on) GUI.Label(new Rect(row.xMax - 24, row.y, 18, row.height), "✓", FlexUI.S(13, FlexUI.Hex("#5B9CF5"), false, FontStyle.Normal, TextAnchor.MiddleCenter));
+                if (it.enabled && GUI.Button(row, GUIContent.none, GUIStyle.none)) { editorWindow.Close(); EditorApplication.delayCall += () => it.act(); GUIUtility.ExitGUI(); }
+            }
+            if (e.type == EventType.MouseMove && now != hover)
+            {
+                hover = now;   // a small card beside the item, like the chat's hover tips (the menu itself never changes)
+                if (now < 0) HoverTip.Hide();
+                else
+                {
+                    float rowY = Pad + items.Take(now).Sum(i => i == null ? Sep : Row);
+                    HoverTip.Show(GUIUtility.GUIToScreenRect(new Rect(Pad, rowY, W - Pad * 2, Row)), items[now].hint);
+                }
+                editorWindow.Repaint();
+            }
+        }
+        public override void OnOpen() { editorWindow.wantsMouseMove = true; }
+    }
+
     class AccessPopup : PopupWindowContent
     {
         const float W = 340, Head = 30, Row = 52, Pad = 6;

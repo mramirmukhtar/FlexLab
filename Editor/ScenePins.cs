@@ -18,7 +18,7 @@ namespace FlexLab.Live
         public static readonly List<Mark> Marks = new();
         public static Mode Now { get; private set; }
         public static event System.Action Changed;
-        static Mark drawing;
+        static Mark drawing; static bool ateRight;
 
         static ScenePins()
         {
@@ -30,11 +30,7 @@ namespace FlexLab.Live
         {
             Now = m; drawing = null;
             var sv = SceneView.lastActiveSceneView;
-            if (m != Mode.None && sv)
-            {
-                sv.Focus();
-                sv.ShowNotification(new GUIContent(m == Mode.Pin ? "Click to drop pins for FlexLab AI · Esc — done" : "Draw a path (end near the start — an area) · Esc — done"), 3);
-            }
+            if (m != Mode.None && sv) sv.Focus();   // the hint is a small pill at the top of the Scene view while the mode is on (Hint)
             SceneView.RepaintAll(); Changed?.Invoke();
         }
         public static void Clear() { Marks.Clear(); drawing = null; SceneView.RepaintAll(); Changed?.Invoke(); }
@@ -65,8 +61,16 @@ namespace FlexLab.Live
         static void OnScene(SceneView sv)
         {
             Draw();
-            if (Now == Mode.None) return;
             var e = Event.current;
+            if (ateRight && (e.type == EventType.MouseUp && e.button == 1 || e.type == EventType.ContextClick)) { e.Use(); if (e.type == EventType.ContextClick) ateRight = false; return; }   // no Scene context menu after it
+            if (e.type == EventType.MouseDown && e.button == 1 && Under(e.mousePosition) is Mark hit)
+            {   // right-click on a pin or a line removes just that one (in or out of the mode); the rest are numbered again
+                Marks.Remove(hit); for (int i = 0; i < Marks.Count; i++) Marks[i].n = i + 1;
+                ateRight = true; e.Use(); sv.Repaint(); Changed?.Invoke(); return;
+            }
+            if (e.type == EventType.MouseDown) ateRight = false;
+            if (Now == Mode.None) return;
+            Hint(sv);
             int id = GUIUtility.GetControlID(FocusType.Passive);
             if (e.type == EventType.Layout) HandleUtility.AddDefaultControl(id);   // our clicks, not selection
             if (e.type == EventType.KeyDown && e.keyCode == KeyCode.Escape || e.type == EventType.MouseDown && e.button == 1) { e.Use(); Begin(Mode.None); return; }
@@ -93,6 +97,41 @@ namespace FlexLab.Live
                 }
                 drawing = null; e.Use();
             }
+        }
+
+        /// The mark under the mouse: a pin's number badge or ball, or a sketch line (within a few pixels).
+        static Mark Under(Vector2 mouse)
+        {
+            for (int k = Marks.Count - 1; k >= 0; k--)
+            {
+                var m = Marks[k];
+                if (!m.sketch)
+                {
+                    var top = m.pts[0] + Vector3.up * HandleUtility.GetHandleSize(m.pts[0]) * 0.4f;
+                    if (Vector2.Distance(HandleUtility.WorldToGUIPoint(top), mouse) < 13 || Vector2.Distance(HandleUtility.WorldToGUIPoint(m.pts[0]), mouse) < 10) return m;
+                    continue;
+                }
+                var pts = m.area ? m.pts.Append(m.pts[0]).ToList() : m.pts;
+                for (int i = 1; i < pts.Count; i++)
+                    if (HandleUtility.DistancePointLine(mouse, HandleUtility.WorldToGUIPoint(pts[i - 1]), HandleUtility.WorldToGUIPoint(pts[i])) < 7) return m;
+            }
+            return null;
+        }
+
+        /// While pinning or sketching: one small line at the top of the Scene view, there until Esc (not a big notification).
+        static void Hint(SceneView sv)
+        {
+            if (Event.current.type != EventType.Repaint) return;
+            FlexUI.Init();
+            var t = Now == Mode.Pin ? "Click to place pins  ·  right-click one to remove  ·  Esc to finish" : "Draw a path  ·  close the loop for an area  ·  right-click one to remove  ·  Esc to finish";
+            var st = FlexUI.S(12, Color.white, false, FontStyle.Normal, TextAnchor.MiddleLeft);
+            float w = st.CalcSize(new GUIContent(t)).x + 34, x = (sv.position.width - w) / 2;
+            Handles.BeginGUI();
+            var r = new Rect(x, 8, w, 26);
+            FlexUI.Box(r, new Color(0.1f, 0.1f, 0.1f, 0.82f), 13);
+            FlexUI.Box(new Rect(r.x + 11, r.y + 9, 8, 8), new Color(0.91f, 0.45f, 0.29f), 4);   // FlexLab accent, as the marks
+            GUI.Label(new Rect(r.x + 25, r.y, w - 25, r.height), t, st);
+            Handles.EndGUI();
         }
 
         static void Draw()

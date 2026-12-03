@@ -15,7 +15,7 @@ namespace FlexLab.Live
         float hostH = 230, joinH = 260;   // Team card heights, measured on the previous pass
         Vector2 scroll; float contentH = 600;
         static bool showTeam, showSettings, showLog;
-        string fbText = ""; bool fbErrors = true; System.Threading.Tasks.Task<string> fbSending; string fbResult = "";
+        string fbText = "", fbSent = ""; bool fbErrors = true; System.Threading.Tasks.Task<string> fbSending; string fbResult = "";
         readonly System.Collections.Generic.List<string> fbFiles = new();
         static string FeedbackDir => Path.Combine("Library", "FlexLabLive", "feedback");
 
@@ -300,9 +300,9 @@ namespace FlexLab.Live
             if (fbSending != null && fbSending.IsCompleted)
             {
                 fbResult = fbSending.IsFaulted ? "not sent: " + fbSending.Exception?.InnerException?.Message : fbSending.Result; fbSending = null;
+                if (!fbResult.StartsWith("sent") && fbText.Length == 0) fbText = fbSent;   // not sent: the text comes back to send again
                 if (fbResult.StartsWith("sent"))
                 {
-                    fbText = "";
                     // GitHub lets only its website attach files: open the new issue and show the files to drag into a comment
                     var m = System.Text.RegularExpressions.Regex.Match(fbResult, @"https://github\.com/\S+/issues/\d+");
                     if (fbFiles.Count > 0 && m.Success)
@@ -378,7 +378,11 @@ namespace FlexLab.Live
                 "Adds the errors from Unity's Console to the report");
             if (narrow) y += 34;
             var send = new Rect(card.xMax - 12 - 90, y + 1, 90, 28);
-            if (Pill(send, fbSending != null ? "Sending…" : "Send", true, "Goes straight to the FlexLab team") && fbSending == null && fbText.Trim().Length > 0) fbSending = FlexReport.SendFeedback(fbText, fbErrors, fbFiles.ToList());
+            if (Pill(send, fbSending != null ? "Sending…" : "Send", true, "Goes straight to the FlexLab team") && fbSending == null && fbText.Trim().Length > 0)
+            {
+                fbSent = fbText; fbSending = FlexReport.SendFeedback(fbText, fbErrors, fbFiles.ToList());
+                fbText = ""; GUIUtility.keyboardControl = 0;   // gone at once, not when GitHub answers (a focused field keeps drawing its old text)
+            }
             var plus = new Rect(send.x - 34, send.y, 28, 28);
             if (IconButton(plus, IconPlus, "Attach a screenshot or any file (or Ctrl/Cmd+V into the text)"))
             {
