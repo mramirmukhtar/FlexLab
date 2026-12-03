@@ -14,7 +14,7 @@ namespace FlexLab.Live
     public static class ScenePins
     {
         public enum Mode { None, Pin, Sketch }
-        public class Mark { public int n; public bool sketch, area; public List<Vector3> pts = new(); public string on; }
+        public class Mark { public int n; public bool sketch, area; public List<Vector3> pts = new(); public string on, name; }
         public static readonly List<Mark> Marks = new();
         public static Mode Now { get; private set; }
         public static event System.Action Changed;
@@ -34,10 +34,40 @@ namespace FlexLab.Live
             SceneView.RepaintAll(); Changed?.Invoke();
         }
         /// Remove one mark; the rest are numbered again.
-        public static void Remove(Mark m) { Marks.Remove(m); for (int i = 0; i < Marks.Count; i++) Marks[i].n = i + 1; SceneView.RepaintAll(); Changed?.Invoke(); }
+        public static void Remove(Mark m) { Marks.Remove(m); for (int i = 0; i < Marks.Count; i++) Marks[i].n = Base + i + 1; SceneView.RepaintAll(); Changed?.Invoke(); }
+        public static void Rename(Mark m, string name) { m.name = string.IsNullOrWhiteSpace(name) ? null : name.Trim().Replace("|", "/"); SceneView.RepaintAll(); Changed?.Invoke(); }
+
+        /// The highest mark number this chat already sent: numbers go on (pin 1 went with a message, the next is pin 2).
+        public static System.Func<int> Taken;
+        static int Base => Taken?.Invoke() ?? 0;
+
+        // a mark sent with a message is an attachment: "mark:kind|n|name|on|x,y,z;x,y,z…"
+        public static bool IsRef(string s) => s != null && s.StartsWith("mark:");
+        static string Kind(Mark m) => m.sketch ? m.area ? "area" : "path" : "pin";
+        static string V(Vector3 v) => string.Format(CultureInfo.InvariantCulture, "{0:0.##},{1:0.##},{2:0.##}", v.x, v.y, v.z);
+        public static string Ref(Mark m) => $"mark:{Kind(m)}|{m.n}|{m.name}|{(m.on ?? "").Replace("|", "/")}|" + string.Join(";", (m.sketch ? Resample(m.pts, 12) : m.pts.Take(1).ToList()).Select(V));
+        static string[] Parts(string r) { var f = r.Substring(5).Split('|'); return f.Length >= 5 ? f : null; }
+        /// The name in the text after "@": its own name, else "pin 3".
+        public static string Label(string r) { var f = Parts(r); return f == null ? r : f[2].Length > 0 ? f[2] : f[0] + " " + f[1]; }
+        public static Color TintOf(string r) { var f = Parts(r); return f == null ? Color.gray : Tint(new Mark { sketch = f[0] != "pin", area = f[0] == "area" }); }
+        public static string KindOf(string r) => Parts(r)?[0] ?? "pin";
+        public static Vector3 FirstPoint(string r)
+        {
+            var f = Parts(r); if (f == null) return Vector3.zero;
+            var c = f[4].Split(';')[0].Split(',').Select(x => float.Parse(x, CultureInfo.InvariantCulture)).ToArray();
+            return c.Length == 3 ? new Vector3(c[0], c[1], c[2]) : Vector3.zero;
+        }
+        /// One line for the agent: which mark, where (world coordinates), on what.
+        public static string Info(string r)
+        {
+            var f = Parts(r); if (f == null) return r;
+            var pts = string.Join(" ", f[4].Split(';').Select(p => "(" + p.Replace(",", ", ") + ")"));
+            var what = f[0] == "pin" ? "pin at " + pts : (f[0] == "area" ? "area (closed outline)" : "path") + " through " + pts;
+            return $"Scene mark @{Label(r)}{(f[2].Length > 0 ? $" ({f[0]} {f[1]})" : "")} the person placed: {what} (world coordinates){(f[3].Length > 0 ? $" on \"{f[3]}\"" : "")}";
+        }
         /// How the person names a mark in the chat: "pin 1", "path 2", "area 3".
         public static Color Tint(Mark m) => m.sketch ? m.area ? FlexUI.Hex("#5CB873") : FlexUI.Hex("#5C9CF5") : FlexUI.Hex("#E8734A");   // pin orange, path blue, area green
-        public static string Name(Mark m) => (m.sketch ? m.area ? "area " : "path " : "pin ") + m.n;
+        public static string Name(Mark m) => !string.IsNullOrEmpty(m.name) ? m.name : (m.sketch ? m.area ? "area " : "path " : "pin ") + m.n;
         public static void Clear() { Marks.Clear(); drawing = null; SceneView.RepaintAll(); Changed?.Invoke(); }
 
         /// For the request: what the person marked, in words an agent can use.
@@ -82,8 +112,8 @@ namespace FlexLab.Live
             if (e.type == EventType.MouseDown)
             {
                 if (!Hit(e.mousePosition, out var p, out var on)) return;
-                if (Now == Mode.Pin) { Marks.Add(new Mark { n = Marks.Count + 1, pts = { p }, on = on }); Changed?.Invoke(); }
-                else drawing = new Mark { n = Marks.Count + 1, sketch = true, pts = { p }, on = on };
+                if (Now == Mode.Pin) { Marks.Add(new Mark { n = Base + Marks.Count + 1, pts = { p }, on = on }); Changed?.Invoke(); }
+                else drawing = new Mark { n = Base + Marks.Count + 1, sketch = true, pts = { p }, on = on };
                 e.Use();
             }
             else if (e.type == EventType.MouseDrag && drawing != null)

@@ -933,7 +933,7 @@ namespace FlexLab.Live
             if (string.IsNullOrWhiteSpace(text) && files.Count == 0) return;
             chat ??= Current;
             if (Problem != null) { Add(chat, Kind.Error, Problem); return; }
-            files = files.Select(f => IsObjectRef(f) ? f : Keep(f)).ToList();   // what you send stays in the chat (and the agent reads the kept copy)
+            files = files.Select(f => IsObjectRef(f) || ScenePins.IsRef(f) ? f : Keep(f)).ToList();   // what you send stays in the chat (and the agent reads the kept copy)
             Add(chat, Kind.Me, text, files);
             AgentSuggest.NewTurn(chat.id);
             if (BusyIn(chat))
@@ -986,6 +986,7 @@ namespace FlexLab.Live
         }
         public static string AttachName(string a)
         {
+            if (ScenePins.IsRef(a)) return ScenePins.Label(a);
             if (!IsObjectRef(a)) { var t = a.TrimEnd('/', '\\'); return t.Substring(t.LastIndexOfAny(new[] { '/', '\\' }) + 1); }   // no Path call: Windows throws on odd characters
             var f = a.Substring(4).Split('|'); var pth = f[1].Split(new[] { "@@" }, StringSplitOptions.None)[0]; var name = pth.Substring(pth.LastIndexOf('/') + 1);
             return f.Length > 4 ? $"{f[4]} ({name})" : name;
@@ -993,6 +994,7 @@ namespace FlexLab.Live
         /// One line about an attachment — for the tooltip and for the agent.
         public static string AttachInfo(string a)
         {
+            if (ScenePins.IsRef(a)) return ScenePins.Info(a);
             if (!IsObjectRef(a)) return a.StartsWith("Assets/") || a.StartsWith("Packages/") ? AgentContext.AssetInfo(a) : a + (Directory.Exists(a) ? "  (folder)" : "");
             var f = a.Substring(4).Split('|');
             var pi = f[1].Split(new[] { "@@" }, StringSplitOptions.None); var path = pi[0]; var id = pi.Length > 1 ? pi[1] : null;
@@ -1105,7 +1107,7 @@ namespace FlexLab.Live
             args.Add("--settings"); args.Add(Cfg("settings", settings.ToString(Newtonsoft.Json.Formatting.None)));
             if (!string.IsNullOrEmpty(chat.session)) { args.Add("--resume"); args.Add(chat.session); if (chat.fork) { args.Add("--fork-session"); chat.fork = false; } }
             // attached files and folders outside the project: let the agent read them
-            foreach (var dir in files.Where(f => !IsObjectRef(f)).Select(f => Directory.Exists(f) ? f : Path.GetDirectoryName(f)).Where(d => !string.IsNullOrEmpty(d)).Distinct())
+            foreach (var dir in files.Where(f => !IsObjectRef(f) && !ScenePins.IsRef(f)).Select(f => Directory.Exists(f) ? f : Path.GetDirectoryName(f)).Where(d => !string.IsNullOrEmpty(d)).Distinct())
                 if (!Path.GetFullPath(dir).StartsWith(root + Path.DirectorySeparatorChar)) { args.Add("--add-dir"); args.Add(dir); }
             bool windows = Application.platform == RuntimePlatform.WindowsEditor;
             // Windows: backslashes before a closing quote are doubled (D:\ would otherwise eat the quote)
@@ -1179,7 +1181,7 @@ namespace FlexLab.Live
                     $"Unity right now: {(EditorApplication.isPlaying ? "IN PLAY (the game is running)" : "Edit mode (not in Play)")}, open scene " +
                     $"{(scene.path.Length > 0 ? scene.path : "(untitled)")}{(GitBranch != null ? ", git branch " + GitBranch : "")}{(scene.isDirty ? " — it has unsaved edits (save it with yours, then say what `git diff --stat` shows — without a path: .unity files can't be read)" : "")}.\n" +
                     (changed.Count > 0 ? "Project facts that changed since the last request:\n" + string.Join("\n", changed) + "\n\n" : "") +
-                    around + Board(chat) + ScenePins.Describe() + request;
+                    around + Board(chat) + request;
             }
             return
             "You are FlexLab AI, an AI agent working right from the open Unity editor of this game project. " +
@@ -1194,7 +1196,7 @@ namespace FlexLab.Live
                 "command line (e.g. Blender in the background: `/Applications/Blender.app/Contents/MacOS/Blender -b --python file.py`, export .fbx/.glb " +
                 "into Assets/…, then AssetDatabase.ImportAsset + place it with flexlab run) or through your MCP servers; use subagents for big parallel work.\n" : "") +
             "Finish in the language of the request: what changed and where, and what the check showed.\n\n" +
-            Board(chat) + ScenePins.Describe() + request;
+            Board(chat) + request;
         }
 
         /// "/name rest" typed in the chat — use that skill (or slash command) of the person's Claude Code for the rest.
@@ -2088,6 +2090,9 @@ namespace FlexLab.Live
             FlexUpdate.CheckSoon(); FlexUpdate.Changed += Repaint; LiveAgent.Changed += Repaint; LiveAgent.Opened += Opened; ScenePins.Changed += Repaint; FlexDictation.Changed += OnDictation; Selection.selectionChanged += SelectionChanged; wantsMouseMove = true; titleContent = new GUIContent(" FlexLab AI", TubeTab);
             if (!chatsOpenSet) { chatsOpen = SidebarOn; chatsOpenSet = true; }   // a window from before: the list as it was
         }
+        [InitializeOnLoadMethod] static void MarkNumbers() => ScenePins.Taken = () =>
+            LiveAgent.Current?.lines.SelectMany(l => l.files ?? new List<string>()).Where(ScenePins.IsRef)
+                .Select(f => int.TryParse(f.Substring(5).Split('|').ElementAtOrDefault(1), out var n) ? n : 0).DefaultIfEmpty(0).Max() ?? 0;
         void OnDisable() { FlexUpdate.Changed -= Repaint; LiveAgent.Changed -= Repaint; LiveAgent.Opened -= Opened; ScenePins.Changed -= Repaint; FlexDictation.Changed -= OnDictation; Selection.selectionChanged -= SelectionChanged; if (lastUsed == this) lastUsed = null; if (dictWindow == this) dictWindow = null; }
 
         /// Hierarchy / Scene / Project right-click → "Add to FlexLab AI": the selection goes into the message.
@@ -2826,7 +2831,7 @@ namespace FlexLab.Live
                             else
                             {
                                 Box(tile, hover, 7);
-                                var ir = new Rect(tile.x + 4, tile.y + 4, 18, 18); if (LiveAgent.IsObjectRef(f)) IconObject(ir, accent); else if (Directory.Exists(f)) IconFolder(ir, muted); else IconFile(ir, muted);
+                                var ir = new Rect(tile.x + 4, tile.y + 4, 18, 18); if (ScenePins.IsRef(f)) MarkIcon(ir, ScenePins.KindOf(f), ScenePins.TintOf(f)); else if (LiveAgent.IsObjectRef(f)) IconObject(ir, accent); else if (Directory.Exists(f)) IconFolder(ir, muted); else IconFile(ir, muted);
                                 GUI.Label(new Rect(tile.x + 6, tile.y + 26, w - 10, 18), Fit(nm, sChip, w - 10), sChip);
                             }
                             if (tex != null) Picture(tile, f);
@@ -4069,7 +4074,7 @@ namespace FlexLab.Live
         /// Attached things above the text: pictures as thumbnails, scene objects, files and folders as tiles; × removes.
         // the strip of attachments and Scene marks above the input: scrolls sideways (the wheel too); a tile dragged into the
         // text puts its name where it is dropped ("pin 1", "Airport DP")
-        Vector2 attScroll; string pressTile; Vector2 pressAt;
+        Vector2 attScroll; string pressTile; Vector2 pressAt; readonly Dictionary<string, ScenePins.Mark> markOf = new();
         void Attachments(Rect r)
         {
             var e = Event.current;
@@ -4094,6 +4099,7 @@ namespace FlexLab.Live
             foreach (var m in ScenePins.Marks.ToList())
             {
                 var name = ScenePins.Name(m); var title = char.ToUpper(name[0]) + name.Substring(1);
+                markOf["mark:" + name] = m;
                 var tint = ScenePins.Tint(m);
                 tiles.Add(("mark:" + name, "@" + name, Mathf.Max(64, sChip.CalcSize(new GUIContent(title)).x + 20), tile =>
                 {
@@ -4123,6 +4129,8 @@ namespace FlexLab.Live
                     if (GUI.Button(x0, GUIContent.none, GUIStyle.none)) { t.remove(); continue; }
                 }
                 // press, then: let go — show it (Hierarchy, Scene); move — drag it into the text
+                if (e.type == EventType.MouseDown && e.button == 0 && e.clickCount == 2 && tile.Contains(mouse) && markOf.TryGetValue(t.key, out var mk))
+                { pressTile = null; PopupWindow.Show(tile, new RenameMark(mk)); e.Use(); continue; }   // double-click: give it a name
                 if (e.type == EventType.MouseDown && e.button == 0 && tile.Contains(mouse)) { pressTile = t.key; pressAt = mouse; e.Use(); }
                 else if (pressTile == t.key && e.type == EventType.MouseDrag && (mouse - pressAt).magnitude > 4)
                 {
@@ -4296,8 +4304,10 @@ namespace FlexLab.Live
             return new DateTime(l.ticks).ToString("d MMM HH:mm", System.Globalization.CultureInfo.InvariantCulture);
         }
 
+        static void MarkIcon(Rect r, string kind, Color c) { if (kind == "pin") IconPin(r, c); else if (kind == "area") IconArea(r, c); else IconPath(r, c); }
         static void Reveal(string a)
         {
+            if (ScenePins.IsRef(a)) { var sv = SceneView.lastActiveSceneView; if (sv) { sv.LookAt(ScenePins.FirstPoint(a)); sv.Focus(); } return; }
             if (LiveAgent.IsObjectRef(a))
             {
                 var f = a.Substring(4).Split('|'); var pi = f[1].Split(new[] { "@@" }, StringSplitOptions.None);
@@ -4400,10 +4410,11 @@ namespace FlexLab.Live
         {
             // Groq: the words come only after the recording ends — stop it, wait for the text, then send everything
             if (FlexDictation.Active && FlexDictation.Batch) { sendAfterDictation = true; FlexDictation.Stop(); return; }
-            var t = input.Trim(); if (t.Length == 0 && attach.Count == 0) return;
+            var t = input.Trim(); if (t.Length == 0 && attach.Count == 0 && ScenePins.Marks.Count == 0) return;
             if (FlexDictation.Active) { dropDictation = true; FlexDictation.Stop(); }   // send right away, dictation goes off
             if (!LiveAgent.OnBranch(Chat) && !LiveAgent.BusyIn(Chat)) return;   // another branch's chat: read only
-            LiveAgent.Ask(Chat, t, attach.ToList()); input = ""; attach.Clear(); stick = true;
+            LiveAgent.Ask(Chat, t, attach.Concat(ScenePins.Marks.Select(ScenePins.Ref)).ToList()); input = ""; attach.Clear(); stick = true;
+            ScenePins.Clear();   // the marks went with this message (its tiles); the next pin goes on from their numbers
             GUI.FocusControl(null); focusInput = true;   // so the field picks up the empty text
         }
 
@@ -4454,6 +4465,27 @@ namespace FlexLab.Live
 namespace FlexLab.Live
 {
     /// The permission mode picker of the chat, as in the Claude app: "Mode", each mode with a grey line under it, Auto marked Recommended, keys 1–5.
+    /// Double-click on a Scene mark's tile: its own name ("Spawn"), used as @Spawn in the text.
+    class RenameMark : PopupWindowContent
+    {
+        readonly ScenePins.Mark m; string text; bool focused;
+        public RenameMark(ScenePins.Mark m) { this.m = m; text = m.name ?? ""; }
+        public override Vector2 GetWindowSize() => new Vector2(200, 40);
+        public override void OnGUI(Rect r)
+        {
+            FlexUI.Init();
+            FlexUI.Box(r, FlexUI.bubble, 0); FlexUI.Frame(r, FlexUI.line, 0);
+            var e = Event.current;
+            if (e.type == EventType.KeyDown && (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter)) { ScenePins.Rename(m, text); editorWindow.Close(); GUIUtility.ExitGUI(); }
+            if (e.type == EventType.KeyDown && e.keyCode == KeyCode.Escape) { editorWindow.Close(); GUIUtility.ExitGUI(); }
+            GUI.SetNextControlName("markName");
+            text = EditorGUI.TextField(new Rect(8, 9, r.width - 16, 22), text);
+            if (!focused) { focused = true; EditorGUI.FocusTextInControl("markName"); }
+            if (text.Length == 0) GUI.Label(new Rect(12, 9, r.width - 24, 22), "Name  ·  Enter", FlexUI.S(12, FlexUI.faint, false, FontStyle.Normal, TextAnchor.MiddleLeft));
+        }
+        public override void OnClose() { if (text != (m.name ?? "")) ScenePins.Rename(m, text); }
+    }
+
     /// A small hover card in its own little window, beside a row of a popup (a popup can't draw outside itself).
     class HoverTip : EditorWindow
     {

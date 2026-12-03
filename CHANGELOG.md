@@ -1,5 +1,9 @@
 # What's new in FlexLab
 
+## 0.6.61 — 2026-12-03
+- Scene marks go with your message like attachments (a tile in the message) and leave the Scene after Send; the next pin goes on from their number (pin 2 after pin 1) within the chat.
+- Double-click a mark's tile to name it — then write @Spawn.
+
 ## 0.6.60 — 2026-12-03
 - Scene pins, paths and areas are tiles above the input, each kind with its own glyph and colour (pin orange, path blue, area green — in the Scene view too); ✕ removes one, a click shows it.
 - Drag any tile into your text: it becomes a link like @Floor, @Floor[1] or @pin 1, on a coloured pill, that points to exactly that object or mark.
