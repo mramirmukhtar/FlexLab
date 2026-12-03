@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.66 — 2026-12-03
+- Update pressed in Play no longer seems to do nothing: the bar says FlexLab updates when Play ends, and it updates then by itself.
+
 ## 0.6.65 — 2026-12-03
 - A narrow chat window no longer squeezes the input bar: buttons that don't fit hide (the model first); the mic and Send always stay.
 

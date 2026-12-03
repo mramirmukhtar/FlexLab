@@ -2212,8 +2212,8 @@ namespace FlexLab.Live
             {
                 var bar = new Rect(0, 0, W, 32);
                 Box(bar, new Color(accent.r, accent.g, accent.b, 0.16f), 0);
-                GUI.Label(new Rect(12, 7, W - 120, 18), FlexUpdate.Updating ? "Updating FlexLab…" : "FlexLab update", new GUIStyle(sSideTitle) { fontSize = 12 });
-                if (!FlexUpdate.Updating && Pill(new Rect(W - 96, 4, 86, 24), "Update", true)) FlexUpdate.Update();
+                GUI.Label(new Rect(12, 7, W - 120, 18), FlexUpdate.Updating ? "Updating FlexLab…" : FlexUpdate.AfterPlay ? "FlexLab updates when Play ends" : "FlexLab update", new GUIStyle(sSideTitle) { fontSize = 12 });
+                if (!FlexUpdate.Updating && !FlexUpdate.AfterPlay && Pill(new Rect(W - 96, 4, 86, 24), "Update", true)) FlexUpdate.Update();
                 GUI.BeginGroup(new Rect(0, 32, W, H - 32)); H -= 32;
                 try { Rest(W, H); } finally { GUI.EndGroup(); }
                 return;

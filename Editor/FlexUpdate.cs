@@ -34,7 +34,19 @@ namespace FlexLab.Live
         public static void CheckSoon() { if (EditorApplication.timeSinceStartup - lastCheck > 600) nextCheck = 0; }
 
         static readonly bool mac = Application.platform == RuntimePlatform.OSXEditor;   // read on the main thread
-        static FlexUpdate() { EditorApplication.update += Tick; }
+        static FlexUpdate()
+        {
+            EditorApplication.update += Tick;
+            // Update pressed in Play: it runs once Play is over (and nobody is typing in the chat)
+            EditorApplication.update += () =>
+            {
+                if (!AfterPlay || EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling || TypingHold.Holding) return;
+                SessionState.SetBool(AfterPlayKey, false); Update();
+            };
+        }
+        const string AfterPlayKey = "FlexLab.Live.UpdateAfterPlay";
+        /// Update was pressed in Play: it waits for Play to end.
+        public static bool AfterPlay => SessionState.GetBool(AfterPlayKey, false);
 
         /// "0.5.0 · a1b2c3d" — what is installed.
         public static string Installed
@@ -149,7 +161,7 @@ namespace FlexLab.Live
         {
             if (string.IsNullOrEmpty(url)) url = ManifestUrl();
             if (string.IsNullOrEmpty(url)) return;
-            if (EditorApplication.isPlaying) { Note = "leave Play to update"; Changed?.Invoke(); return; }
+            if (EditorApplication.isPlayingOrWillChangePlaymode) { SessionState.SetBool(AfterPlayKey, true); Note = "updates when Play ends"; Changed?.Invoke(); return; }
             Note = "updating…"; Updating = true; Changed?.Invoke();
             var req = Client.Add(url);
             EditorApplication.CallbackFunction wait = null;
