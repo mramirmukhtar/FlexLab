@@ -538,7 +538,7 @@ namespace FlexLab.Live
                 ["_meta"] = new JObject { ["anthropic/alwaysLoad"] = true },
                 ["description"] = "Run C# lines in the open Unity game (in Play) or editor, like `unity command flexlab run`: code just saved is applied first " +
                     "(outside Play it waits for Unity to compile the saved scripts and says how it went; no separate wait needed); " +
-                    "`yield return` waits (seconds of game time, Hot.Until, Hot.Step); Hot.* helpers. Returns the result text and the screenshots the check took, as images. " +
+                    "`yield return` waits (seconds of game time, Hot.Until, Hot.Step; a wait over ~3 s: Hot.Until(..., fast: true) / Hot.Wait(s, fast: true) runs 4x); Hot.* helpers. Returns the result text and the screenshots the check took, as images. " +
                     "Without code: `recheck:true` reruns the kept checks, `play:\"on\"|\"restart\"` enters or restarts Play (FlexLab leaves it by itself when your request ends), nothing else gives the last code edit's outcome (OK / ERROR with the compile errors / RESTART) and whether the game is in Play. " +
                     "Aim for 1–2 runs per task: read everything needed in one run, setup in Hot.Require rows (SETUP = fix the test), then Hot.Expect rows; a check with Hot.Expect in Play starts from the savepoint by itself (fresh:false to go on from the last run).",
                 ["inputSchema"] = new JObject

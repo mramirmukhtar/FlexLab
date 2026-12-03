@@ -374,7 +374,7 @@ namespace FlexLab.Live.Hot
             string code;
             try { code = File.ReadAllText(RunFile); File.Delete(RunFile); } catch { return; }
             bool fresh = nextFresh; runName = nextName; nextFresh = false; nextName = null;
-            runLog.Clear(); global::Hot.Out.Clear(); global::Hot.Checks.Clear(); global::Hot.PendingShots.Clear(); global::Hot.Shots.Clear(); global::Hot.VarsSet.Clear(); HotFields.NewFrame(); runFrame0 = Time.frameCount;
+            runLog.Clear(); global::Hot.Out.Clear(); global::Hot.Checks.Clear(); global::Hot.PendingShots.Clear(); global::Hot.Shots.Clear(); global::Hot.VarsSet.Clear(); HotFields.NewFrame(); runFrame0 = Time.frameCount; global::Hot.FastGame = global::Hot.FastReal = 0; fastSlowAt = -1;
             runHead = "";
             if (fresh)
             {
@@ -675,11 +675,13 @@ namespace FlexLab.Live.Hot
             {
                 bool ok = false;
                 try { ok = u.Cond(); } catch (Exception e) { global::Hot.Out.Add("until: condition threw " + e.GetType().Name + ": " + e.Message); ok = false; waitToken = null; global::Hot.Ok = false; return true; }
-                var el = EditorApplication.timeSinceStartup - waitStarted;
+                bool gameClock = untilGame0 >= 0 && EditorApplication.isPlaying;   // a fast wait counts game time
+                var el = gameClock ? Time.timeAsDouble - untilGame0 : EditorApplication.timeSinceStartup - waitStarted;
                 if (ok || el > u.Timeout)
                 {
                     global::Hot.Ok = ok;
-                    global::Hot.Out.Add(ok ? $"until: {u.What ?? "condition"} — yes, after {el:F2} s ({Time.frameCount - untilFrame0} frames)" : $"until: {u.What ?? "condition"} — NOT reached in {u.Timeout:0.##} s ({Time.frameCount - untilFrame0} frames)");
+                    var how = gameClock ? $" of game time at {(global::Hot.WaitFastX):0.#}x" : "";
+                    global::Hot.Out.Add(ok ? $"until: {u.What ?? "condition"} — yes, after {el:F2} s{how} ({Time.frameCount - untilFrame0} frames)" : $"until: {u.What ?? "condition"} — NOT reached in {u.Timeout:0.##} s{how} ({Time.frameCount - untilFrame0} frames)");
                     waitToken = null; return true;
                 }
                 return false;
@@ -699,13 +701,23 @@ namespace FlexLab.Live.Hot
             return true;
         }
         static int untilFrame0;
+        static double untilGame0 = -1, fastSlowAt = -1;   // a fast Until's game-time start; a fast seconds wait goes back to 1x for its last second
+        static float FastX()
+        {   // 4x, or 2x on a slow editor: at 15 fps and 4x one frame is a quarter of a game second
+            int fr = Time.frameCount - runFrame0; double s = EditorApplication.timeSinceStartup - runStarted;
+            // a check's first frames (Play just entered, a savepoint just restored) are long: then the whole Play's average, if there is one
+            double fps = fr > 10 && s > 0.3 ? fr / s : Time.unscaledTime > 3 ? Time.frameCount / Time.unscaledTime : 60;
+            return fps < 20 ? 2f : 4f;
+        }
 
         static void StepRun()
         {
+            if (fastSlowAt >= 0 && Time.timeAsDouble >= fastSlowAt) { global::Hot.WaitFastOff(); fastSlowAt = -1; }
             if (waitToken != null && !StepWaitDone()) return;
             // a wait in seconds is game time while the game runs (a slow frame doesn't make "1 s" shorter in the game), capped in real time
-            if (runWaitGame >= 0) { if (Time.time < runWaitGame && EditorApplication.isPlaying && EditorApplication.timeSinceStartup < runWaitUntil) return; runWaitGame = -1; }
+            if (runWaitGame >= 0) { if (Time.time < runWaitGame && EditorApplication.isPlaying && EditorApplication.timeSinceStartup < runWaitUntil) return; runWaitGame = -1; runWaitUntil = 0; }   // done: its real-time cap must not hold up a later Until or Step
             else if (EditorApplication.timeSinceStartup < runWaitUntil) return;
+            global::Hot.WaitFastOff(); fastSlowAt = -1; untilGame0 = -1;   // the wait is over: what follows runs at 1x
             if (EditorApplication.timeSinceStartup - runStarted > 120) { running = null; waitToken = null; WriteRun("ERROR", "check ran longer than 120 s — stopped it"); return; }
             global::Hot.World.Frame();
             Application.logMessageReceived += RunLog; ConsoleWatch.InCheck = true;
@@ -717,13 +729,15 @@ namespace FlexLab.Live.Hot
                 {
                     waitToken = c; waitStarted = EditorApplication.timeSinceStartup; untilFrame0 = Time.frameCount;
                     if (c is global::Hot.StepWait sw) { pausedAtStep = EditorApplication.isPaused; stepsLeft = Time.frameCount + sw.Frames; EditorApplication.isPaused = false; }
+                    if (c is global::Hot.UntilWait uw && uw.Fast && global::Hot.WaitFastOn(FastX())) untilGame0 = Time.timeAsDouble;
                     return;
                 }
-                double wait = c is float f ? f : c is double d ? d : c is int i ? i : 0;
+                double wait = c is float f ? f : c is double d ? d : c is int i ? i : c is global::Hot.SecondsWait sec ? sec.Seconds : 0;
                 if (c is WaitForSeconds w) wait = (float)typeof(WaitForSeconds).GetField("m_Seconds", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(w);
                 bool gameTime = wait > 0 && EditorApplication.isPlaying && !EditorApplication.isPaused;
                 runWaitGame = gameTime ? Time.time + (float)wait : -1;
                 runWaitUntil = EditorApplication.timeSinceStartup + (gameTime ? wait * 4 + 2 : wait);
+                if (gameTime && wait > 1.5 && c is global::Hot.SecondsWait { Fast: true } && global::Hot.WaitFastOn(FastX())) fastSlowAt = Time.timeAsDouble + wait - 1;
                 if (c is string shot && global::Hot.Shots.Contains(shot)) { if (!File.Exists(shot)) { waitToken = shot; waitStarted = EditorApplication.timeSinceStartup; } }
                 else if (c is string str) global::Hot.Out.Add(str);
             }
@@ -811,7 +825,7 @@ namespace FlexLab.Live.Hot
         static void WriteRun(string kind, string text)
         {
             fastWas = global::Hot.FastNow ?? fastWas;
-            global::Hot.ResetTime();   // Hot.Fast / Hot.Fixed last only for their check
+            global::Hot.ResetTime(); fastSlowAt = -1; untilGame0 = -1;   // Hot.Fast / Hot.Fixed last only for their check
             // A screenshot with UI is written at the end of the frame — wait for the files (up to 3 s).
             if (global::Hot.PendingShots.Any(p => !File.Exists(p)) && EditorApplication.timeSinceStartup - runStarted < 60)
             {
@@ -831,7 +845,8 @@ namespace FlexLab.Live.Hot
                 (still && EditorApplication.isPaused ? " — the game is paused (Unity's Pause button): no game time ran; Hot.Resume() continues it"
                  : still ? " — WARNING: the game is frozen (no frames ran), result is unreliable" : "") +
                 (fastWas is float fx ? $" — ran at {fx:0.#}x game speed (Hot.Fast): a FAIL here may come from the speed, check it again without" : "") +
-                (frames > 20 && secs > 0.5 && frames / secs < 20 && fastWas == null ? $" — the editor ran at {frames / secs:0} fps: per-frame values (speed, distance per frame) are coarse; for them Hot.Fixed() steps physics evenly" : "") + "\n");
+                (fastWas == null && global::Hot.FastReal > 0 ? $" — ran at {(global::Hot.WaitFastX):0.#}x game speed in its fast waits (Hot.Fast): {(global::Hot.FastGame):0.#} s of game time in {(global::Hot.FastReal):0.#} s; everything else, Expect lines included, at 1x" : "") +
+                (frames > 20 && secs > 0.5 && frames / secs < 20 && fastWas == null && global::Hot.FastReal == 0 ? $" — the editor ran at {frames / secs:0} fps: per-frame values (speed, distance per frame) are coarse; for them Hot.Fixed() steps physics evenly" : "") + "\n");
             fastWas = null;
             var kept = HotKeep.TakeReceipt();   // what the last Play's end saved (Hot.Keep)
             if (kept.Length > 0) sb.AppendLine(kept);

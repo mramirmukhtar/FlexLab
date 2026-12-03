@@ -1,5 +1,9 @@
 # What's new in FlexLab
 
+## 0.6.69 — 2026-12-04
+- Faster checks: long waits can run at 4x (`Hot.Until(..., fast: true)`, `Hot.Wait(s, fast: true)`), while the lines that judge always run at normal speed.
+- A wait for a condition right after a timed wait no longer stalls the check.
+
 ## 0.6.68 — 2026-12-04
 - A check that fails at fast game speed (`Hot.Fast`) is run again at normal speed by itself, so the speed no longer gives false fails.
 

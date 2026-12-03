@@ -555,7 +555,10 @@ public static class Hot
 
     /// Wait until the condition is true (no longer than timeout seconds): yield return Hot.Until(() => gun.Ammo < 30, 3);
     /// Afterwards Hot.Ok tells whether it came true. The result gets an "until: …" line.
-    public static object Until(System.Func<bool> condition, float timeout = 5, string what = null) => new UntilWait { Cond = condition, Timeout = timeout, What = what };
+    /// fast: true — the wait runs at 4x game speed (2x on a slow editor), the timeout counts game time; 1x again the moment it ends.
+    public static object Until(System.Func<bool> condition, float timeout = 5, string what = null, bool fast = false) => new UntilWait { Cond = condition, Timeout = timeout, What = what, Fast = fast };
+    /// Wait seconds of game time: yield return Hot.Wait(20, fast: true) — at 4x (2x on a slow editor), the last second at 1x.
+    public static object Wait(float seconds, bool fast = false) => new SecondsWait { Seconds = seconds, Fast = fast };
     public static bool Ok { get; internal set; }
 
     /// Exactly n game frames, then the check goes on: yield return Hot.Step(5); the game keeps running (a paused game stays paused after them).
@@ -577,11 +580,30 @@ public static class Hot
     internal static float? FastNow => timeWas != null ? Time.timeScale : null;
     internal static void ResetTime()
     {
+        WaitFastOff();
         if (timeWas is float t) { if (Application.isPlaying) Time.timeScale = t; timeWas = null; }
         if (captureWas is float c) { Time.captureDeltaTime = c; captureWas = null; }
     }
 
-    internal sealed class UntilWait { public System.Func<bool> Cond; public float Timeout; public string What; }
+    internal sealed class UntilWait { public System.Func<bool> Cond; public float Timeout; public string What; public bool Fast; }
+    internal sealed class SecondsWait { public float Seconds; public bool Fast; }
+
+    // a wait with fast: true — only the wait runs fast, never the lines that judge
+    static float? waitFastWas; static double fastGame0, fastReal0;
+    internal static float WaitFastX; internal static double FastGame, FastReal;
+    internal static bool WaitFasting => waitFastWas != null;
+    internal static bool WaitFastOn(float x)
+    {
+        if (NoFast || timeWas != null || captureWas != null || waitFastWas != null || !Application.isPlaying || UnityEditor.EditorApplication.isPaused) return false;
+        waitFastWas = Time.timeScale; Time.timeScale = x; WaitFastX = x; fastGame0 = Time.timeAsDouble; fastReal0 = UnityEditor.EditorApplication.timeSinceStartup;
+        return true;
+    }
+    internal static void WaitFastOff()
+    {
+        if (!(waitFastWas is float t)) return;
+        if (Application.isPlaying) { Time.timeScale = t; FastGame += Time.timeAsDouble - fastGame0; }
+        FastReal += UnityEditor.EditorApplication.timeSinceStartup - fastReal0; waitFastWas = null;
+    }
     internal sealed class StepWait { public int Frames; }
 
     internal static readonly List<string> Out = new();

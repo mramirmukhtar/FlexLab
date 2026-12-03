@@ -77,8 +77,11 @@ topic (read only the topic you need).
   - `yield return Hot.Trace(() => value, 2);` (a wait) — min, max, period over 2 s; a position: speeds, jumps;
     `Hot.Trace(items, x => value, 2)` — each item's, numbers in `Hot.Traced`.
   - Waits: `yield return 0.3f;` (game time) · `yield return Hot.Until(() => cond, 3);` · `yield return Hot.Step(5)` (frames).
-  - `Hot.Fast(4)` first in a check that waits more than ~10 s of game time (a flight, a timer, a long walk): the game runs 4× faster,
-    set back when the check ends (only to skip waiting: not for input feel, collisions/hits, unscaled-time UI, network, or a game that sets timeScale; a FAIL seen under Fast — rerun without it). `Hot.Fixed()` — exactly 1/60 s per frame: repeatable numbers on a slow editor.
+  - **A wait over ~3 s of game time gets `fast: true`** — `yield return Hot.Until(() => cond, 60, fast: true);` · `yield return Hot.Wait(20, fast: true);`
+    (a flight to a place, a timer, an NPC to arrive or call): only the wait runs 4× (2× on a slow editor), the timeout is game time, the
+    last second and every line after it run at 1×, so what you judge is judged at normal speed; a FAIL is rerun at 1× by FlexLab itself.
+    Not when the way there is what you check (a Trace, hits or collisions during the wait), not for unscaled-time UI or a game that sets timeScale.
+  - `Hot.Fast(4)` — the whole check 4× faster (rarely needed now: prefer fast waits); set back when the check ends. `Hot.Fixed()` — exactly 1/60 s per frame: repeatable numbers on a slow editor.
   - `Hot.Look()` — what the game camera sees, as text: objects on screen biggest first, where on screen, distance, what hides them,
     material (`Hot.Look("scene")` — the person's Scene view). **Numbers first, pixels last:** visible / where / overlap / position →
     `Hot.Look()`, `Hot.UI()`, `Hot.Expect`; a screenshot only for how it looks (materials, light, effects, UI style).
