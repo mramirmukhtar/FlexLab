@@ -1,5 +1,11 @@
 # What's new in FlexLab
 
+## 0.6.67 — 2026-12-03
+- Fewer, sharper checks in the game: only real checks show as "Checked" (reading the game is "Looked", scene edits "Changed").
+- A check starts from a clean scene by itself, so leftovers of earlier runs don't fail it.
+- `Hot.Require` for a check's setup: when the setup isn't met it says SETUP instead of a false fail.
+- A guessed name in a check gets the game's real names right away.
+
 ## 0.6.66 — 2026-12-03
 - Update pressed in Play no longer seems to do nothing: the bar says FlexLab updates when Play ends, and it updates then by itself.
 

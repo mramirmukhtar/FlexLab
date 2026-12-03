@@ -539,7 +539,8 @@ namespace FlexLab.Live
                 ["description"] = "Run C# lines in the open Unity game (in Play) or editor, like `unity command flexlab run`: code just saved is applied first " +
                     "(outside Play it waits for Unity to compile the saved scripts and says how it went; no separate wait needed); " +
                     "`yield return` waits (seconds of game time, Hot.Until, Hot.Step); Hot.* helpers. Returns the result text and the screenshots the check took, as images. " +
-                    "Without code: `recheck:true` reruns the kept checks, `play:\"on\"|\"restart\"` enters or restarts Play (FlexLab leaves it by itself when your request ends), nothing else gives the last code edit's outcome (OK / ERROR with the compile errors / RESTART) and whether the game is in Play.",
+                    "Without code: `recheck:true` reruns the kept checks, `play:\"on\"|\"restart\"` enters or restarts Play (FlexLab leaves it by itself when your request ends), nothing else gives the last code edit's outcome (OK / ERROR with the compile errors / RESTART) and whether the game is in Play. " +
+                    "Aim for 1–2 runs per task: read everything needed in one run, setup in Hot.Require rows (SETUP = fix the test), then Hot.Expect rows; a check with Hot.Expect in Play starts from the savepoint by itself (fresh:false to go on from the last run).",
                 ["inputSchema"] = new JObject
                 {
                     ["type"] = "object",
@@ -547,7 +548,7 @@ namespace FlexLab.Live
                     {
                         ["code"] = new JObject { ["type"] = "string", ["description"] = "C# lines, like a method body" },
                         ["file"] = new JObject { ["type"] = "string", ["description"] = "or a path to a file with these lines" },
-                        ["fresh"] = new JObject { ["type"] = "boolean", ["description"] = "put the scene back to the savepoint (Hot.Save) before running; the first fresh run takes the savepoint" },
+                        ["fresh"] = new JObject { ["type"] = "boolean", ["description"] = "put the scene back to the savepoint (Hot.Save) before running; the first fresh run takes the savepoint. Default: on for a check with Hot.Expect in Play, off otherwise" },
                         ["name"] = new JObject { ["type"] = "string", ["description"] = "keep this check under a name for this Play, so `run {recheck:true}` can rerun it" },
                         ["patch"] = new JObject { ["type"] = "array", ["items"] = new JObject { ["type"] = "object", ["properties"] = new JObject { ["old"] = new JObject { ["type"] = "string" }, ["new"] = new JObject { ["type"] = "string" } } },
                             ["description"] = "instead of code: [{old, new}] exact text replacements applied to the last run's code (or to the check kept as `name`), then it runs — fix a small error without sending the whole check again; `old` must be found once" },
@@ -764,7 +765,10 @@ namespace FlexLab.Live
             var chatId = c0?.Request.QueryString["chat"];
             var scope = await Main(() => { var (rc, rq, rt) = LiveAgent.RequestOf(null, chatId); return RequestChanges.BeginRun(rq, rc, rt); });
             JObject res = null; string busy = null;
-            try { res = AgentCompile.WithNote(AgentCompile.WithNote(await RunCheck(code, (bool?)a["fresh"] ?? false, (string)a["name"]), note), postponed); }
+            // a check (Hot.Expect rows) in Play starts from the savepoint by default: what earlier runs left (a moved player, a broken engine,
+            // a crate on the car) doesn't fail it; fresh:false keeps that state on purpose
+            bool fresh = (bool?)a["fresh"] ?? (code != null && System.Text.RegularExpressions.Regex.IsMatch(code, @"\bHot\.Expect\(") && await Main(() => EditorApplication.isPlaying));
+            try { res = AgentCompile.WithNote(AgentCompile.WithNote(await RunCheck(code, fresh, (string)a["name"]), note), postponed); }
             finally { if (scope != null) busy = await Main(() => RequestChanges.EndRun(scope)); oneCheck.Release(); }
             return busy == null ? res : AgentCompile.WithNote(res, busy);
         }
@@ -822,7 +826,7 @@ namespace FlexLab.Live
                 { EditorApplication.isPaused = true; SessionState.SetBool(PausedKey, true); }
                 return true;
             });
-            check += await Main(() => HelperCards(code, check));
+            check += await Main(() => HelperCards(code, check) + NameHints(check));
             var text = edit + check.TrimEnd() + (string.IsNullOrWhiteSpace(checkName) ? ""
                                                                               : $"\nkept as '{checkName.Trim()}' — `run {{recheck:true}}` reruns it");
             // every row passes: say so plainly, and what counts as proof
@@ -860,6 +864,72 @@ namespace FlexLab.Live
                     : x is System.Reflection.PropertyInfo pi ? $"{T(pi.PropertyType)} Hot.{pi.Name}" : x is System.Reflection.FieldInfo fi ? $"{T(fi.FieldType)} Hot.{fi.Name}" : null)
                     .Where(x => x != null)).Distinct().Take(10).ToList();
                 return sigs.Count == 0 ? "" : "\nthe helpers on that line:\n  " + string.Join("\n  ", sigs) + "\n";
+            }
+            catch { return ""; }
+        }
+
+        /// A check that didn't compile because a name was guessed (no such member, type or name): the real names, so the next try compiles.
+        /// CS0117/CS1061 — the type's members closest to the wrong one; CS0103/CS0246 — types with that name and their namespace;
+        /// CS7036 — the method's real parameters.
+        static string NameHints(string result)
+        {
+            try
+            {
+                var R = System.Text.RegularExpressions.Regex.Matches(result, @"error CS(0117|1061|0103|0246|7036): ([^\n]+)");
+                if (R.Count == 0) return "";
+                var types = AppDomain.CurrentDomain.GetAssemblies().Where(a => !a.IsDynamic && !a.FullName.StartsWith("__hot"))
+                    .SelectMany(a => { try { return a.GetTypes(); } catch (System.Reflection.ReflectionTypeLoadException e) { return e.Types.Where(t => t != null).ToArray(); } catch { return new Type[0]; } })
+                    .Where(t => t.IsPublic || t.IsNestedPublic).ToList();
+                // the game's own code (not the engine, .NET or tools): what a guessed name most likely meant
+                bool Ours(Type t) { var n = t.Assembly.GetName().Name; return !(n.StartsWith("Unity") || n.StartsWith("System") || n.StartsWith("Microsoft") || n.StartsWith("Mono") || n.StartsWith("mscorlib") || n.StartsWith("netstandard") || n.StartsWith("nunit") || n.StartsWith("FlexLab") || n.StartsWith("Newtonsoft") || n.StartsWith("Bee.") || n.StartsWith("ExCSS")); }
+                const System.Reflection.BindingFlags All = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.FlattenHierarchy;
+                int Dist(string a, string b)
+                {
+                    a = a.ToLowerInvariant(); b = b.ToLowerInvariant();
+                    if (Math.Min(a.Length, b.Length) >= 3 && (a.Contains(b) || b.Contains(a))) return Math.Abs(a.Length - b.Length) / 4;
+                    var d = new int[a.Length + 1, b.Length + 1];
+                    for (int i = 0; i <= a.Length; i++) d[i, 0] = i; for (int j = 0; j <= b.Length; j++) d[0, j] = j;
+                    for (int i = 1; i <= a.Length; i++) for (int j = 1; j <= b.Length; j++) d[i, j] = Math.Min(Math.Min(d[i - 1, j] + 1, d[i, j - 1] + 1), d[i - 1, j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1));
+                    return d[a.Length, b.Length];
+                }
+                string Member(System.Reflection.MemberInfo m) => m switch
+                {
+                    System.Reflection.MethodInfo mi => $"{mi.Name}({string.Join(", ", mi.GetParameters().Select(x => x.ParameterType.Name + " " + x.Name))})" + (mi.IsStatic ? " static" : ""),
+                    System.Reflection.PropertyInfo pi => $"{pi.Name} ({pi.PropertyType.Name})",
+                    System.Reflection.FieldInfo fi => $"{fi.Name} ({fi.FieldType.Name})" + (fi.IsStatic ? " static" : "") + (fi.IsPublic ? "" : " private"),
+                    _ => m.Name,
+                };
+                var outp = new System.Collections.Generic.List<string>();
+                foreach (System.Text.RegularExpressions.Match m in R)
+                {
+                    var code = m.Groups[1].Value; var msg = m.Groups[2].Value;
+                    var q = System.Text.RegularExpressions.Regex.Matches(msg, "'([^']+)'").Cast<System.Text.RegularExpressions.Match>().Select(x => x.Groups[1].Value).ToList();
+                    if ((code == "1061" || code == "0117") && q.Count >= 2)
+                    {
+                        var tn = q[0]; var want = q[1];
+                        var t = types.FirstOrDefault(x => x.FullName == tn) ?? types.FirstOrDefault(x => x.Name == tn.Split('.').Last());
+                        if (t == null) continue;
+                        // the type's own members and those of its game base classes first; the engine's only when it has none
+                        var own = new System.Collections.Generic.List<System.Reflection.MemberInfo>();
+                        for (var bt = t; bt != null && Ours(bt); bt = bt.BaseType) own.AddRange(bt.GetMembers(All | System.Reflection.BindingFlags.DeclaredOnly));
+                        var pool = own.Count > 0 ? own.ToArray() : t.GetMembers(All);
+                        var near = pool.Where(x => !x.Name.Contains("<") && !x.Name.StartsWith("get_") && !x.Name.StartsWith("set_") && !x.Name.StartsWith("add_") && !x.Name.StartsWith("remove_") && x.MemberType != System.Reflection.MemberTypes.Constructor)
+                            .GroupBy(x => x.Name).Select(g => g.First()).OrderBy(x => Dist(x.Name, want)).Take(6).Select(Member);
+                        outp.Add($"{t.Name} has no '{want}'; its closest members: " + string.Join(", ", near));
+                    }
+                    else if ((code == "0103" || code == "0246") && q.Count >= 1)
+                    {
+                        var want = q[0];
+                        var hits = types.Where(x => x.Name == want).Select(x => x.FullName).Distinct().Take(4).ToList();
+                        if (hits.Count == 0) hits = types.Where(x => Ours(x) && Dist(x.Name, want) <= 2).OrderBy(x => Dist(x.Name, want)).Select(x => x.FullName).Distinct().Take(4).ToList();
+                        if (hits.Count > 0) outp.Add($"'{want}': " + string.Join(", ", hits) + " — write the full name or the namespace");
+                    }
+                    else if (code == "7036" && q.Count >= 2)
+                    {   // "There is no argument given that corresponds to the required parameter 'x' of 'Type.Method(...)'"
+                        outp.Add("the method takes: " + q[1]);
+                    }
+                }
+                return outp.Count == 0 ? "" : "\nreal names:\n  " + string.Join("\n  ", outp.Distinct().Take(6)) + "\n";
             }
             catch { return ""; }
         }

@@ -56,10 +56,22 @@ topic (read only the topic you need).
   don't restart; it applies at their restart or when your request ends.
 - **When a number looks wrong**, first rule out your test's setup (player blocked or facing elsewhere, something else in the ray,
   a wait too short) before changing working code.
+- **Few checks, right the first time** (aim: 1–2 `run`s per task; every extra run costs the person minutes):
+  - Before writing it, take the real names from `api`/`inspect` — a guessed member or type wastes a run.
+  - Read everything you need in ONE run (or one `inspect`) that returns it all — not run after run of single reads.
+  - Put the check's setup in `Hot.Require` rows first (player in the seat, the object exists, the engine intact). A `SETUP` result
+    means the test wasn't ready: fix the setup, not the game.
+  - Thresholds come from the request. When it names none, the first run measures and returns the values; the check then uses them
+    with the request's intent — never a guessed "~2 m".
+  - A check with `Hot.Expect` in Play starts from the savepoint by itself (what earlier runs left doesn't leak in); `fresh:false` only
+    when it must go on from the previous run.
+  - After a FAIL, name the cause before the next run: the game (fix the code, then `patch`/`recheck` the same check), the setup (fix
+    it), or the check itself. Never rerun unchanged hoping for a pass.
 - In a check: `System`, `System.Linq`, `System.Collections.Generic`, `UnityEngine`, `UnityEditor` and the project's own types without
   their namespace are in scope; private and new members are accessible (`RangeBuilder.Mat("Red")`, no reflection).
   The helpers used most (all: `help check-helpers`):
   - `Hot.Expect("door opens", d.angle > 80, $"angle {d.angle:0}")` — one row per requirement; a stated number: `Hot.Expect("speed", v, 3)` (within 2%; a 4th argument 0.05 = 5%).
+  - `Hot.Require("player sits", seat.Occupied, $"at {p.position}")` — the setup; not met: the check stops with SETUP.
   - `Hot.Find("Level/Door")` (path or name, inactive too) · `Hot.Find<Door>()`.
   - `Hot.Hold("W"); yield return 1f; Hot.Release("W");` · `yield return Hot.Press("Space");` (`LeftMouse` too).
   - `yield return Hot.Trace(() => value, 2);` (a wait) — min, max, period over 2 s; a position: speeds, jumps;

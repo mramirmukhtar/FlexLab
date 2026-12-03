@@ -761,6 +761,7 @@ public static class Hot
         }
 
         /// The log for the result: about 10 lines, by time.
+        static readonly HashSet<string> usual = new();   // objects that jumped in an earlier check of this Play
         internal static string End()
         {
             if (!on) return "";
@@ -771,8 +772,11 @@ public static class Hot
             foreach (var kv in down) presses.Add((kv.Value, -1, kv.Key));   // held to the end
             var lines = new List<(float t, string s)>(events);
             string Span((int n, float a, float b, int fa, int fb) v) => v.n == 1 ? At(v.a, v.fa) : $"{v.a:0.00}–{v.b:0.00}s f{v.fa - f0}–{v.fb - f0}";
+            int usualN = 0;
             foreach (var g in jumps.GroupBy(j => j.who))
-            {   // the same object jumping again and again (a sound source moved to each footstep): one line
+            {
+                if (usual.Contains(g.Key)) { usualN++; continue; }   // jumps every check (escalator steps, footstep sounds): said once
+                usual.Add(g.Key);   // the same object jumping again and again (a sound source moved to each footstep): one line
                 var js = g.ToList(); var l = js[js.Count - 1];
                 lines.Add((js[0].t, js.Count == 1 ? $"{At(l.t, l.f)} {g.Key} jumped {l.what}"
                                                   : $"{js[0].t:0.00}–{l.t:0.00}s {g.Key} jumped {js.Count}×, the last at {At(l.t, l.f)}: {l.what}"));
@@ -783,6 +787,7 @@ public static class Hot
             var ins = presses.OrderBy(p => p.a).Select(p => $"{p.key}{(sim.Contains(p.key) ? "*" : "")} {p.a:0.00}–{(p.b < 0 ? "end" : p.b.ToString("0.00") + "s")}").ToList();
             if (mouseA >= 0) ins.Add($"mouse moved Δ({mouseSum.x:0}, {mouseSum.y:0}) {mouseA:0.00}–{mouseB:0.00}s");
             if (ins.Count > 0) lines.Add((presses.Count > 0 ? presses.Min(p => p.a) : mouseA, "input the game got: " + string.Join(", ", ins.Take(8)) + (ins.Count > 8 ? $", +{ins.Count - 8} more" : "") + (sim.Count > 0 ? " (* also sent by FlexLab)" : "")));
+            if (usualN > 0) lines.Add((0, $"{usualN} object{(usualN == 1 ? "" : "s")} jumped as in earlier checks (left out)"));
             if (lines.Count == 0) return $"world during the check ({frames} frames): nothing made or destroyed, no jumps, no falls, no input\n";
             var sorted = lines.OrderBy(l => l.t).Select(l => l.s).ToList();
             var sb = new System.Text.StringBuilder($"world during the check ({frames} frames; changes the check's own lines made are left out; s/f from its start):\n");
@@ -1174,6 +1179,10 @@ public static class Hot
     /// One requirement as a ✓/✗ row: Hot.Expect("door opens", door.angle > 80, $"angle {door.angle:0}"). The result starts with
     /// "Checks: 5/6 pass" and the rows, failed first. Returns ok.
     public static bool Expect(string name, bool ok, string detail = null) { Checks.Add((name, ok, detail)); return ok; }
+    /// The check's own setup, before any Expect: Hot.Require("player sits in the seat", seat.Occupied, $"at {p.position}"). When it
+    /// isn't met the check stops there and says SETUP — the game wasn't tested, so fix the test's setup, not the game's code.
+    public static void Require(string name, bool ok, string detail = null) { if (!ok) throw new SetupNotMet(name + (string.IsNullOrEmpty(detail) ? "" : " — " + detail)); }
+    public sealed class SetupNotMet : System.Exception { public SetupNotMet(string m) : base(m) { } }
     /// A stated number: passes within 2% of it (tolerance 0.05 = 5%); the row shows both. Hot.Expect("speed", rb.velocity.magnitude, 3)
     public static bool Expect(string name, double value, double expected, double tolerance = 0.02)
         => Expect(name, System.Math.Abs(value - expected) <= System.Math.Max(System.Math.Abs(expected) * tolerance, 1e-5), $"{value:0.###}, asked {expected:0.###} ±{tolerance * 100:0.##}%");

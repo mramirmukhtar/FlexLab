@@ -476,7 +476,7 @@ namespace FlexLab.Live.Hot
                 if (result is System.Collections.IEnumerator e) { running = e; runWaitUntil = 0; runWaitGame = -1; return; }
                 WriteRun("OK", Show(result));
             }
-            catch (Exception e) { WriteRun("ERROR", Exc(e)); }
+            catch (Exception e) { if (Setup(e) is string su) WriteRun("SETUP", su); else WriteRun("ERROR", Exc(e)); }
         }
 
         static object waitToken; static double waitStarted; static int stepsLeft, runFrame0;
@@ -727,7 +727,7 @@ namespace FlexLab.Live.Hot
                 if (c is string shot && global::Hot.Shots.Contains(shot)) { if (!File.Exists(shot)) { waitToken = shot; waitStarted = EditorApplication.timeSinceStartup; } }
                 else if (c is string str) global::Hot.Out.Add(str);
             }
-            catch (Exception e) { running = null; WriteRun("ERROR", Exc(e)); }
+            catch (Exception e) { running = null; if (Setup(e) is string su) WriteRun("SETUP", su); else WriteRun("ERROR", Exc(e)); }
             finally { Application.logMessageReceived -= RunLog; ConsoleWatch.InCheck = false; global::Hot.World.Absorb(); }
         }
 
@@ -786,6 +786,12 @@ namespace FlexLab.Live.Hot
 
         static void RunLog(string m, string st, LogType t) { if (!m.StartsWith("[hot]")) runLog.Add((t == LogType.Log ? "log: " : t + ": ") + m.Split('\n')[0]); }
 
+        /// A Hot.Require that wasn't met: the setup, not the game, needs fixing.
+        static string Setup(Exception e)
+        {
+            e = e is TargetInvocationException && e.InnerException != null ? e.InnerException : e;
+            return e is global::Hot.SetupNotMet ? "setup not met: " + e.Message + "\nThe game was NOT tested — none of the Expect rows ran. Fix the check's setup (where the player stands, what is spawned, what state comes first), not the game's code." : null;
+        }
         static string Exc(Exception e)
         {
             e = e is TargetInvocationException && e.InnerException != null ? e.InnerException : e;
@@ -824,7 +830,8 @@ namespace FlexLab.Live.Hot
             var sb = new StringBuilder($"{DateTime.Now:HH:mm:ss} {kind} check took {secs:F1} s, game frames: {frames}" +
                 (still && EditorApplication.isPaused ? " — the game is paused (Unity's Pause button): no game time ran; Hot.Resume() continues it"
                  : still ? " — WARNING: the game is frozen (no frames ran), result is unreliable" : "") +
-                (fastWas is float fx ? $" — ran at {fx:0.#}x game speed (Hot.Fast): a FAIL here may come from the speed, check it again without" : "") + "\n");
+                (fastWas is float fx ? $" — ran at {fx:0.#}x game speed (Hot.Fast): a FAIL here may come from the speed, check it again without" : "") +
+                (frames > 20 && secs > 0.5 && frames / secs < 20 && fastWas == null ? $" — the editor ran at {frames / secs:0} fps: per-frame values (speed, distance per frame) are coarse; for them Hot.Fixed() steps physics evenly" : "") + "\n");
             fastWas = null;
             var kept = HotKeep.TakeReceipt();   // what the last Play's end saved (Hot.Keep)
             if (kept.Length > 0) sb.AppendLine(kept);

@@ -1816,7 +1816,7 @@ namespace FlexLab.Live
                 case "LS": return "looks in the folder " + F("path");
                 case "TodoWrite": case "TaskCreate": case "TaskUpdate": return "updates the plan";
                 case "Task": case "Agent": return "gives a part to a helper agent: " + S("description");
-                case "mcp__flexlab__run": return "checks in the game";
+                case "mcp__flexlab__run": return LiveAgentWindow.RunTitle(input);
                 case "mcp__flexlab__status": return "checks how the last code change went";
                 case "WebFetch": return "reads a web page " + (Uri.TryCreate((string)input?["url"] ?? "", UriKind.Absolute, out var u) ? u.Host : "");
                 case "WebSearch": return "searches the web: " + S("query");
@@ -3300,7 +3300,7 @@ namespace FlexLab.Live
                 case "Edit": case "MultiEdit": case "Write": case "NotebookEdit": return "edit";
                 case "Bash": return t.Contains("checks in the game") ? "check" : "command";
                 case "Grep": case "Glob": case "LS": case "WebSearch": return "search";
-                case "mcp__flexlab__run": return "check";
+                case "mcp__flexlab__run": return t.StartsWith("checks") ? "check" : t.StartsWith("changes") ? "change" : "look";
                 case "Task": case "Agent": return "helper";
                 default: return "other";
             }
@@ -3326,12 +3326,30 @@ namespace FlexLab.Live
             if ((n = N("edit", true)) > 0) parts.Add($"edited {n} {Pl(n, "file")}");
             if ((n = N("command")) > 0) parts.Add($"ran {n} {Pl(n, "command")}");
             if ((n = N("search")) > 0) parts.Add(n == 1 ? "searched once" : $"searched {n} times");
+            if ((n = N("change")) > 0) parts.Add(n == 1 ? "changed the scene" : $"changed the scene {n} times");
+            if ((n = N("look")) > 0) parts.Add(n == 1 ? "looked at the game" : $"looked at the game {n} times");
             if ((n = N("check")) > 0) parts.Add(n == 1 ? "checked in the game" : $"checked in the game {n} times");
             if ((n = N("helper")) > 0) parts.Add($"used {n} {Pl(n, "helper")}");
             if ((n = N("other")) > 0) parts.Add($"used {n} {Pl(n, "tool")}");
             var all = b - a + 1;
             var sum = parts.Count > 0 ? string.Join(", ", parts) : $"{all} {Pl(all, "step")}";
             return char.ToUpperInvariant(sum[0]) + sum.Substring(1);
+        }
+
+        /// What a run call does, in the step's words: only one with Hot.Expect lines (or a recheck, or tests) is a check;
+        /// reading the game is a look, changing the scene or assets is a change, starting Play is just that.
+        internal static string RunTitle(JToken input)
+        {
+            var code = ((string)input?["code"] ?? "") + ((string)input?["file"] ?? "");
+            if ((bool?)input?["recheck"] == true) return "checks in the game again";
+            if (input?["tests"] != null) return "checks in the game: the project's tests";
+            if (code.Length == 0 && input?["patch"] != null) return "checks in the game";
+            var play = input?["play"]?.ToString();
+            if (code.Length == 0) return play == "restart" ? "restarts Play" : play == "off" ? "stops Play" : play is "on" or "True" ? "starts Play" : "looks at how the last code change went";
+            if (code.Contains("Expect(") || code.Contains("Require(")) return "checks in the game";
+            if (Regex.IsMatch(code, @"Undo\.|SetActive\(|AddComponent|DestroyImmediate|Instantiate|SaveScene|SaveAssets|CreateAsset|SetDirty|PrefabUtility|\.(position|localPosition|rotation|localScale|sharedMaterial|text|enabled)\s*=[^=]"))
+                return "changes the scene";
+            return Regex.IsMatch(code, @"yield\s+return") ? "plays the game to look" : "looks at the game";
         }
 
         /// A row's words and whether it failed (a saved check card: its first line, ✓ or ✗).
@@ -3408,7 +3426,7 @@ namespace FlexLab.Live
                 "looks" => "Looked", "checks" => "Checked", "gives" => "Gave", "uses" => "Used", "loads" => "Loaded", "asks" => "Asked",
                 "updates" => "Updated", "waits" => "Waited", "stops" => "Stopped", "deletes" => "Deleted", "moves" => "Moved", "copies" => "Copied",
                 "makes" => "Made", "marks" => "Marked", "prints" => "Printed", "processes" => "Processed", "opens" => "Opened", "takes" => "Took",
-                "restarts" => "Restarted", "undoes" => "Undid", "saves" => "Saved", "thinks" => "Thought",
+                "restarts" => "Restarted", "undoes" => "Undid", "plays" => "Played", "changes" => "Changed", "starts" => "Started", "saves" => "Saved", "thinks" => "Thought",
                 _ => char.ToUpperInvariant(v[0]) + v.Substring(1),
             };
             return past + m.Groups[2].Value;
@@ -3514,7 +3532,7 @@ namespace FlexLab.Live
                 string extra = null; int plus = 0, minus = 0;
                 if (diff != null) { plus = diff.Count(d => d.k == '+'); minus = diff.Count(d => d.k == '-'); }
                 else if (l.tool == "Bash" && !string.IsNullOrEmpty(l.detail) && !(l.text ?? "").StartsWith("checks")) extra = l.detail.TrimStart('$', ' ').Split('\n')[0];
-                else if (StepKind(l) == "check" && !string.IsNullOrEmpty(l.result)) extra = l.result.Split('\n').Select(x => x.Trim()).FirstOrDefault(x => x.Length > 0);   // what the check found
+                else if (StepKind(l) is "check" or "look" or "change" && !string.IsNullOrEmpty(l.result)) extra = l.result.Split('\n').Select(x => x.Trim()).FirstOrDefault(x => x.Length > 0);   // what the check found
                 float lw = Mathf.Min(ls.CalcSize(new GUIContent(label)).x, room);
                 var fl = Fit(label, ls, lw); GUI.Label(new Rect(x, row.y, lw, StepRow), new GUIContent(fl, fl != label ? label : ""), ls);   // a hint only when the name is cut
                 x += lw + 8;
