@@ -4235,7 +4235,6 @@ namespace FlexLab.Live
             bool pin = ScenePins.Now == ScenePins.Mode.Pin, sketch = ScenePins.Now == ScenePins.Mode.Sketch;
             PopupWindow.Show(r, new AttachPopup(new List<AttachPopup.Item>
             {
-                new("Screenshot", "Part of the screen", true, false, AreaShot),
                 new(sel.Count > 0 ? $"Selected objects ({sel.Count})" : "Selected objects",
                     sel.Count > 0 ? string.Join(", ", sel.Take(3).Select(g => g.name)) + (sel.Count > 3 ? "…" : "")
                                   : "Nothing selected",
@@ -4249,36 +4248,6 @@ namespace FlexLab.Live
                 new("File…", "Picture, document, model", true, false, () => { var f = EditorUtility.OpenFilePanel("Attach a file", "", ""); if (!string.IsNullOrEmpty(f)) AddFiles(new[] { f }); }),
                 new("Folder…", "A whole folder", true, false, () => { var f = EditorUtility.OpenFolderPanel("Attach a folder", "", ""); if (!string.IsNullOrEmpty(f)) AddFiles(new[] { f }); }),
             }));
-        }
-
-        /// Screenshot of any area of the screen (Unity, the game, a reference in the browser): macOS — the usual area capture,
-        /// Windows — the Snipping Tool; the picture comes into the message.
-        void AreaShot()
-        {
-            Directory.CreateDirectory(LiveAgent.AttachDir);
-            var path = Path.GetFullPath(Path.Combine(LiveAgent.AttachDir, $"shot-{DateTime.Now:HHmmss}.png"));
-            if (Application.platform == RuntimePlatform.OSXEditor)
-            {
-                var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("/usr/sbin/screencapture", $"-i -x \"{path}\"") { UseShellExecute = false });
-                EditorApplication.update += Wait;
-                void Wait() { if (p != null && !p.HasExited) return; EditorApplication.update -= Wait; if (File.Exists(path)) { AddFiles(new[] { path }); focusInput = true; Focus(); } }
-            }
-            else
-            {
-                // Windows: Snipping Tool puts the picture on the clipboard — wait until the clipboard changes (up to a minute)
-                var before = FlexSystem.ClipboardVersion();
-                Application.OpenURL("ms-screenclip:");
-                var t0 = EditorApplication.timeSinceStartup;
-                EditorApplication.update += Poll;
-                void Poll()
-                {
-                    if (EditorApplication.timeSinceStartup - t0 > 60) { EditorApplication.update -= Poll; return; }
-                    if (FlexSystem.ClipboardVersion() == before) return;
-                    EditorApplication.update -= Poll;
-                    var got = FlexSystem.ClipboardFiles(LiveAgent.AttachDir).Where(FlexSystem.IsImage).ToList();
-                    if (got.Count > 0) { AddFiles(got); focusInput = true; Focus(); }
-                }
-            }
         }
 
         bool Chip(ref float x, float y, string label, string tip, out Rect r)

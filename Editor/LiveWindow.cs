@@ -384,12 +384,9 @@ namespace FlexLab.Live
                 fbText = ""; GUIUtility.keyboardControl = 0;   // gone at once, not when GitHub answers (a focused field keeps drawing its old text)
             }
             var plus = new Rect(send.x - 34, send.y, 28, 28);
-            if (IconButton(plus, IconPlus, "Attach a screenshot or any file (or Ctrl/Cmd+V into the text)"))
-            {
-                var menu = new GenericMenu();
-                menu.AddItem(new GUIContent("Screenshot of an area"), false, () => FlexSystem.AreaShot(FeedbackDir, p => { fbFiles.Add(p); Repaint(); }));
-                menu.AddItem(new GUIContent("File…"), false, () => { var p = EditorUtility.OpenFilePanel("Attach a file", "", ""); if (!string.IsNullOrEmpty(p)) { fbFiles.Add(p); Repaint(); } });
-                menu.DropDown(plus);
+            if (IconButton(plus, IconPlus, null))
+            {   // a file; a picture goes in with Ctrl/Cmd+V
+                var p = EditorUtility.OpenFilePanel("Attach a file", "", ""); if (!string.IsNullOrEmpty(p)) { fbFiles.Add(p); Repaint(); }
             }
             y += 34;
             if (needGh)

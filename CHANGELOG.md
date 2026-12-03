@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.59 — 2026-12-03
+- No screenshot button (it captured the whole desktop): paste a picture with Cmd/Ctrl+V or drag it in — in FlexLab AI and in Report a problem.
+
 ## 0.6.58 — 2026-12-03
 - Much less text in FlexLab AI: short tooltips (or none), short menus, hints and statuses; the usage tip is just the percentages.
 - The recorder is the Black Box; its button is Replay (Last replay after Play).
