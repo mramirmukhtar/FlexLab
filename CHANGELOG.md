@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.62 — 2026-12-03
+- FlexLab AI agents left running after Unity crashed are closed by themselves (once a minute), so they no longer eat the computer's memory.
+
 ## 0.6.61 — 2026-12-03
 - Scene marks go with your message like attachments (a tile in the message) and leave the Scene after Send; the next pin goes on from their number (pin 2 after pin 1) within the chat.
 - Double-click a mark's tile to name it — then write @Spawn.

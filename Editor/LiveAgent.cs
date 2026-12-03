@@ -1136,7 +1136,7 @@ namespace FlexLab.Live
             try
             {
                 var p = Process.Start(psi);
-                run.pid = p.Id; Runs[chat.id] = run; SaveRuns();
+                run.pid = p.Id; Runs[chat.id] = run; SaveRuns(); NotePid(p.Id);
                 Hot.HotReload.KeepAwakeForAgent();
                 CleanOldRuns();
                 Changed?.Invoke();
@@ -1252,21 +1252,56 @@ namespace FlexLab.Live
         static void StopAll() { foreach (var r in Runs.Values.ToList()) Kill(r); Runs.Clear(); SaveRuns(); }
 
         // a chat's process and what it started (Claude Code and the input follower are children of the shell)
-        static void Kill(Run run)
+        static void Kill(Run run) { KillTree(run.pid); run.pid = 0; SaveRuns(); }
+        static void KillTree(int pid)
         {
+            if (pid <= 0) return;
             try
             {
                 var psi = Application.platform == RuntimePlatform.WindowsEditor
-                    ? new ProcessStartInfo("taskkill", $"/T /F /PID {run.pid}")
+                    ? new ProcessStartInfo("taskkill", $"/T /F /PID {pid}")
                     // its children and theirs (Claude Code runs in a subshell of the shell)
-                    : new ProcessStartInfo("/bin/sh", $"-c \"for c in $(/usr/bin/pgrep -P {run.pid}); do /usr/bin/pkill -TERM -P $c; done; /usr/bin/pkill -TERM -P {run.pid}\"");
+                    : new ProcessStartInfo("/bin/sh", $"-c \"for c in $(/usr/bin/pgrep -P {pid}); do /usr/bin/pkill -TERM -P $c; done; /usr/bin/pkill -TERM -P {pid}\"");
                 psi.UseShellExecute = false; psi.CreateNoWindow = true;
                 Process.Start(psi)?.WaitForExit(3000);
             }
             catch { }
-            try { Process.GetProcessById(run.pid).Kill(); } catch { }
-            run.pid = 0;
-            SaveRuns();
+            try { Process.GetProcessById(pid).Kill(); } catch { }
+        }
+
+        // Every agent FlexLab starts is noted with the Unity that started it. A crashed Unity, or a lost runs file (a Multiplayer Play Mode
+        // clone shares this Library), left them running for days, eating memory: once a minute, any noted agent that no live chat of
+        // this Unity holds, and whose own Unity is gone, is closed.
+        static string PidsFile => Path.Combine(Dir, "pids.txt");
+        static readonly int unityPid = Process.GetCurrentProcess().Id;
+        static double nextSweep;
+        static void NotePid(int pid) { try { File.AppendAllText(PidsFile, $"{pid} {unityPid}\n"); } catch { } }
+        static bool Running(int pid, params string[] names)
+        {
+            try { var p = Process.GetProcessById(pid); return !p.HasExited && (names.Length == 0 || names.Any(n => p.ProcessName.IndexOf(n, StringComparison.OrdinalIgnoreCase) >= 0)); }
+            catch { return false; }
+        }
+        static void Sweep()
+        {
+            if (EditorApplication.timeSinceStartup < nextSweep) return;
+            nextSweep = EditorApplication.timeSinceStartup + 60;
+            try
+            {
+                if (!File.Exists(PidsFile)) return;
+                var held = new HashSet<int>(Runs.Values.Select(r => r.pid));
+                var keep = new List<string>();
+                foreach (var line in File.ReadAllLines(PidsFile))
+                {
+                    var f = line.Split(' ');
+                    if (f.Length < 2 || !int.TryParse(f[0], out var pid) || !int.TryParse(f[1], out var owner)) continue;
+                    if (!Running(pid, "sh", "cmd", "claude")) continue;   // gone (or the number went to another program)
+                    bool ownerAlive = owner == unityPid || Running(owner, "Unity");
+                    if (held.Contains(pid) || owner != unityPid && ownerAlive) { keep.Add(line); continue; }   // a chat's, or another live Unity's
+                    KillTree(pid);
+                }
+                File.WriteAllLines(PidsFile, keep);
+            }
+            catch { }
         }
 
         const string ExitLine = "{\"type\":\"flexlab_exit\"}";   // written after Claude Code exits (see Start)
@@ -1400,6 +1435,7 @@ namespace FlexLab.Live
         static double nextTick;
         static void Tick()
         {
+            Sweep();
             ApplyInfo();
             if (Runs.Count == 0) return;
             var now = EditorApplication.timeSinceStartup;
