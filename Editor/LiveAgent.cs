@@ -3742,22 +3742,28 @@ namespace FlexLab.Live
             var textR = new Rect(box.x + 14, top + 2, box.width - 28, th);
             float rowY = textR.yMax + 6;
 
-            // left: attach, model, effort, in Play
-            float cx = box.x + 6;
-            var plus = new Rect(cx, rowY + 2, 26, 26);
-            if (IconButton(plus, IconPlus, null)) AttachMenu(plus);
-            cx += 30;
-            if (Chip(ref cx, rowY, LiveAgent.ModelTitle(LiveAgent.Model), null, out var mr)) ModelMenu(mr);
+            // left: attach, model, effort, access, context, in Play. A narrow window drops them, model first — send and the mic always stay.
             var eff = Array.IndexOf(LiveAgent.Efforts, LiveAgent.Effort); if (eff < 0) eff = 2;
-            if (Chip(ref cx, rowY, LiveAgent.EffortTitles[eff], null, out var er)) EffortMenu(er);
             var acc = Array.IndexOf(LiveAgent.Accesses, LiveAgent.Access);
-            if (Chip(ref cx, rowY, LiveAgent.AccessTitles[acc], null, out var ar)) AccessMenu(ar);
+            string modelT = LiveAgent.ModelTitle(LiveAgent.Model), effT = LiveAgent.EffortTitles[eff], accT = LiveAgent.AccessTitles[acc];
             // the model's window: from this chat's last run, else what Claude Code reported for this model before (no guess)
             int max = chat.ctxMax > 0 ? chat.ctxMax : EditorPrefs.GetInt("FlexLab.Live.CtxWindow." + LiveAgent.Model, 0);
-            if (chat.ctx > 0 && max > 0)
+            int pct = chat.ctx > 0 && max > 0 ? Mathf.Clamp(Mathf.RoundToInt(100f * chat.ctx / max), 0, 100) : -1;
+            var cs = new GUIStyle(sChip) { normal = { textColor = pct >= 80 ? errText : pct >= 60 ? accent : muted } };
+            float ChipW(string l) => sChip.CalcSize(new GUIContent(l)).x + 28;
+            float pctW = pct >= 0 ? cs.CalcSize(new GUIContent(pct + "%")).x + 16 : 0;
+            // widths in the order they go when there's no room: model, effort, access, Play, context, attach
+            var w = new[] { ChipW(modelT), ChipW(effT), ChipW(accT), EditorApplication.isPlaying ? 50f : 0, pctW, 30f };
+            var keep = new bool[w.Length]; for (int k = 0; k < w.Length; k++) keep[k] = w[k] > 0;
+            float room = box.xMax - 8 - 30 - 34 - 8 - (box.x + 6), used = w.Sum();
+            for (int k = 0; k < w.Length && used > room; k++) if (keep[k]) { keep[k] = false; used -= w[k]; }
+            float cx = box.x + 6;
+            if (keep[5]) { var plus = new Rect(cx, rowY + 2, 26, 26); if (IconButton(plus, IconPlus, null)) AttachMenu(plus); cx += 30; }
+            if (keep[0] && Chip(ref cx, rowY, modelT, null, out var mr)) ModelMenu(mr);
+            if (keep[1] && Chip(ref cx, rowY, effT, null, out var er)) EffortMenu(er);
+            if (keep[2] && Chip(ref cx, rowY, accT, null, out var ar)) AccessMenu(ar);
+            if (keep[4])
             {   // how full this chat is: past ~80% it gets slow and forgetful — a new chat (+) is better
-                int pct = Mathf.Clamp(Mathf.RoundToInt(100f * chat.ctx / max), 0, 100);
-                var cs = new GUIStyle(sChip) { normal = { textColor = pct >= 80 ? errText : pct >= 60 ? accent : muted } };
                 var ct = pct + "%";
                 float cw2 = cs.CalcSize(new GUIContent(ct)).x + 8;
                 if (GUI.Button(new Rect(cx + 4, rowY, cw2, 30), new GUIContent(ct), cs))
@@ -3772,7 +3778,7 @@ namespace FlexLab.Live
                 }
                 cx += cw2 + 4;
             }
-            if (EditorApplication.isPlaying)
+            if (keep[3])
             {
                 Box(new Rect(cx + 4, rowY + 12, 6, 6), green, 3);
                 GUI.Label(new Rect(cx + 15, rowY, 60, 30), new GUIContent("Play", "Live edits"), sChip);

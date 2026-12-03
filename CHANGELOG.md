@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.65 — 2026-12-03
+- A narrow chat window no longer squeezes the input bar: buttons that don't fit hide (the model first); the mic and Send always stay.
+
 ## 0.6.64 — 2026-12-03
 - Tasks stay pinned above the chat: the newest 6, older finished ones go off the top; click "Tasks" to see every task of the chat. They are no longer repeated inside the chat.
 - After FlexLab's end-of-request check the agent no longer repeats its answer or question, and keeps your language.
