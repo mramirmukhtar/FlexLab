@@ -1,5 +1,9 @@
 # What's new in FlexLab
 
+## 0.6.54 — 2026-12-03
+- The task list stays above the chat when you add a message while the agent works, and shows even with one task; the list under the answer and the changed files no longer vanish after such a message.
+- The agent tells you in a short line what it found, what it does now and what is left while it works.
+
 ## 0.6.53 — 2026-12-03
 - What you add while the agent works goes into its task list; a separate job goes to its own sub-chat, the same system stays with the agent, in order.
 - The task list is used for one bug or feature too, not only for several.

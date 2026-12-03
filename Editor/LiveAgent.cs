@@ -85,7 +85,7 @@ namespace FlexLab.Live
         {
             var chat = All.Values.FirstOrDefault(c => c.session == session && Runs.ContainsKey(c.id));
             if (chat == null) return null;
-            var lastMe = chat.lines.FindLastIndex(x => x.kind == Kind.Me && !x.queued);
+            var lastMe = chat.lines.FindLastIndex(x => x.kind == Kind.Me && !x.queued && !x.midRun);
             var plan = chat.lines.FindLastIndex(x => x.kind == Kind.Plan);
             if (plan < lastMe)
             {   // no task list for this request yet, though it's already editing: one reminder per request
@@ -110,7 +110,7 @@ namespace FlexLab.Live
         {
             var chat = All.Values.FirstOrDefault(c => c.session == session);
             if (chat == null) return null;
-            var lastMe = chat.lines.FindLastIndex(x => x.kind == Kind.Me && !x.queued);
+            var lastMe = chat.lines.FindLastIndex(x => x.kind == Kind.Me && !x.queued && !x.midRun);
             var plan = chat.lines.FindLastIndex(x => x.kind == Kind.Plan);
             if (plan <= lastMe) return null;
             var left = chat.lines[plan].text.Split('\n').Where(x => x.Length > 0 && !x.StartsWith("completed|")).Select(x => x.Substring(x.IndexOf('|') + 1)).ToList();
@@ -1504,7 +1504,7 @@ namespace FlexLab.Live
                             var todos = (b["input"]["todos"] ?? b["input"]["tasks"]) as JArray;
                             string Txt(JToken t) => ((string)t["text"] ?? ((string)t["status"] == "in_progress" ? (string)t["activeForm"] ?? (string)t["content"] : (string)t["content"]) ?? "").Replace("\n", " ").Trim();
                             var planText = string.Join("\n", todos.Select(t => (string)t["status"] + "|" + Txt(t)));
-                            var lastMe = chat.lines.FindLastIndex(x => x.kind == Kind.Me && !x.queued);
+                            var lastMe = chat.lines.FindLastIndex(x => x.kind == Kind.Me && !x.queued && !x.midRun);
                             var plan = chat.lines.FindLastIndex(x => x.kind == Kind.Plan);
                             var before = plan > lastMe ? chat.lines[plan].text.Split('\n').Where(x => x.StartsWith("completed|")).Select(x => x.Substring(10)).ToHashSet() : new HashSet<string>();
                             var mark = planMark.TryGetValue(chat.id, out var pm) && plan > lastMe ? pm : Math.Max(0, lastMe);
@@ -1638,7 +1638,7 @@ namespace FlexLab.Live
         /// After a request: the files it changed (since its checkpoint), each with its own revert.
         static void AddFiles(Chat chat)
         {
-            var me = chat.lines.FindLastIndex(x => x.kind == Kind.Me && !x.queued);
+            var me = chat.lines.FindLastIndex(x => x.kind == Kind.Me && !x.queued && !x.midRun);
             if (me < 0 || chat.lines[me].checkpoint == null || chat.lines.Skip(me).Any(x => x.kind == Kind.Files)) return;
             List<(string status, string path)> diff;
             try { diff = Autosave.Diff(chat.lines[me].checkpoint).Where(d => !d.path.Contains("/Library/") && !d.path.StartsWith("Library/")).ToList(); } catch { return; }
@@ -2589,18 +2589,18 @@ namespace FlexLab.Live
             GUI.EndScrollView();
         }
 
-        // ── the task list pinned above the chat while the agent works through several tasks: ✓ done · ● now · ○ next.
+        // ── the task list pinned above the chat while the agent works: ✓ done · ● now · ○ next.
         // It goes when the request ends (the list then shows under the answer); the header folds it. ──
         [SerializeField] bool tasksFolded;
         float Tasks(Rect r, LiveAgent.Chat chat, bool draw)
         {
             // only this request's list: one made before the last message belongs to an earlier request and stays in the chat only
             int pi = chat.lines.FindLastIndex(x => x.kind == LiveAgent.Kind.Plan);
-            if (pi < 0 || !LiveAgent.BusyIn(chat) || pi <= chat.lines.FindLastIndex(x => x.kind == LiveAgent.Kind.Me && !x.queued)) return 0;
+            if (pi < 0 || !LiveAgent.BusyIn(chat) || pi <= chat.lines.FindLastIndex(x => x.kind == LiveAgent.Kind.Me && !x.queued && !x.midRun)) return 0;
             var plan = chat.lines[pi];   // pinned only while it works; then the list is under the answer
             var items = plan.text.Split('\n').Select(x => { var k = x.IndexOf('|'); return (st: k > 0 ? x.Substring(0, k) : "", tx: k > 0 ? x.Substring(k + 1) : x); }).ToList();
             int done = items.Count(x => x.st == "completed");
-            if (items.Count < 2 || done == items.Count) return 0;
+            if (items.Count == 0 || done == items.Count) return 0;
             const float Row = 20, Head = 26; int shown = tasksFolded ? 0 : Mathf.Min(items.Count, 8);
             float h = Head + shown * Row + (shown > 0 ? 6 : 0);
             if (!draw) return h;
@@ -2671,7 +2671,7 @@ namespace FlexLab.Live
         /// A request's task list, when it has one, goes under its answer once it ends (right above "Done in …").
         static void PlanAtEnd(List<LiveAgent.Line> lines, int end, List<Block> blocks)
         {
-            int me = lines.FindLastIndex(end, x => x.kind == LiveAgent.Kind.Me && !x.queued);
+            int me = lines.FindLastIndex(end, x => x.kind == LiveAgent.Kind.Me && !x.queued && !x.midRun);
             int plan = lines.FindLastIndex(end, x => x.kind == LiveAgent.Kind.Plan);
             if (plan <= me) return;
             int n = lines[plan].text.Split('\n').Count(x => x.Length > 0);
