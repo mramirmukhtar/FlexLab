@@ -1,5 +1,9 @@
 # What's new in FlexLab
 
+## 0.6.64 — 2026-12-03
+- Tasks stay pinned above the chat: the newest 6, older finished ones go off the top; click "Tasks" to see every task of the chat. They are no longer repeated inside the chat.
+- After FlexLab's end-of-request check the agent no longer repeats its answer or question, and keeps your language.
+
 ## 0.6.63 — 2026-12-03
 - Type and dictate in the chat at any moment: while you write (and 5 s after, to press Send) Unity doesn't reload scripts, and FlexLab AI doesn't switch Play — they wait.
 - A link dropped into your text is followed by a space, with the cursor after it, so you keep typing.

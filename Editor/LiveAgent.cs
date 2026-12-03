@@ -2655,50 +2655,71 @@ namespace FlexLab.Live
 
         // ── the task list pinned above the chat while the agent works: ✓ done · ● now · ○ next.
         // It goes when the request ends (the list then shows under the answer); the header folds it. ──
-        [SerializeField] bool tasksFolded;
+        bool tasksAll; Vector2 tasksScroll;
+        /// Every task of the chat, pinned above it: the newest 6 (finished ones go off the top), a click on the head shows them all.
         float Tasks(Rect r, LiveAgent.Chat chat, bool draw)
         {
-            // only this request's list: one made before the last message belongs to an earlier request and stays in the chat only
-            int pi = chat.lines.FindLastIndex(x => x.kind == LiveAgent.Kind.Plan);
-            if (pi < 0 || !LiveAgent.BusyIn(chat) || pi <= chat.lines.FindLastIndex(x => x.kind == LiveAgent.Kind.Me && !x.queued && !x.midRun)) return 0;
-            var plan = chat.lines[pi];   // pinned only while it works; then the list is under the answer
-            var items = plan.text.Split('\n').Select(x => { var k = x.IndexOf('|'); return (st: k > 0 ? x.Substring(0, k) : "", tx: k > 0 ? x.Substring(k + 1) : x); }).ToList();
+            var items = new List<(string st, string tx, LiveAgent.Line plan)>();
+            int last = chat.lines.FindLastIndex(x => x.kind == LiveAgent.Kind.Plan);
+            bool working = last >= 0 && LiveAgent.BusyIn(chat) && last > chat.lines.FindLastIndex(x => x.kind == LiveAgent.Kind.Me && !x.queued && !x.midRun);
+            for (int i = 0; i < chat.lines.Count; i++)
+            {
+                var pl = chat.lines[i]; if (pl.kind != LiveAgent.Kind.Plan) continue;
+                foreach (var x in (pl.text ?? "").Split('\n'))
+                {
+                    if (x.Length == 0) continue;
+                    var k = x.IndexOf('|'); var st = k > 0 ? x.Substring(0, k) : ""; var tx = k > 0 ? x.Substring(k + 1) : x;
+                    if (st == "in_progress" && !(working && i == last)) st = "pending";   // only the request at work has a current task
+                    items.Add((st, tx, pl));
+                }
+            }
+            if (items.Count == 0) return 0;
             int done = items.Count(x => x.st == "completed");
-            if (items.Count == 0 || done == items.Count) return 0;
-            const float Row = 20, Head = 26; int shown = tasksFolded ? 0 : Mathf.Min(items.Count, 8);
-            float h = Head + shown * Row + (shown > 0 ? 6 : 0);
+            const float Row = 20, Head = 26; const int Few = 6;
+            int maxAll = Mathf.Max(Few, (int)((position.height * 0.45f - Head) / Row));
+            int shown = tasksAll ? Mathf.Min(items.Count, maxAll) : Mathf.Min(items.Count, Few);
+            float h = Head + shown * Row + 6;
             if (!draw) return h;
             r.height = h;
             Box(r, Color.Lerp(bg, hover, 0.6f), 8); Frame(r, line, 8);
             var head = new Rect(r.x, r.y, r.width, Head);
             var hs = new GUIStyle(sStep) { fontSize = 12, fontStyle = FontStyle.Bold, normal = { textColor = text } };
-            GUI.Label(new Rect(r.x + 10, r.y + 4, r.width - 20, 20), $"{(tasksFolded ? "▸" : "▾")}  Tasks  {done}/{items.Count}", hs);
-            var now = items.FirstOrDefault(x => x.st == "in_progress").tx;
-            if (tasksFolded && now != null)
+            bool more = items.Count > Few;
+            GUI.Label(new Rect(r.x + 10, r.y + 4, r.width - 20, 20), $"{(more ? tasksAll ? "▾  " : "▸  " : "")}Tasks  {done}/{items.Count}", hs);
+            if (more)
             {
-                var ns = new GUIStyle(sStep) { fontSize = 12, normal = { textColor = muted } };
-                GUI.Label(new Rect(r.x + 110, r.y + 4, r.width - 120, 20), Fit("● " + now, ns, r.width - 120), ns);
+                EditorGUIUtility.AddCursorRect(head, MouseCursor.Link);
+                if (Event.current.type == EventType.MouseDown && head.Contains(Event.current.mousePosition)) { tasksAll = !tasksAll; tasksScroll = new Vector2(0, 1e6f); Event.current.Use(); Repaint(); }
             }
-            if (Event.current.type == EventType.MouseDown && head.Contains(Event.current.mousePosition)) { tasksFolded = !tasksFolded; Event.current.Use(); Repaint(); }
-            // the rows: the current one in view (finished ones first go off the top when the list is longer than 8)
-            int cur = Mathf.Max(0, items.FindIndex(x => x.st != "completed"));
-            int from = Mathf.Clamp(cur - 2, 0, Mathf.Max(0, items.Count - shown));
-            float py = r.y + Head;
-            for (int i = from; i < from + shown; i++)
+            void RowAt(float py, float w, (string st, string tx, LiveAgent.Line plan) it)
             {
-                var (st, tx) = items[i]; bool d = st == "completed", n = st == "in_progress";
+                bool d = it.st == "completed", n = it.st == "in_progress";
                 var ps = new GUIStyle(sStep) { fontSize = 12, normal = { textColor = d ? faint : n ? text : muted } };
-                GUI.Label(new Rect(r.x + 10, py, 16, Row), d ? "✓" : n ? "●" : "○", new GUIStyle(ps) { normal = { textColor = d ? green : n ? accent : faint } });
-                var pf = d ? plan.proof?.FirstOrDefault(x => x.StartsWith(tx + "\u0001"))?.Split('\u0001')[1] : null;
+                GUI.Label(new Rect(10, py, 16, Row), d ? "✓" : n ? "●" : "○", new GUIStyle(ps) { normal = { textColor = d ? green : n ? accent : faint } });
+                var pf = d ? it.plan.proof?.FirstOrDefault(x => x.StartsWith(it.tx + "\u0001"))?.Split('\u0001')[1] : null;
                 float pw = 0;
                 if (pf != null)
                 {
                     var fs = new GUIStyle(sStep) { fontSize = 11, alignment = TextAnchor.MiddleRight, normal = { textColor = pf == "not checked" ? warn : faint } };
-                    pw = Mathf.Min(fs.CalcSize(new GUIContent(pf)).x + 8, r.width * 0.4f);
-                    GUI.Label(new Rect(r.xMax - 8 - pw, py, pw, Row), pf, fs);
+                    pw = Mathf.Min(fs.CalcSize(new GUIContent(pf)).x + 8, w * 0.4f);
+                    GUI.Label(new Rect(w - 8 - pw, py, pw, Row), pf, fs);
                 }
-                GUI.Label(new Rect(r.x + 28, py, r.width - 36 - pw, Row), Fit(tx, ps, r.width - 36 - pw), ps);
-                py += Row;
+                GUI.Label(new Rect(28, py, w - 36 - pw, Row), Fit(it.tx, ps, w - 36 - pw), ps);
+            }
+            var body = new Rect(r.x, r.y + Head, r.width, shown * Row);
+            if (tasksAll && items.Count > shown)
+            {   // all of them, scrolled to the newest
+                tasksScroll = GUI.BeginScrollView(body, tasksScroll, new Rect(0, 0, body.width - 16, items.Count * Row), false, false, GUIStyle.none, GUI.skin.verticalScrollbar);
+                for (int i = 0; i < items.Count; i++) RowAt(i * Row, body.width - 16, items[i]);
+                GUI.EndScrollView();
+            }
+            else
+            {   // the newest few, the current one in view: older ones go off the top
+                int cur = items.FindIndex(x => x.st != "completed"); if (cur < 0) cur = items.Count - 1;
+                int from = Mathf.Clamp(cur - 2, 0, Mathf.Max(0, items.Count - shown));
+                GUI.BeginGroup(body);
+                for (int i = 0; i < shown; i++) RowAt(i * Row, body.width, items[from + i]);
+                GUI.EndGroup();
             }
             return h;
         }
@@ -2732,15 +2753,6 @@ namespace FlexLab.Live
             }
         }
 
-        /// A request's task list, when it has one, goes under its answer once it ends (right above "Done in …").
-        static void PlanAtEnd(List<LiveAgent.Line> lines, int end, List<Block> blocks)
-        {
-            int me = lines.FindLastIndex(end, x => x.kind == LiveAgent.Kind.Me && !x.queued && !x.midRun);
-            int plan = lines.FindLastIndex(end, x => x.kind == LiveAgent.Kind.Plan);
-            if (plan <= me) return;
-            int n = lines[plan].text.Split('\n').Count(x => x.Length > 0);
-            if (n > 0) blocks.Add(new Block { type = B.Plan, a = plan, h = n * 20 + 14, gap = 10 });
-        }
         /// The request this line belongs to has ended ("Done in …" or Stopped before the next message).
         static bool TurnEnded(List<LiveAgent.Line> lines, int i)
         {
@@ -2792,14 +2804,12 @@ namespace FlexLab.Live
                         bool acts = !lines.Skip(i + 1).Take((nextMe < 0 ? lines.Count : nextMe) - i - 1).Any(x => x.kind == LiveAgent.Kind.Ai) && !(busyHere && nextMe < 0) && body.Length > 0;
                         blocks.Add(new Block { type = B.Ai, a = i, h = h + (acts ? 28 : 0), gap = 12, open = live, acts = acts }); break;
                     }
-                    case LiveAgent.Kind.Plan: continue;   // while it works the list is pinned above the chat; when the request ends it shows under the answer
+                    case LiveAgent.Kind.Plan: continue;   // every task list is pinned above the chat, not repeated in it
                     case LiveAgent.Kind.Error:
-                        if (Stopped(l)) PlanAtEnd(lines, i, blocks);
                         blocks.Add(Stopped(l) ? new Block { type = B.Done, a = i, h = 20, gap = 8 } : new Block { type = B.Error, a = i, h = TextH(l, sErr, cw - 40) + 36, gap = 10 }); break;
                     case LiveAgent.Kind.Files: continue;   // no changed-files card (like Claude Code: Rewind under the message instead)
                     default:
-                        if (Took.IsMatch(l.text ?? "")) PlanAtEnd(lines, i, blocks);
-                        else if ((l.text ?? "").StartsWith("Finished: ") && TurnEnded(lines, i)) continue;   // the finished request's list says it, with its ticks
+                        if ((l.text ?? "").StartsWith("Finished: ") && TurnEnded(lines, i)) continue;   // the pinned task list says it, with its ticks
                         blocks.Add(new Block { type = B.Done, a = i, h = 20, gap = 6 }); break;
                 }
             }

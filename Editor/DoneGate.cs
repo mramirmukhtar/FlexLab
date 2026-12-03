@@ -43,7 +43,7 @@ namespace FlexLab.Live
             notes = notes.Distinct().ToList();
             if (notes.Count == 0) return null;
             return "FlexLab checked what this request changed and found:\n" + string.Join("\n", notes.Take(12).Select(n => "- " + n)) + (notes.Count > 12 ? $"\n- … {notes.Count - 12} more" : "") +
-                "\nFix these before you finish (or, if one is really meant, say so in your answer).";
+                "\nFix these before you finish (or, if one is really meant, say so in your answer). Then reply in the language the person writes in, in a line or two about this fix only: your answer before this note, and any question in it, are already in the chat — don't repeat them (a question you asked stays open).";
         }
 
         // what was already broken when the request first touched a scene or prefab: request → path → notes
