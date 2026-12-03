@@ -1929,7 +1929,7 @@ namespace FlexLab.Live
         // ── Cmd/Ctrl+Z in the chat: like any chat app it undoes typing, not the scene. Unity's Edit ▸ Undo is a global shortcut;
         // one bound to this window wins while the window is in front. Outside the input it is Unity's Undo as usual. ──
         [SerializeField] List<string> undoText = new(), redoText = new();
-        string prevInput = ""; double lastTypeAt; bool inputFocusedNow;
+        string prevInput = ""; double lastTypeAt; bool inputFocusedNow; int caretAt = -1; string caretFor; bool ownFull;
         void NoteTyping()
         {
             if (input == prevInput) return;
@@ -2121,6 +2121,7 @@ namespace FlexLab.Live
             var e = Event.current;
             if ((e.type == EventType.MouseDown || e.type == EventType.KeyDown) && lastUsed != this) { lastUsed = this; LiveAgent.SetCurrent(Chat); }
             // files and folders dropped from Finder / Explorer / the Project window → attached
+            DropRef(e);   // a tile from the strip dropped on the input
             var dropObjs = DragAndDrop.objectReferences.OfType<GameObject>().Where(g => g.scene.IsValid()).ToList();   // from Hierarchy
             var dropComps = DragAndDrop.objectReferences.OfType<Component>().Where(c => c && c.gameObject.scene.IsValid()).ToList();   // a component header from the Inspector
             if ((e.type == EventType.DragUpdated || e.type == EventType.DragPerform) && (DragAndDrop.paths is { Length: > 0 } || dropObjs.Count > 0 || dropComps.Count > 0) && LiveAgent.Problem == null)
@@ -2482,7 +2483,7 @@ namespace FlexLab.Live
             float boxW = Mathf.Min(lw - 24, MaxW), boxX = r.x + (r.width - boxW) / 2;
             float lineH = sInput.lineHeight + 2;
             float th = Mathf.Clamp(sInput.CalcHeight(new GUIContent(input + " "), boxW - 28), lineH, Mathf.Max(lineH, Mathf.Min(260, r.height * 0.45f)));
-            float attH = attach.Count > 0 ? 64 : 0, selH = SkillMatches().Count > 0 || Mentions().Count > 0 || NewSelection().Count > 0 ? 28 : 0;
+            float attH = attach.Count > 0 || ScenePins.Marks.Count > 0 ? 64 : 0, selH = SkillMatches().Count > 0 || Mentions().Count > 0 || NewSelection().Count > 0 ? 28 : 0;
             float boxH = 10 + selH + attH + 2 + th + 6 + 30 + 6;
             var box = new Rect(boxX, r.yMax - 12 - boxH, boxW, boxH);
 
@@ -3700,15 +3701,6 @@ namespace FlexLab.Live
             if (Chip(ref cx, rowY, LiveAgent.EffortTitles[eff], null, out var er)) EffortMenu(er);
             var acc = Array.IndexOf(LiveAgent.Accesses, LiveAgent.Access);
             if (Chip(ref cx, rowY, LiveAgent.AccessTitles[acc], null, out var ar)) AccessMenu(ar);
-            if (ScenePins.Marks.Count > 0 || ScenePins.Now != ScenePins.Mode.None)
-            {   // pins/sketches go with the next requests; ✕ clears them
-                var n = ScenePins.Marks.Count;
-                var t = ScenePins.Now == ScenePins.Mode.None ? $"📍 {n}  ✕" : ScenePins.Now == ScenePins.Mode.Pin ? $"📍 pinning… {n}  ✕" : $"✎ sketching… {n}  ✕";
-                var ps = new GUIStyle(sChip) { normal = { textColor = accent } };
-                float pw = ps.CalcSize(new GUIContent(t)).x + 10;
-                if (GUI.Button(new Rect(cx + 2, rowY + 2, pw, 26), new GUIContent(t, "Clear marks"), ps)) { ScenePins.Begin(ScenePins.Mode.None); ScenePins.Clear(); }
-                cx += pw + 4;
-            }
             // the model's window: from this chat's last run, else what Claude Code reported for this model before (no guess)
             int max = chat.ctxMax > 0 ? chat.ctxMax : EditorPrefs.GetInt("FlexLab.Live.CtxWindow." + LiveAgent.Model, 0);
             if (chat.ctx > 0 && max > 0)
@@ -3841,8 +3833,11 @@ namespace FlexLab.Live
             // while dictation is on, what it hears is grey and turns white when it stops or the message goes (like the app)
             bool grey = FlexDictation.Active && dictWindow == this && input.Length > dictBase.Length && input.StartsWith(dictBase);
             var ist = grey ? InputClear : sInput;
+            // a whole-text selection the person made (Cmd+A, a drag, a double/triple click, Shift-click) stays; Unity's own goes
+            bool own = focused && e.type == EventType.KeyDown || e.type == EventType.MouseDrag || e.type == EventType.MouseDown && (e.clickCount > 1 || e.shift)
+                || (e.type == EventType.ExecuteCommand || e.type == EventType.ValidateCommand) && e.commandName == "SelectAll";
             float fullH = sInput.CalcHeight(new GUIContent(input + " "), textR.width);
-            if (fullH <= textR.height + 1) { GUI.SetNextControlName("agentInput"); typed = EditorGUI.TextArea(textR, input, ist); if (grey) DictText(textR); inputScroll = Vector2.zero; }
+            if (fullH <= textR.height + 1) { LinkMarks(textR, ist); KeepSelection(false); SelectAllOnClick(false); GUI.SetNextControlName("agentInput"); typed = EditorGUI.TextArea(textR, input, ist); KeepSelection(own); if (grey) DictText(textR); inputScroll = Vector2.zero; }
             else
             {
                 float iw = textR.width - 12; fullH = sInput.CalcHeight(new GUIContent(input + " "), iw);
@@ -3855,8 +3850,10 @@ namespace FlexLab.Live
                     else if (cy + lh + 4 > inputScroll.y + textR.height) inputScroll.y = cy + lh + 4 - textR.height;
                 }
                 inputScroll = GUI.BeginScrollView(textR, inputScroll, new Rect(0, 0, iw, fullH), false, false, GUIStyle.none, GUI.skin.verticalScrollbar);
+                LinkMarks(new Rect(0, 0, iw, fullH), ist); KeepSelection(false); SelectAllOnClick(false);
                 GUI.SetNextControlName("agentInput");
                 typed = EditorGUI.TextArea(new Rect(0, 0, iw, fullH), input, ist);
+                KeepSelection(own);
                 if (grey) DictText(new Rect(0, 0, iw, fullH));
                 GUI.EndScrollView();
             }
@@ -3914,6 +3911,18 @@ namespace FlexLab.Live
         const System.Reflection.BindingFlags Internal = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
         /// The text editor behind Unity's editor text fields (the one in focus).
         static TextEditor FieldEditor() => (typeof(EditorGUI).GetField("s_RecycledEditorInternal", Internal) ?? typeof(EditorGUI).GetField("s_RecycledEditor", Internal))?.GetValue(null) as TextEditor;
+        /// Unity selects the whole text whenever the field gets focus (a click, coming back to the window, a drop, after Send):
+        /// undo that and keep the cursor where it was; a whole selection the person made themselves stays.
+        void KeepSelection(bool own)
+        {
+            var te = FieldEditor();
+            if (te == null || GUI.GetNameOfFocusedControl() != "agentInput" || te.controlID != GUIUtility.keyboardControl) { ownFull = false; return; }
+            int n = te.text?.Length ?? 0, lo = Mathf.Min(te.cursorIndex, te.selectIndex), hi = Mathf.Max(te.cursorIndex, te.selectIndex);
+            bool full = n > 0 && lo == 0 && hi >= n;
+            if (full && !ownFull && !own) { te.cursorIndex = te.selectIndex = caretFor == te.text ? Mathf.Clamp(caretAt, 0, n) : n; full = false; }
+            ownFull = full;
+            if (!full) { caretAt = te.cursorIndex; caretFor = te.text; }
+        }
         static void SelectAllOnClick(bool on) => typeof(EditorGUI).GetField("s_SelectAllOnMouseUp", Internal)?.SetValue(null, on);
         bool sendAfterDictation;   // Send pressed while Groq dictation records: send once its text is in
         bool dropDictation;   // sent during dictation: what it still hears afterwards doesn't come back into the empty input
@@ -4058,34 +4067,137 @@ namespace FlexLab.Live
         static Color sel_ => FlexUI.sel;
 
         /// Attached things above the text: pictures as thumbnails, scene objects, files and folders as tiles; × removes.
+        // the strip of attachments and Scene marks above the input: scrolls sideways (the wheel too); a tile dragged into the
+        // text puts its name where it is dropped ("pin 1", "Airport DP")
+        Vector2 attScroll; string pressTile; Vector2 pressAt;
         void Attachments(Rect r)
         {
-            float x = r.x;
+            var e = Event.current;
+            var tiles = new List<(string key, string name, float w, System.Action<Rect> draw, System.Action remove, System.Action click)>();
+            var labels = Labels();
             foreach (var f in attach.ToList())
             {
                 bool obj = LiveAgent.IsObjectRef(f), img = !obj && FlexSystem.IsImage(f), dir = !obj && Directory.Exists(f);
                 var name = LiveAgent.AttachName(f);
                 float w = img ? 56 : Mathf.Min(150, sChip.CalcSize(new GUIContent(name)).x + 36);
-                if (x + w > r.xMax) break;
-                var tile = new Rect(x, r.y, w, 56);
-                var tex = img ? Thumb(f) : null;
-                if (tex != null) { if (Paint) GUI.DrawTexture(tile, tex, ScaleMode.ScaleAndCrop, true, 0, Color.white, 0, 8); Frame(tile, line, 8); }
-                else
+                tiles.Add((f, name, w, tile =>
                 {
+                    var tex = img ? Thumb(f) : null;
+                    if (tex != null) { if (Paint) GUI.DrawTexture(tile, tex, ScaleMode.ScaleAndCrop, true, 0, Color.white, 0, 8); Frame(tile, line, 8); return; }
                     Box(tile, hover, 8); Frame(tile, line, 8);
                     var ir = new Rect(tile.x + 6, tile.y + 6, 20, 20);
                     if (obj) IconObject(ir, accent); else if (dir) IconFolder(ir, muted); else IconFile(ir, muted);
-                    GUI.Label(new Rect(tile.x + 8, tile.y + 30, w - 14, 18), Fit(name, sChip, w - 14), sChip);
-                }
-                if (Over(tile))
+                    GUI.Label(new Rect(tile.x + 8, tile.y + 30, tile.width - 14, 18), Fit(name, sChip, tile.width - 14), sChip);
+                }, () => attach.Remove(f), () => Reveal(f)));
+                tiles[^1] = (tiles[^1].key, "@" + labels[f], tiles[^1].w, tiles[^1].draw, tiles[^1].remove, tiles[^1].click);
+            }
+            foreach (var m in ScenePins.Marks.ToList())
+            {
+                var name = ScenePins.Name(m); var title = char.ToUpper(name[0]) + name.Substring(1);
+                var tint = ScenePins.Tint(m);
+                tiles.Add(("mark:" + name, "@" + name, Mathf.Max(64, sChip.CalcSize(new GUIContent(title)).x + 20), tile =>
+                {
+                    Box(tile, hover, 8); Frame(tile, new Color(tint.r, tint.g, tint.b, 0.55f), 8);   // each kind its colour and glyph, as in the Scene view
+                    var ir = new Rect(tile.x + 6, tile.y + 6, 20, 20);
+                    if (!m.sketch) IconPin(ir, tint); else if (m.area) IconArea(ir, tint); else IconPath(ir, tint);
+                    GUI.Label(new Rect(ir.xMax + 3, ir.y, 24, 20), m.n.ToString(), S(13, tint, false, FontStyle.Bold, TextAnchor.MiddleLeft));
+                    GUI.Label(new Rect(tile.x + 8, tile.y + 30, tile.width - 14, 18), title, sChip);
+                }, () => ScenePins.Remove(m), () => { var sv = SceneView.lastActiveSceneView; if (sv) { sv.LookAt(m.pts[0]); sv.Focus(); } }));
+            }
+            float total = tiles.Sum(t => t.w + 6) - 6;
+            if (e.type == EventType.ScrollWheel && r.Contains(e.mousePosition) && total > r.width)
+            { attScroll.x = Mathf.Clamp(attScroll.x + (e.delta.x + e.delta.y) * 12, 0, total - r.width); e.Use(); Repaint(); }
+            attScroll.x = Mathf.Clamp(attScroll.x, 0, Mathf.Max(0, total - r.width));
+            GUI.BeginClip(r);
+            var mouse = e.mousePosition;
+            float x = -attScroll.x;
+            foreach (var t in tiles)
+            {
+                var tile = new Rect(x, 0, t.w, 56); x += t.w + 6;
+                if (tile.xMax < 0 || tile.x > r.width) continue;
+                t.draw(tile);
+                if (tile.Contains(mouse))
                 {
                     var x0 = new Rect(tile.xMax - 18, tile.y + 2, 16, 16);
                     Box(x0, new Color(0, 0, 0, 0.65f), 8); IconClose(x0, Color.white);
-                    if (GUI.Button(x0, GUIContent.none, GUIStyle.none)) attach.Remove(f);
+                    if (GUI.Button(x0, GUIContent.none, GUIStyle.none)) { t.remove(); continue; }
                 }
-                if (GUI.Button(tile, GUIContent.none, GUIStyle.none)) Reveal(f);   // click: select it in Hierarchy / Scene (or Project)
-                x += w + 6;
+                // press, then: let go — show it (Hierarchy, Scene); move — drag it into the text
+                if (e.type == EventType.MouseDown && e.button == 0 && tile.Contains(mouse)) { pressTile = t.key; pressAt = mouse; e.Use(); }
+                else if (pressTile == t.key && e.type == EventType.MouseDrag && (mouse - pressAt).magnitude > 4)
+                {
+                    pressTile = null;
+                    DragAndDrop.PrepareStartDrag(); DragAndDrop.objectReferences = new UnityEngine.Object[0]; DragAndDrop.paths = new string[0];
+                    DragAndDrop.SetGenericData(DragRef, t.name); DragAndDrop.StartDrag(t.name); e.Use();
+                }
+                else if (pressTile == t.key && e.type == EventType.MouseUp) { pressTile = null; if (tile.Contains(mouse)) t.click(); e.Use(); }
             }
+            GUI.EndClip();
+            if (e.type == EventType.MouseUp) pressTile = null;
+        }
+        const string DragRef = "flexlab-ref";
+
+        /// The name each attachment goes by in the text after "@": the object's name as its path ends ("Floor", "Floor[1]" for a
+        /// same-named neighbour — the agent sees that path), two path parts when two attached objects still share it; a file's name.
+        Dictionary<string, string> Labels()
+        {
+            string Tail(string f, int parts)
+            {
+                if (!LiveAgent.IsObjectRef(f)) return LiveAgent.AttachName(f);
+                var pth = f.Substring(4).Split('|')[1].Split(new[] { "@@" }, StringSplitOptions.None)[0].Split('/');
+                return string.Join("/", pth.Skip(Mathf.Max(0, pth.Length - parts)));
+            }
+            var d = attach.Distinct().ToDictionary(f => f, f => Tail(f, 1));
+            foreach (var g in d.GroupBy(kv => kv.Value).Where(g => g.Count() > 1).ToList())
+                foreach (var kv in g.ToList()) d[kv.Key] = Tail(kv.Key, 2);
+            return d;
+        }
+
+        /// "@name" of an attachment or a Scene mark in the text: a soft accent pill behind it, so it reads as a link, not plain words.
+        void LinkMarks(Rect area, GUIStyle st)
+        {
+            if (!Paint || input.IndexOf('@') < 0) return;
+            var blue = new Color(0.36f, 0.61f, 0.96f, 0.28f);
+            var names = Labels().Values.Select(n => (n, blue))
+                .Concat(ScenePins.Marks.Select(m => { var t = ScenePins.Tint(m); return (ScenePins.Name(m), new Color(t.r, t.g, t.b, 0.28f)); }))
+                .GroupBy(x => x.Item1).Select(g => g.First()).OrderByDescending(x => x.Item1.Length).ToList();
+            var c = new GUIContent(input);
+            var off = area.position - st.GetCursorPixelPosition(area, c, 0);   // measure from where the text really starts
+            if (GUI.GetNameOfFocusedControl() == "agentInput" && FieldEditor() is TextEditor te && te.controlID == GUIUtility.keyboardControl) off -= te.scrollOffset;
+            var taken = new List<(int, int)>();
+            foreach (var (n, fill) in names)
+                for (int i = input.IndexOf("@" + n, StringComparison.Ordinal); i >= 0; i = input.IndexOf("@" + n, i + 1, StringComparison.Ordinal))
+                {
+                    int end = i + n.Length + 1;
+                    if (taken.Any(t => i < t.Item2 && end > t.Item1)) continue;   // "@pin 1" inside "@pin 12"
+                    taken.Add((i, end));
+                    var p0 = st.GetCursorPixelPosition(area, c, i) + off; var p1 = st.GetCursorPixelPosition(area, c, end) + off;
+                    if (Mathf.Abs(p0.y - p1.y) > 1) continue;   // wrapped over a line end: no pill
+                    Box(new Rect(p0.x - 2, p0.y, p1.x - p0.x + 4, st.lineHeight), fill, 5);
+                }
+        }
+
+        /// A tile from the strip dropped on the input: its name goes in at the drop point.
+        bool DropRef(Event e)
+        {
+            if (!(DragAndDrop.GetGenericData(DragRef) is string name) || e.type != EventType.DragUpdated && e.type != EventType.DragPerform) return false;
+            DragAndDrop.visualMode = DragAndDropVisualMode.Copy;
+            if (e.type == EventType.DragPerform)
+            {
+                DragAndDrop.AcceptDrag(); DragAndDrop.SetGenericData(DragRef, null);
+                int at = input.Length;
+                if (inputRect.Contains(e.mousePosition))
+                {
+                    float iw = sInput.CalcHeight(new GUIContent(input + " "), inputRect.width) <= inputRect.height + 1 ? inputRect.width : inputRect.width - 12;
+                    var area = new Rect(inputRect.x, inputRect.y - inputScroll.y, iw, Mathf.Max(inputRect.height, sInput.CalcHeight(new GUIContent(input + " "), iw)));
+                    at = Mathf.Clamp(sInput.GetCursorStringIndex(area, new GUIContent(input), e.mousePosition - area.position), 0, input.Length);
+                }
+                string before = input.Substring(0, at), after = input.Substring(at);
+                var ins = (before.Length > 0 && !char.IsWhiteSpace(before[^1]) ? " " : "") + name + (after.Length > 0 && !char.IsWhiteSpace(after[0]) ? " " : "");
+                input = before + ins + after;
+                GUIUtility.keyboardControl = 0; focusInput = true;   // the field shows the new text (a focused one keeps its own copy)
+            }
+            e.Use(); Repaint(); return true;
         }
 
         /// Show an attached thing in Unity: a scene object (or a component's object) — selected in Hierarchy and the Scene view;

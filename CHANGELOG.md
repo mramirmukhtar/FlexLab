@@ -1,5 +1,11 @@
 # What's new in FlexLab
 
+## 0.6.60 — 2026-12-03
+- Scene pins, paths and areas are tiles above the input, each kind with its own glyph and colour (pin orange, path blue, area green — in the Scene view too); ✕ removes one, a click shows it.
+- Drag any tile into your text: it becomes a link like @Floor, @Floor[1] or @pin 1, on a coloured pill, that points to exactly that object or mark.
+- The tile strip scrolls sideways.
+- The input no longer selects all its text by itself — only your own Cmd/Ctrl+A, drag, double or triple click.
+
 ## 0.6.59 — 2026-12-03
 - No screenshot button (it captured the whole desktop): paste a picture with Cmd/Ctrl+V or drag it in — in FlexLab AI and in Report a problem.
 

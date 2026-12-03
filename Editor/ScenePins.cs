@@ -33,6 +33,11 @@ namespace FlexLab.Live
             if (m != Mode.None && sv) sv.Focus();   // the hint is a small pill at the top of the Scene view while the mode is on (Hint)
             SceneView.RepaintAll(); Changed?.Invoke();
         }
+        /// Remove one mark; the rest are numbered again.
+        public static void Remove(Mark m) { Marks.Remove(m); for (int i = 0; i < Marks.Count; i++) Marks[i].n = i + 1; SceneView.RepaintAll(); Changed?.Invoke(); }
+        /// How the person names a mark in the chat: "pin 1", "path 2", "area 3".
+        public static Color Tint(Mark m) => m.sketch ? m.area ? FlexUI.Hex("#5CB873") : FlexUI.Hex("#5C9CF5") : FlexUI.Hex("#E8734A");   // pin orange, path blue, area green
+        public static string Name(Mark m) => (m.sketch ? m.area ? "area " : "path " : "pin ") + m.n;
         public static void Clear() { Marks.Clear(); drawing = null; SceneView.RepaintAll(); Changed?.Invoke(); }
 
         /// For the request: what the person marked, in words an agent can use.
@@ -65,8 +70,7 @@ namespace FlexLab.Live
             if (ateRight && (e.type == EventType.MouseUp && e.button == 1 || e.type == EventType.ContextClick)) { e.Use(); if (e.type == EventType.ContextClick) ateRight = false; return; }   // no Scene context menu after it
             if (e.type == EventType.MouseDown && e.button == 1 && Under(e.mousePosition) is Mark hit)
             {   // right-click on a pin or a line removes just that one (in or out of the mode); the rest are numbered again
-                Marks.Remove(hit); for (int i = 0; i < Marks.Count; i++) Marks[i].n = i + 1;
-                ateRight = true; e.Use(); sv.Repaint(); Changed?.Invoke(); return;
+                Remove(hit); ateRight = true; e.Use(); return;
             }
             if (e.type == EventType.MouseDown) ateRight = false;
             if (Now == Mode.None) return;
@@ -138,9 +142,9 @@ namespace FlexLab.Live
         {
             if (Marks.Count == 0 && drawing == null) return;
             label ??= new GUIStyle(EditorStyles.boldLabel) { normal = { textColor = Color.white }, fontSize = 12, alignment = TextAnchor.MiddleCenter };
-            var color = new Color(0.91f, 0.45f, 0.29f);   // FlexLab accent
             foreach (var k in drawing == null ? Marks : Marks.Append(drawing))
             {
+                var color = Tint(k);
                 Handles.color = color;
                 if (k.sketch)
                 {

@@ -131,6 +131,40 @@ namespace FlexLab.Live
             });
             if (Paint) GUI.DrawTexture(Center(r, 16, 16), cubeTex, ScaleMode.StretchToFill, true, 0, c, 0, 0);
         }
+        // Scene marks: a map pin, a path (a zigzag with end dots), an area (a closed outline over a light fill)
+        static Texture2D pinTex, pathTex, areaTex, areaFill;
+        static readonly Vector2[] pathPts = { new(-0.8f, -0.5f), new(-0.27f, 0.42f), new(0.25f, -0.32f), new(0.8f, 0.5f) };
+        static Vector2[] Penta() { var v = new Vector2[5]; for (int i = 0; i < 5; i++) { float a = Mathf.PI / 2 + i * 2 * Mathf.PI / 5; v[i] = new Vector2(Mathf.Cos(a), Mathf.Sin(a)) * 0.8f; } return v; }
+        static float PentaIn(Vector2 p) { var v = Penta(); float d = float.MaxValue; bool inside = true; for (int i = 0; i < 5; i++) { var a = v[i]; var b = v[(i + 1) % 5]; d = Mathf.Min(d, Seg(p, a, b)); if ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) < 0) inside = false; } return inside ? -d : d; }
+        public static void IconPin(Rect r, Color c)
+        {
+            pinTex ??= Shape(64, p =>
+            {
+                var head = new Vector2(0, 0.28f);
+                float t = Mathf.Clamp01((p.y + 0.85f) / 1.13f);
+                float body = Mathf.Min((p - head).magnitude - 0.5f, Seg(p, new Vector2(0, -0.85f), head) - Mathf.Lerp(0.03f, 0.5f, t * t));
+                return Mathf.Max(body, -((p - head).magnitude - 0.18f));   // a hole in the head
+            });
+            if (Paint) GUI.DrawTexture(Center(r, 18, 18), pinTex, ScaleMode.StretchToFill, true, 0, c, 0, 0);
+        }
+        public static void IconPath(Rect r, Color c)
+        {
+            pathTex ??= Shape(64, p =>
+            {
+                float d = float.MaxValue;
+                for (int i = 1; i < pathPts.Length; i++) d = Mathf.Min(d, Seg(p, pathPts[i - 1], pathPts[i]) - 0.08f);
+                return Mathf.Min(d, Mathf.Min((p - pathPts[0]).magnitude, (p - pathPts[^1]).magnitude) - 0.16f);
+            });
+            if (Paint) GUI.DrawTexture(Center(r, 18, 18), pathTex, ScaleMode.StretchToFill, true, 0, c, 0, 0);
+        }
+        public static void IconArea(Rect r, Color c)
+        {
+            areaFill ??= Shape(64, PentaIn);
+            areaTex ??= Shape(64, p => Mathf.Abs(PentaIn(p)) - 0.07f);
+            if (!Paint) return;
+            GUI.DrawTexture(Center(r, 18, 18), areaFill, ScaleMode.StretchToFill, true, 0, new Color(c.r, c.g, c.b, 0.3f), 0, 0);
+            GUI.DrawTexture(Center(r, 18, 18), areaTex, ScaleMode.StretchToFill, true, 0, c, 0, 0);
+        }
         /// The FlexLab test tube: a tilted glass with liquid and a bubble.
         static Texture2D tubeTex, tubeTab;
         static float Tube(Vector2 q)
