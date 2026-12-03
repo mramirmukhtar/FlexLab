@@ -44,6 +44,7 @@ namespace FlexLab.Live
             if (deadline > 0)
             {
                 EditorApplication.QueuePlayerLoopUpdate();
+                if (TypingHold.Holding) deadline = System.Math.Max(deadline, now + 1);   // not while someone types in the chat: it freezes Unity
                 if (now >= deadline) { RestartNow(); return; }
             }
             if (now < nextLook) return;   // the status is a file: look twice a second, not every frame
@@ -155,7 +156,7 @@ namespace FlexLab.Live
             GUI.Label(new Rect(bar.xMax + 6, bar.y - 12, 40, 28), Mathf.Max(0, Mathf.CeilToInt((float)left)).ToString(), new GUIStyle(sTitle) { fontSize = 20, alignment = TextAnchor.MiddleRight });
             GUI.Label(new Rect(18, bar.yMax + 6, W - 36, 16), "You'll be back where you were.", new GUIStyle(sSideSub) { fontSize = 11 });
             float bw = (W - 36 - 10) / 2;
-            if (Pill(new Rect(18, H - 48, bw, 34), "Restart now", true)) RestartNow();
+            if (Pill(new Rect(18, H - 48, bw, 34), "Restart now", true)) { TypingHold.Release(); RestartNow(); }
             if (Pill(new Rect(18 + bw + 10, H - 48, bw, 34), "✕  Not now", false)) Cancel();
         }
 

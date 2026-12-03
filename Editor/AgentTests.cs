@@ -47,6 +47,7 @@ namespace FlexLab.Live
             return Text("This project has no Unity Test Framework (package com.unity.test-framework), so it has no tests to run. " +
                 "Add it in Package Manager if the person wants tests.", true);
 #else
+            while (await AgentMcp.OnMain(() => TypingHold.Holding)) await Task.Delay(500);   // not while someone types in the chat: it freezes Unity
             var start = await AgentMcp.OnMain<(Task<JObject> wait, string error)>(() =>
             {
                 if (op != null && Now - (double)op["started"] < 1800) return (null, "a test run is already going on — wait for its answer");

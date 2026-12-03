@@ -152,8 +152,8 @@ namespace FlexLab.Live
                 bool joined = EditorApplication.isCompiling;   // a compile already running (the background one): wait for it, then for what came after
                 op = new JObject { ["args"] = args, ["id"] = id?.ToString(Newtonsoft.Json.Formatting.None), ["fd"] = -1L, ["started"] = Now, ["phase"] = "compiling", ["phaseAt"] = Now, ["files"] = changed.Count, ["joined"] = joined };
                 live = new TaskCompletionSource<(string, bool, bool)>(); liveCtx = ctx;
-                refreshAt = DateTime.UtcNow;
-                if (changed.Count > 0 && !joined) AssetDatabase.Refresh();
+                if (changed.Count > 0 && !joined) TypingHold.When(() => { refreshAt = DateTime.UtcNow; AssetDatabase.Refresh(); });   // not while someone types in the chat: it freezes Unity
+                else refreshAt = DateTime.UtcNow;
                 return (live.Task, null);
             });
             if (waiting == null) return (null, note);
@@ -175,6 +175,7 @@ namespace FlexLab.Live
         static void Tick()
         {
             if (op == null) return;
+            if (TypingHold.Holding) { op["started"] = (double)op["started"] + (Now - (double)op["phaseAt"]); op["phaseAt"] = Now; return; }   // waiting for the typing to stop is not compiling
             double since = Now - (double)op["phaseAt"], total = Now - (double)op["started"];
             bool busy = EditorApplication.isCompiling || EditorApplication.isUpdating;
             if (total > TimeoutSeconds) { Done($"scripts: still compiling after {TimeoutSeconds:0} s — this check didn't run; call run again", true, false); return; }
@@ -220,8 +221,8 @@ namespace FlexLab.Live
             if ((bool?)op["joined"] != true) return false;
             op["joined"] = false;
             if (EditorUtility.scriptCompilationFailed || errors.Count > 0 || Changed().Count == 0) return false;
-            op["phase"] = "compiling"; op["phaseAt"] = Now; refreshAt = DateTime.UtcNow;
-            AssetDatabase.Refresh();
+            op["phase"] = "compiling"; op["phaseAt"] = Now;
+            TypingHold.When(() => { refreshAt = DateTime.UtcNow; AssetDatabase.Refresh(); });
             return true;
         }
 

@@ -62,7 +62,8 @@ namespace FlexLab.Live
                 SessionState.SetString(HostGameKey, game);
                 Status = "host is playing — joining their game";
                 LiveSession.Note("▶ " + Status);
-                if (!EditorApplication.isPlayingOrWillChangePlaymode) EditorApplication.EnterPlaymode();
+                if (!EditorApplication.isPlayingOrWillChangePlaymode)   // not while someone types in the chat: it freezes Unity
+                    TypingHold.When(() => { if (HostGame.Length > 0 && !EditorApplication.isPlayingOrWillChangePlaymode) EditorApplication.EnterPlaymode(); });
                 else if (EditorApplication.isPlaying && !SessionState.GetBool(JoinedKey, false))
                 {   // already playing (the host's server came up later): join now — FlexLab connects the game's client if it doesn't by itself
                     Environment.SetEnvironmentVariable(EnvJoin, GameRelay.GuestAddress());
@@ -74,7 +75,7 @@ namespace FlexLab.Live
                 SessionState.SetString(HostGameKey, "");
                 Status = "host left Play";
                 LiveSession.Note("■ host left Play, leaving too");
-                if (EditorApplication.isPlaying && SessionState.GetBool(JoinedKey, false)) EditorApplication.ExitPlaymode();
+                TypingHold.When(() => { if (EditorApplication.isPlaying && SessionState.GetBool(JoinedKey, false)) EditorApplication.ExitPlaymode(); });
             }
         }
 

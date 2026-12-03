@@ -96,8 +96,11 @@ namespace FlexLab.Live
             Task<JObject> task;
             if (fd >= 0) { live = null; liveCtx = null; task = Task.FromResult<JObject>(null); }
             else { live = new TaskCompletionSource<JObject>(); liveCtx = ctx; task = live.Task; }
-            if (playing) EditorApplication.ExitPlaymode();
-            else { SessionState.SetBool(AgentPlayKey, true); if (fd >= 0) Hot.HotReload.SkipNextReload(); EditorApplication.EnterPlaymode(); }   // fd: a compile just reloaded
+            TypingHold.When(() =>   // not while someone types in the chat: the switch freezes Unity and the keys would be lost
+            {
+                if (playing) EditorApplication.ExitPlaymode();
+                else { SessionState.SetBool(AgentPlayKey, true); if (fd >= 0) Hot.HotReload.SkipNextReload(); EditorApplication.EnterPlaymode(); }
+            });   // fd: a compile just reloaded
             return task;
         }
 
@@ -120,6 +123,7 @@ namespace FlexLab.Live
         {
             if (op == null) return;
             var phase = (string)op["phase"];
+            if (TypingHold.Holding) { op["deadline"] = Math.Max((double)op["deadline"], Now + TimeoutSeconds); op["phaseAt"] = Now; }   // waiting for the typing to stop is not a hang
             double since = Now - (double)op["phaseAt"];
             if (Now > (double)op["deadline"])
             {
@@ -136,7 +140,7 @@ namespace FlexLab.Live
                     {
                         Phase("entering"); SessionState.SetBool(AgentPlayKey, true);
                         if ((int)op["reloads"] > 0) Hot.HotReload.SkipNextReload();   // scripts recompiled after Play: that reload is enough
-                        EditorApplication.EnterPlaymode(); return;
+                        TypingHold.When(EditorApplication.EnterPlaymode); return;
                     }
                     var compileFail = EditorUtility.scriptCompilationFailed;
                     Finish($"Play: off — left in {Now - (double)op["started"]:0.0} s" + ((int)op["reloads"] > 0 ? ", scripts recompiled after Play" : "")

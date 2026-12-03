@@ -1472,7 +1472,7 @@ namespace FlexLab.Live.Hot
 
         static void WatchRestart()
         {
-            if (LookAtFiles(ref restartLookAt) && File.Exists(RestartFile))
+            if (LookAtFiles(ref restartLookAt) && !TypingHold.Holding && File.Exists(RestartFile))   // not while someone types in the chat: it freezes Unity
             {
                 try { File.Delete(RestartFile); } catch { }
                 if (EditorApplication.isPlaying)
@@ -1486,7 +1486,7 @@ namespace FlexLab.Live.Hot
                 else EditorApplication.EnterPlaymode();
             }
             if (!EditorApplication.isPlaying && !EditorApplication.isPlayingOrWillChangePlaymode && SessionState.GetBool(ReenterKey, false)
-                && !EditorApplication.isCompiling && !EditorApplication.isUpdating && EditorApplication.timeSinceStartup - exitedAt > 2)
+                && !EditorApplication.isCompiling && !EditorApplication.isUpdating && EditorApplication.timeSinceStartup - exitedAt > 2 && !TypingHold.Holding)
             {
                 SessionState.SetBool(ReenterKey, false);
                 if (compileFailed) Report("ERROR", "Play not started: Unity could not compile the code (errors below)", compileErrors);

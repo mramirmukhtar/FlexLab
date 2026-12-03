@@ -300,7 +300,7 @@ namespace FlexLab.Live
         });
 
         static bool Quiet() => !EditorApplication.isPlayingOrWillChangePlaymode && !EditorApplication.isCompiling && !EditorApplication.isUpdating
-                               && System.Threading.Volatile.Read(ref calls) == 0 && !AgentGate.Holding;
+                               && System.Threading.Volatile.Read(ref calls) == 0 && !AgentGate.Holding && !TypingHold.Holding;
 
         static async void CompileTick()
         {

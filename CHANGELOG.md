@@ -1,5 +1,10 @@
 # What's new in FlexLab
 
+## 0.6.63 — 2026-12-03
+- Type and dictate in the chat at any moment: while you write (and 5 s after, to press Send) Unity doesn't reload scripts, and FlexLab AI doesn't switch Play — they wait.
+- A link dropped into your text is followed by a space, with the cursor after it, so you keep typing.
+- FlexLab cleans up its own files once per Unity launch: old screenshots, chat pictures, scene backups and Rewind copies.
+
 ## 0.6.62 — 2026-12-03
 - FlexLab AI agents left running after Unity crashed are closed by themselves (once a minute), so they no longer eat the computer's memory.
 

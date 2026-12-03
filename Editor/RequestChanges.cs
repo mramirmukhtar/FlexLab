@@ -49,7 +49,7 @@ namespace FlexLab.Live
         {
             if (data == null) return None;
             var id = Hash(data); var f = Path.Combine(Blobs, id);
-            try { if (!File.Exists(f)) { Directory.CreateDirectory(Blobs); File.WriteAllBytes(f, data); } } catch { }
+            try { if (!File.Exists(f)) { Directory.CreateDirectory(Blobs); File.WriteAllBytes(f, data); } else File.SetLastWriteTime(f, DateTime.Now); } catch { }   // fresh time: DiskTidy keeps it
             return id;
         }
         static byte[] Get(string id) { if (id == None || id == null) return null; var f = Path.Combine(Blobs, id); return File.Exists(f) ? File.ReadAllBytes(f) : null; }

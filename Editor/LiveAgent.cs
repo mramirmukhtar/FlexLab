@@ -1410,7 +1410,7 @@ namespace FlexLab.Live
             run.working = false;
             // the Play FlexLab AI entered for its checks ends with its request (the person's own Play stays): no idle game loading the machine
             if (EditorApplication.isPlaying && SessionState.GetBool(AgentPlay.AgentPlayKey, false) && !Runs.Values.Any(r => r.working && r != run))
-                EditorApplication.delayCall += () => { if (EditorApplication.isPlaying && !Busy) EditorApplication.ExitPlaymode(); }; run.now = null; run.idleSince = (float)EditorApplication.timeSinceStartup;
+                TypingHold.When(() => { if (EditorApplication.isPlaying && !Busy && SessionState.GetBool(AgentPlay.AgentPlayKey, false)) EditorApplication.ExitPlaymode(); }); run.now = null; run.idleSince = (float)EditorApplication.timeSinceStartup;
             // away from Unity: a notice that it finished (a question or a permission has its own notice)
             if (chat != null && error != "stopped" && !UnityEditorInternal.InternalEditorUtility.isApplicationActive)
             {
@@ -1974,7 +1974,7 @@ namespace FlexLab.Live
             var now = EditorApplication.timeSinceStartup;
             // one step per burst of typing (a pause starts a new one), and always one before a big change (a send, a paste, dictation)
             if (now - lastTypeAt > 0.8 || Math.Abs(input.Length - prevInput.Length) > 3) { undoText.Add(prevInput); if (undoText.Count > 200) undoText.RemoveAt(0); }
-            redoText.Clear(); lastTypeAt = now; prevInput = input;
+            redoText.Clear(); lastTypeAt = now; prevInput = input; TypingHold.Note();
         }
         void TypingStep(bool undo)
         {
@@ -3905,7 +3905,13 @@ namespace FlexLab.Live
             if (caretToEnd && GUI.GetNameOfFocusedControl() == "agentInput")
             {   // focusing selects all the text — one key press would wipe it; put the cursor at the end instead
                 caretToEnd = false;
-                if (FieldEditor() is TextEditor te) { te.text = input; te.MoveTextEnd(); }
+                if (FieldEditor() is TextEditor te)
+                {
+                    te.text = input; te.MoveTextEnd();
+                    if (caretTo >= 0) te.cursorIndex = te.selectIndex = Mathf.Min(caretTo, input.Length);   // right after a dropped link
+                    caretAt = te.cursorIndex; caretFor = te.text;
+                }
+                caretTo = -1;
             }
             if (focusInput && e.type == EventType.Repaint) { focusInput = false; EditorGUI.FocusTextInControl("agentInput"); caretToEnd = true; Repaint(); }
             // a click on an empty spot of the box focuses the input
@@ -3947,7 +3953,7 @@ namespace FlexLab.Live
         }
 
         /// What dictation hears goes into the input as you speak (after what was already typed).
-        string dictBase = ""; bool releaseInput, caretToEnd, enterSeen, tabSeen; Rect inputRect;
+        string dictBase = ""; bool releaseInput, caretToEnd, enterSeen, tabSeen; Rect inputRect; int caretTo = -1;
         Vector2 inputScroll; int inputLenSeen;
         const System.Reflection.BindingFlags Internal = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
         /// The text editor behind Unity's editor text fields (the one in focus).
@@ -4237,8 +4243,8 @@ namespace FlexLab.Live
                     at = Mathf.Clamp(sInput.GetCursorStringIndex(area, new GUIContent(input), e.mousePosition - area.position), 0, input.Length);
                 }
                 string before = input.Substring(0, at), after = input.Substring(at);
-                var ins = (before.Length > 0 && !char.IsWhiteSpace(before[^1]) ? " " : "") + name + (after.Length > 0 && !char.IsWhiteSpace(after[0]) ? " " : "");
-                input = before + ins + after;
+                var ins = (before.Length > 0 && !char.IsWhiteSpace(before[^1]) ? " " : "") + name + (after.Length == 0 || !char.IsWhiteSpace(after[0]) ? " " : "");
+                input = before + ins + after; caretTo = before.Length + ins.Length + (after.Length > 0 && after[0] == ' ' ? 1 : 0);   // typing goes on after the link and its space
                 GUIUtility.keyboardControl = 0; focusInput = true;   // the field shows the new text (a focused one keeps its own copy)
             }
             e.Use(); Repaint(); return true;
@@ -4449,6 +4455,7 @@ namespace FlexLab.Live
             var t = input.Trim(); if (t.Length == 0 && attach.Count == 0 && ScenePins.Marks.Count == 0) return;
             if (FlexDictation.Active) { dropDictation = true; FlexDictation.Stop(); }   // send right away, dictation goes off
             if (!LiveAgent.OnBranch(Chat) && !LiveAgent.BusyIn(Chat)) return;   // another branch's chat: read only
+            TypingHold.Release();
             LiveAgent.Ask(Chat, t, attach.Concat(ScenePins.Marks.Select(ScenePins.Ref)).ToList()); input = ""; attach.Clear(); stick = true;
             ScenePins.Clear();   // the marks went with this message (its tiles); the next pin goes on from their numbers
             GUI.FocusControl(null); focusInput = true;   // so the field picks up the empty text
