@@ -135,6 +135,13 @@ namespace FlexLab.Live.HotCompiler
             // Accesses to members of changed classes (gun.Damage(), Gun.Instance, gun.Overheat() — a new one) go straight to the new
             // version: HotFields.As<Gun__hot>(gun).Damage(). That way new code doesn't depend on the JIT inlining old methods.
             // Virtual members are left alone — their calls go through the old object's table and land in the swapped method.
+            // Virtual members of a swapped class used on `this` (Reach => GrabDistance + 0.4f) are called through the OLD class:
+            // ((Carryable)(object)this).GrabDistance. A call through the new class takes the slot number from the new class's method
+            // table, but the object's table is the old class's — and a generator can add virtual methods to the old class (FishNet:
+            // Awake_UserLogic_… for a virtual Awake), which moves its slots: the call would land in a neighbouring method (garbage, NaN,
+            // endless recursion — a crashed Unity).
+            var origOfHot = new Dictionary<string, string>();
+            foreach (var kv in hotOf.Where(kv => !kv.Key.Contains("`"))) origOfHot[kv.Value] = "global::" + kv.Key.Replace('+', '.');
             CSharpCompilation comp = null;
             for (int round = 0; round < 10; round++)
             {
@@ -178,6 +185,20 @@ namespace FlexLab.Live.HotCompiler
                         var ca = mb.Ancestors().OfType<ConditionalAccessExpressionSyntax>().FirstOrDefault();
                         if (sym == null || ca == null || sym.IsStatic || !Routable(sym) || sym.ContainingType == null || !hotOf.ContainsKey(Meta(sym.ContainingType))) continue;
                         route(ca.Expression, false);
+                    }
+                    foreach (var sn in root.DescendantNodes().OfType<SimpleNameSyntax>())
+                    {
+                        ExpressionSyntax at = sn;
+                        if (sn.Parent is MemberAccessExpressionSyntax pa && pa.Name == sn) { if (!(pa.Expression is ThisExpressionSyntax)) continue; at = pa; }
+                        else if (sn.Parent is QualifiedNameSyntax || sn.Parent is MemberBindingExpressionSyntax || sn.Parent is AliasQualifiedNameSyntax) continue;
+                        if (sn.Parent is AssignmentExpressionSyntax asg && asg.Left == sn && asg.Parent is InitializerExpressionSyntax) continue;   // new X { Prop = 1 }
+                        if (sn.Ancestors().Any(x => x.HasAnnotation(Gen)) || sn.Ancestors().OfType<InvocationExpressionSyntax>().Any(i => i.Expression is IdentifierNameSyntax n && n.Identifier.Text == "nameof")) continue;
+                        var si = model.GetSymbolInfo(sn);
+                        var sym = si.Symbol ?? si.CandidateSymbols.FirstOrDefault();
+                        if (sym == null || sym.IsStatic || sym.IsOverride || !(sym.IsVirtual || sym.IsAbstract)) continue;
+                        if (!(sym is IMethodSymbol || sym is IPropertySymbol || sym is IEventSymbol) || sym.ContainingType == null) continue;
+                        if (!origOfHot.TryGetValue(sym.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), out var origCs)) continue;
+                        repl[at] = SyntaxFactory.ParseExpression("((" + origCs + ")(object)this)." + sn.WithoutTrivia(), options: Opts).WithTriviaFrom(at);
                     }
                     // A new member of an old class (not in the game yet): also to the new version.
                     foreach (var d in errs[tree])

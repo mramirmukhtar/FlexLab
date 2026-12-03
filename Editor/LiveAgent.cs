@@ -94,7 +94,7 @@ namespace FlexLab.Live
                 var nkey = "FlexLab.Live.NoPlanNudged." + chat.id;
                 if (steps < NoPlanNudgeSteps || SessionState.GetInt(nkey, -1) == lastMe) return null;
                 SessionState.SetInt(nkey, lastMe);
-                return "FlexLab: this request has no task list yet. If it asks for more than one thing (or is more than one small edit), call " +
+                return "FlexLab: this request has no task list yet. If it is more than a question or one tiny edit, call " +
                        "mcp__flexlab__tasks now with every thing asked, the current one in_progress, then go on — no words about it. If it really is one small thing, ignore this.";
             }
             if (!planSteps.TryGetValue(chat.id, out var n) || n < PlanNudgeSteps) return null;
@@ -104,6 +104,18 @@ namespace FlexLab.Live
             var cur = rows.FirstOrDefault(r => r.StartsWith("in_progress|"))?.Substring(12);
             return $"FlexLab: {n} tool calls since you last sent your task list; above the chat it still shows " + (cur != null ? $"“{cur}” in progress" : "nothing in progress") +
                 ". If you finished or moved on, call mcp__flexlab__tasks now with the whole list as it really is (completed / in_progress), then go on — no words about it.";
+        }
+
+        /// What the person added mid-run after the task list was last sent (or with no list at all): an ask that may not be in the list.
+        public static string MidRunUnlisted(string session)
+        {
+            var chat = All.Values.FirstOrDefault(c => c.session == session);
+            if (chat == null) return null;
+            int me = chat.lines.FindLastIndex(x => x.kind == Kind.Me && !x.queued && !x.midRun);
+            int plan = chat.lines.FindLastIndex(x => x.kind == Kind.Plan);
+            int from = plan > me ? Math.Max(plan, planMark.TryGetValue(chat.id, out var pm) ? pm : 0) : me + 1;
+            var added = chat.lines.Skip(Math.Max(0, from)).Where(x => x.kind == Kind.Me && x.midRun && !string.IsNullOrWhiteSpace(x.text)).Select(x => "“" + x.text.Trim() + "”").ToList();
+            return added.Count == 0 ? null : string.Join("; ", added);
         }
 
         public static string UnfinishedTasks(string session)
@@ -590,17 +602,24 @@ namespace FlexLab.Live
             if (atWork + list.Count > MaxSubChats) return $"chats: at most {MaxSubChats} sub-chats at work ({atWork} now) — keep the rest for yourself or for after these";
             var titles = list.Select(y => ((string)y["title"])?.Trim()).Where(t => !string.IsNullOrEmpty(t)).ToList();
             if (titles.Count != list.Count || titles.Distinct(StringComparer.OrdinalIgnoreCase).Count() != titles.Count) return "chats: each needs its own title";
-            var asked = main.lines.LastOrDefault(l => l.kind == Kind.Me)?.text ?? "";
+            // the request at work: its message and what the person added while it ran
+            int a0 = main.lines.FindLastIndex(l => l.kind == Kind.Me && !l.queued && !l.midRun);
+            var asked = a0 < 0 ? "" : string.Join("\n", main.lines.Skip(a0).Where(l => l.kind == Kind.Me && !l.queued).Select(l => l.text));
             if (asked.Length > 2000) asked = asked.Substring(0, 2000) + "…";
             foreach (var x in list)
             {
                 var c = Create(); c.title = ((string)x["title"]).Trim(); c.parent = main.id; c.sub = c.owes = true; Save(c);
                 var sibs = titles.Where(t => t != c.title).Select(t => "“" + t + "”").ToList();
-                Ask(c, (string)x["task"] +
-                    $"\n\n(You are a sub-chat of the chat “{main.Title}”, opened for this one task.)\nIts plan (the whole split):\n{plan}\n\nThe person's whole message was:\n{asked}\n\n" +
+                var brief = (string)x["task"] +
+                    $"\n\n(You are a sub-chat of the chat “{main.Title}”, opened for this one task.) The person reads this chat: write to them and name `tasks` in the language of their message below. " +
+                    $"`tasks` = what they asked that is yours (usually one line), not your steps (reading code, a Play check, notes).\nIts plan (the whole split):\n{plan}\n\nThe person's whole message was:\n{asked}\n\n" +
                     (sibs.Count > 0 ? $"Your siblings, at work at the same time: {string.Join(", ", sibs)}. " : "") +
                     "Do only your task; don't open chats. If you change something a sibling relies on, or one blocks you, write to it: message {to:\"<its title>\"}; " +
-                    "a question for the main: message {to:\"main\"}. Start your final answer with one line — Done / Not done / Blocked / Question — and why; it is sent to the main by itself.");
+                    "a question for the main: message {to:\"main\"}. Start your final answer with one line — Done / Not done / Blocked / Question — and why; it is sent to the main by itself.";
+                // the chat shows the person's own words and the main's brief as a note; the agent gets the whole brief
+                if (Problem != null) { Add(c, Kind.Error, Problem); continue; }
+                Add(c, Kind.Me, asked); Add(c, Kind.Step, $"from “{main.Title}”: " + (string)x["task"]);
+                AgentSuggest.NewTurn(c.id); Start(c, brief, new List<string>());
             }
             Changed?.Invoke();
             return "Opened and working: " + string.Join(", ", titles.Select(t => "“" + t + "”")) + ". Do your own tasks now; each reports to you when it ends.";
@@ -630,7 +649,10 @@ namespace FlexLab.Live
             if (c == null || !c.sub || !c.owes || waiting.ContainsKey(c.id) || !All.TryGetValue(c.parent ?? "", out var main)) return;
             c.owes = false; Save(c);
             var last = (c.lines.LastOrDefault(l => l.kind == Kind.Ai)?.text ?? "").Trim();
-            var said = error != null ? "Not done — stopped: " + error : string.Join("\n", last.Split('\n').Take(4));
+            // it ended on a question: the main gets the question itself (the first lines would be its preamble)
+            int qi = last.LastIndexOf("QUESTION:", StringComparison.Ordinal);
+            var q = error == null && LiveAgentWindow.AsksQuestion(last) ? (qi >= 0 ? last.Substring(qi) : string.Join("\n", last.Split('\n').TakeLast(8))).Trim() : null;
+            var said = error != null ? "Not done — stopped: " + error : q != null ? "Question — " + q : string.Join("\n", last.Split('\n').Take(4));
             var text = $"(Report of your sub-chat “{c.Title}”:) {said}";
             Add(main, Kind.Step, $"report from “{c.Title}”: " + said.Split('\n')[0]);
             bool othersWork = All.Values.Any(x => x.sub && x.parent == main.id && x != c && BusyIn(x));
@@ -917,7 +939,7 @@ namespace FlexLab.Live
             if (BusyIn(chat))
             {
                 chat.lines[chat.lines.Count - 1].midRun = true;   // part of the request at work: no fork/rewind point of its own   // it is working on this chat: the message reaches it now, in the middle of the work, like typing into Claude Code
-                Send(RunOf(chat), "(The person adds while you work — a correction or an answer to what you are doing: just follow it; a new thing goes into `tasks` now (with what you are doing, if there is no list yet), then go on: same files or system as your work — yours, after the current one; independent of it and more than a few edits — its own sub-chat with `chats`.) " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : text) +
+                Send(RunOf(chat), "(The person adds while you work — a correction: just follow it; a new thing: into `tasks`, then yours after the current one, or its own sub-chat if independent and big.) " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : text) +
                     (files.Count == 0 ? "" : "\nAttached:\n" + string.Join("\n", files.Select(f => "- " + AttachInfo(f)))));
                 return;
             }
@@ -1120,12 +1142,24 @@ namespace FlexLab.Live
             catch (Exception e) { Add(chat, Kind.Error, "Couldn't start Claude Code: " + e.Message); }
         }
 
+        // tasks the previous request left not done (it asked a question, or stopped): this request may be the answer — they must not be lost
+        static string StillOpen(Chat chat)
+        {
+            if (chat == null) return "";
+            int me = chat.lines.FindLastIndex(x => x.kind == Kind.Me && !x.queued && !x.midRun);
+            int pi = me < 0 ? -1 : chat.lines.FindLastIndex(me, x => x.kind == Kind.Plan);
+            int prev = me <= 0 ? -1 : chat.lines.FindLastIndex(me - 1, x => x.kind == Kind.Me && !x.queued && !x.midRun);
+            if (pi < 0 || pi < prev) return "";   // only the list of the request just before this one
+            var left = chat.lines[pi].text.Split('\n').Where(x => x.Length > 0 && !x.StartsWith("completed|")).Select(x => x.Substring(x.IndexOf('|') + 1)).ToList();
+            return left.Count == 0 ? "" : "Still open from before: " + string.Join("; ", left) + " — if still wanted, keep them in your `tasks` (drop what the person cancelled).\n";
+        }
+
         static string Prompt(string text, List<string> files, Chat chat)
         {
             var scene = UnityEditor.SceneManagement.EditorSceneManager.GetActiveScene();
             var facts = ProjectFacts.Describe();
             var around = ProjectFacts.Around(text) + AgentContext.For(chat?.id);   // per request: never part of the facts diffed between requests
-            var request = RequestChanges.TakeNote(chat?.id) + "Request: " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : SkillAsk(text)) +
+            var request = RequestChanges.TakeNote(chat?.id) + StillOpen(chat) + "Request: " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : SkillAsk(text)) +
                 (BigHelpers ? "\n(If this is a big new mechanic or system of several files, or several separate parts, do it in parallel: after reading the rules, " +
                     "write the contract to Library/FlexLabLive/agent/plan.md — the files, each class's public members and who " +
                     "calls what, how it attaches to the scene, the requirements each part must meet. In ONE message start one flexlab-helper per part but one " +
@@ -1155,18 +1189,7 @@ namespace FlexLab.Live
             $"{(scene.path.Length > 0 ? scene.path : "(untitled)")}{(GitBranch != null ? ", git branch " + GitBranch : "")}{(scene.isDirty ? " — it has unsaved edits (save it with yours, then say what `git diff --stat` shows — without a path: .unity files can't be read)" : "")}.\n" +
             facts + ProjectFacts.RulesInline() + around +
             "Scene objects, assets and every check in the game go through the tool mcp__flexlab__run (the rules for it are in your instructions).\n" +
-            "Unless the message is only a question or one tiny edit, your first tool call is mcp__flexlab__tasks — every thing asked " +
-            "(\"fix X, change Y and commit\" = 3 tasks; one bug or feature = one line), in the person's words. " +
-            "The person sees this list above the chat. Then ONE at a time: in_progress → do it and check it → completed, sending the whole list each time.\n" +
-            "A list of several separate tasks: follow \"A big list of tasks\" in your rules before changing anything.\n" +
-            "Never commit on your own; when the person asks for the work and a commit in one message, do the work, say what to check and ask " +
-            "QUESTION: Commit now? before committing. Commits: one per task (flexlab commit --files with only that task's files), never all in one.\n" +
-            "Every request is rewindable (its file and scene changes): for reversible edits take the obvious default and act — ask only when the result " +
-            "would really differ or before deleting assets.\n" +
-            "Work like a normal Claude Code. If something that changes the result is unclear (which object, how a mechanic should behave, a risky or irreversible step), " +
-            "ask BEFORE doing it: end your answer with exactly\nQUESTION: <one short question>\n1. <option> (recommended)\n2. <option>\n(2–4 options) — " +
-            "the person picks a button or writes their own answer, and you continue. Every question with options uses exactly this format, at the very end " +
-            "(nothing after it) — never options like (a)/(b) in the text.\n" +
+            "Work like a normal Claude Code. Tasks, questions and commits: as in your rules — the person sees your task list above the chat and answers a QUESTION with buttons.\n" +
             (FullAccess ? "You have this whole computer like a normal Claude Code: other programs (Blender, Maya, audio tools, ffmpeg…) through their " +
                 "command line (e.g. Blender in the background: `/Applications/Blender.app/Contents/MacOS/Blender -b --python file.py`, export .fbx/.glb " +
                 "into Assets/…, then AssetDatabase.ImportAsset + place it with flexlab run) or through your MCP servers; use subagents for big parallel work.\n" : "") +

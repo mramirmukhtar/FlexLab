@@ -984,7 +984,9 @@ namespace FlexLab.Live.Hot
                     if (quiet) return;
                     Failed++;
                     var lines = err.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
-                    foreach (var line in lines) Debug.LogError("[hot] " + line);
+                    // a FlexLab AI chat is in the middle of changing these files: it gets the errors itself — a warning, not a red error
+                    bool agentMid = files.Intersect(FlexLab.Live.AgentMcp.ProjectFiles()).Any();
+                    foreach (var line in lines) { if (agentMid) Debug.LogWarning("[hot] " + line); else Debug.LogError("[hot] " + line); }
                     lastErrors = lines;
                     var broken = new Dictionary<string, string>();
                     foreach (var line in lines) { var m = System.Text.RegularExpressions.Regex.Match(line, @"^(Assets/[^(]+)\("); if (m.Success && !broken.ContainsKey(m.Groups[1].Value)) broken[m.Groups[1].Value] = line; }
@@ -1022,7 +1024,7 @@ namespace FlexLab.Live.Hot
                 }
                 foreach (var (orig, hot, on) in pairs)
                 {
-                    if (!SameLayout(orig, hot, out var why)) { bad.Add($"RESTART: {orig.Name}: {why} — this edit will work after restarting Play"); continue; }
+                    if (!SameLayout(orig, hot, out var why) || (why = VirtualSlotsOff(orig, hot, asm)) != null) { bad.Add($"RESTART: {orig.Name}: {why} — this edit will work after restarting Play"); continue; }
                     latest.TryGetValue(orig, out var prev);
                     CopyStatics(prev ?? orig, hot, map, on);
                     methods += Redirect(orig, hot, map, on);
@@ -1173,6 +1175,71 @@ namespace FlexLab.Live.Hot
             for (int i = 0; i < fa.Count; i++)
                 if (fa[i].Item1 != fb[i].Item1 || !SameSlot(fa[i].FieldType, fb[i].FieldType)) { why = $"field {fa[i].Name} changed type"; return false; }
             return true;
+        }
+
+        // The object in the game keeps the old class's method table. Its slot numbers come from the virtual methods the class declares,
+        // and a generator can add some to the running class (FishNet: Awake_UserLogic_… for a virtual Awake) that the new version lacks —
+        // then the new version's own slot numbers are off by those, and a call through one of its virtual methods lands in a neighbouring
+        // method of the object (garbage, NaN, endless recursion — a crashed Unity). The compiler calls them through the old class; if a
+        // call like that is still in the new code (callvirt/ldvirtftn on the new version's own virtual), the swap is refused.
+        static string VirtualSlotsOff(Type orig, Type hot, Assembly asm)
+        {
+            List<MethodInfo> Slots(Type t) => t.GetMethods(All).Where(m => m.IsVirtual && !m.IsStatic && m.GetBaseDefinition().DeclaringType == t).OrderBy(m => m.MetadataToken).ToList();
+            string Sig(MethodInfo m) => m.Name + "(" + string.Join(",", m.GetParameters().Select(p => p.ParameterType.Name)) + ")";
+            var a = Slots(orig).Select(Sig).ToList(); var b = Slots(hot);
+            if (a.SequenceEqual(b.Select(Sig))) return null;
+            var own = new HashSet<int>(b.Select(m => m.MetadataToken));
+            foreach (var t in asm.GetTypes())
+                foreach (var m in t.GetMethods(All).Cast<MethodBase>().Concat(t.GetConstructors(All)))
+                {
+                    var target = VirtualCalls(m).FirstOrDefault(c => c.Module == hot.Module && own.Contains(c.MetadataToken));
+                    if (target == null) continue;
+                    var extra = a.Except(b.Select(Sig)).Take(3).ToList();
+                    return $"its virtual methods sit in other slots than in the running class{(extra.Count > 0 ? " (the running class also has " + string.Join(", ", extra) + ", added by a code generator)" : "")}, "
+                         + $"and {t.Name}.{m.Name} calls {target.Name} through the new version — it would land in the wrong method, so it was not swapped";
+                }
+            return null;
+        }
+
+        static OpCode[] ops1, ops2;
+        /// Methods called virtually (callvirt, ldvirtftn) in a method's IL.
+        static IEnumerable<MethodBase> VirtualCalls(MethodBase m)
+        {
+            byte[] il;
+            try { il = m.GetMethodBody()?.GetILAsByteArray(); } catch { il = null; }
+            if (il == null) yield break;
+            if (ops1 == null)
+            {
+                ops1 = new OpCode[256]; ops2 = new OpCode[256];
+                foreach (var f in typeof(OpCodes).GetFields(BindingFlags.Public | BindingFlags.Static))
+                {
+                    var o = (OpCode)f.GetValue(null);
+                    if (o.Size == 1) ops1[(byte)o.Value] = o; else ops2[(byte)((ushort)o.Value & 0xFF)] = o;
+                }
+            }
+            Type[] targs = null, margs = null;
+            try { targs = m.DeclaringType != null && m.DeclaringType.IsGenericType ? m.DeclaringType.GetGenericArguments() : null; margs = m.IsGenericMethod ? m.GetGenericArguments() : null; } catch { }
+            for (int i = 0; i < il.Length;)
+            {
+                var op = il[i] == 0xFE && i + 1 < il.Length ? ops2[il[++i]] : ops1[il[i]];
+                i++;
+                int size = op.OperandType switch
+                {
+                    OperandType.InlineNone => 0,
+                    OperandType.ShortInlineBrTarget or OperandType.ShortInlineI or OperandType.ShortInlineVar => 1,
+                    OperandType.InlineVar => 2,
+                    OperandType.InlineI8 or OperandType.InlineR => 8,
+                    OperandType.InlineSwitch => 4 + 4 * (i + 4 <= il.Length ? BitConverter.ToInt32(il, i) : 0),
+                    _ => 4,
+                };
+                if ((op == OpCodes.Callvirt || op == OpCodes.Ldvirtftn) && i + 4 <= il.Length)
+                {
+                    MethodBase c = null;
+                    try { c = m.Module.ResolveMethod(BitConverter.ToInt32(il, i), targs, margs); } catch { }
+                    if (c != null) yield return c;
+                }
+                i += size;
+            }
         }
 
         // Same slot in memory: the same (or paired) type; any two reference types (a pointer); an enum and its number.

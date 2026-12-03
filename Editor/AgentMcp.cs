@@ -413,12 +413,13 @@ namespace FlexLab.Live
             var session = (string)ev["session_id"] ?? "";
             if ((string)ev["hook_event_name"] == "Stop")
             {   // the agent is about to finish: its task list above the chat must not be left behind (once — then it may stop)
-                string left = null, broken = null;
+                string left = null, broken = null, added = null;
                 if ((bool?)ev["stop_hook_active"] != true)
                 {
                     // an answer that ends with a QUESTION waits for the person: the tasks stay pending, nothing to push
                     bool asked = LiveAgentWindow.AsksQuestion((string)ev["last_assistant_message"] ?? LastAnswer((string)ev["transcript_path"]) ?? "");
                     try { if (!asked) left = await Main(() => LiveAgent.UnfinishedTasks(session)); } catch { }
+                    try { if (!asked) added = await Main(() => LiveAgent.MidRunUnlisted(session)); } catch { }
                     try { broken = await Main(() => DoneGate.Audit(session)); } catch (Exception e) { onMain.Enqueue(() => Debug.LogWarning("[flexlab] done check: " + e.Message)); }
                 }
                 var reason = broken ?? "";
@@ -426,6 +427,8 @@ namespace FlexLab.Live
                     "really is now (completed for what you did; don't redo work). Then do what is still left now, one at a time as before — the person asked for it. If your answer ended with a QUESTION for " +
                     "the person, only update the list and stop — write nothing, the question stands. Otherwise leave a task only if a chat you opened works on it: say so in one line." +
                     (broken == null ? " Write nothing else about this list or this note." : "");
+                if (added != null) reason += (reason.Length > 0 ? "\n\n" : "") + "While you worked the person added: " + added + " — and your task list wasn't sent since. " +
+                    "If it is new work, put it into mcp__flexlab__tasks and do it now; if it was a correction or an answer you already followed, write nothing about this and stop.";
                 await Answer(c, (reason.Length == 0 ? new JObject() : new JObject { ["decision"] = "block", ["reason"] = reason }).ToString(Newtonsoft.Json.Formatting.None));
                 return;
             }
@@ -564,10 +567,8 @@ namespace FlexLab.Live
                 ["description"] = "Used by Claude Code itself to ask the person for permission; don't call it.",
                 ["inputSchema"] = new JObject { ["type"] = "object", ["properties"] = new JObject { ["tool_name"] = new JObject { ["type"] = "string" }, ["input"] = new JObject { ["type"] = "object" }, ["tool_use_id"] = new JObject { ["type"] = "string" } } },
             },
-            Tool("tasks", "The task list the person sees above the chat, with checkmarks. When the person asks for several things (or one big " +
-                "thing with clear parts), list them here first, then work ONE at a time: mark it in_progress, do it and check it, mark it completed " +
-                "(the chat shows \"Finished: …\"), then start the next. Send the whole list every time; add a task you find on the way. " +
-                "Also for one bug or feature that takes more than a tiny edit — one line. Not for a question or one tiny edit.",
+            Tool("tasks", "The task list the person sees above the chat, with checkmarks: what they asked, in their words (when to make one: your rules). " +
+                "ONE in_progress at a time (a task given to a sub-chat stays in_progress); completed shows \"Finished: …\" in the chat. Send the whole list every time.",
                 new JObject
                 {
                     ["tasks"] = new JObject { ["type"] = "array", ["description"] = "every task, in order", ["items"] = new JObject
@@ -583,8 +584,8 @@ namespace FlexLab.Live
             Tool("chats", "Open sub-chats: new FlexLab AI chats under this one that work at the same time as you, one independent task (or one ordered " +
                 "group of tasks) each. Only for tasks that share no files, scene objects or system with each other or with what you do yourself — those stay " +
                 "with one agent, in order. Not for small tasks (do them yourself) or parts of one task (helpers). At most 3 at work. `plan` is the whole split " +
-                "in a few lines (who does what, in what order, what you keep for last) — every sub-chat gets it. `task` is all else a sub-chat knows: the person's " +
-                "words for it, what you already found (files, objects, the cause), what it must not touch. Each reports to you when it ends; write to one with message.",
+                "in a few lines (who does what, in what order, what you keep for last) — every sub-chat gets it. `task` is written to the sub-agent and shown in its chat as a note from you: what to do, " +
+                "what you already found (files, objects, the cause), what it must not touch — in the person's language, never describing the person (their own message is passed along by itself). Each reports to you when it ends; write to one with message.",
                 new JObject
                 {
                     ["plan"] = new JObject { ["type"] = "string", ["description"] = "the whole split in a few lines" },

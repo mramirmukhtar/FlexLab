@@ -1,5 +1,12 @@
 # What's new in FlexLab
 
+## 0.6.56 — 2026-12-03
+- Fixed a Unity crash: a pause point (or a live code change) in a FishNet network class with a virtual Awake gave wrong values and could crash the editor. Now its virtual members run right; a change that still can't be swapped safely is refused with a clear note.
+- Sub-chats open with your own words; the main chat's brief is a note in your language; a sub-chat's tasks are what you asked, not its steps. A sub-chat that ends on a question passes the question on.
+- Tasks left open when the agent asked you something carry over to your answer; something you added while it worked is not dropped at the end.
+- Compile errors in files the agent is changing right now are yellow warnings, not red errors.
+- The rules for tasks, questions and commits are in one place, so the agent asks when your answer matters.
+
 ## 0.6.55 — 2026-12-03
 - Tasks left in the list are done before the agent stops, unless it asked you something or a sub-chat works on them.
 - The agent asks again when your answer changes the result (and only then); a question no longer gets pushed past by the task check.
