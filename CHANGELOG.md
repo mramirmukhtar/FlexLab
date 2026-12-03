@@ -1,5 +1,10 @@
 # What's new in FlexLab
 
+## 0.6.55 — 2026-12-03
+- Tasks left in the list are done before the agent stops, unless it asked you something or a sub-chat works on them.
+- The agent asks again when your answer changes the result (and only then); a question no longer gets pushed past by the task check.
+- A correction you add while it works is just followed; only a new thing goes into the task list. One bug or feature is one line in it.
+
 ## 0.6.54 — 2026-12-03
 - The task list stays above the chat when you add a message while the agent works, and shows even with one task; the list under the answer and the changed files no longer vanish after such a message.
 - The agent tells you in a short line what it found, what it does now and what is left while it works.

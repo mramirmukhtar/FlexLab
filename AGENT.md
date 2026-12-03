@@ -77,10 +77,13 @@ topic (read only the topic you need).
   - `Hot.Keep(go)` after a change in Play — kept on the scene object after Play (help `prefabs-keep`).
 
 ## FlexLab AI's own tools (MCP)
-- `tasks {tasks:[{text,status}]}`: your FIRST call on any request that is more than a question or one tiny edit — every thing asked (or a big job's main steps), then ONE at a time:
+- `tasks {tasks:[{text,status}]}`: your FIRST call on any request that is more than a question or one tiny edit — every thing asked (one bug or feature = one line), then ONE at a time:
   in_progress → do it and check it → completed (the person sees "Finished: …") → the next. Send the whole list each time.
 - While you work, keep the person in the picture like Claude Code does: a short line in the chat (1–2 sentences, their language) whenever
   something turns — what you found or caught, what you do now, what is left. Not before every tool call; never a long text mid-work.
+- Ask only when the answer changes the result — which object, how a mechanic should behave, a real choice between designs, a risky or
+  irreversible step — and before doing it; otherwise take the obvious default and say it. End the answer with `QUESTION: <one short question>`
+  and 2–4 numbered options (recommended first), nothing after it. A question stops the work: the tasks stay pending.
 - `run` (check or change; `name` keeps it, `fresh` restores the savepoint, `patch:[{old,new}]` fixes and reruns the last code;
   without code: `{recheck:true}` reruns kept checks, `{play:"on"|"restart"}`, `{}` = the last edit's outcome;
   `{tests:"editmode"|"playmode", filter?}` the project's own tests — run them before saying done if it has any),

@@ -416,13 +416,16 @@ namespace FlexLab.Live
                 string left = null, broken = null;
                 if ((bool?)ev["stop_hook_active"] != true)
                 {
-                    try { left = await Main(() => LiveAgent.UnfinishedTasks(session)); } catch { }
+                    // an answer that ends with a QUESTION waits for the person: the tasks stay pending, nothing to push
+                    bool asked = LiveAgentWindow.AsksQuestion((string)ev["last_assistant_message"] ?? LastAnswer((string)ev["transcript_path"]) ?? "");
+                    try { if (!asked) left = await Main(() => LiveAgent.UnfinishedTasks(session)); } catch { }
                     try { broken = await Main(() => DoneGate.Audit(session)); } catch (Exception e) { onMain.Enqueue(() => Debug.LogWarning("[flexlab] done check: " + e.Message)); }
                 }
                 var reason = broken ?? "";
-                if (left != null) reason += (reason.Length > 0 ? "\n\n" : "") + "Your task list above the chat still shows these as not done: " + left + ". Call mcp__flexlab__tasks once with the whole list as it " +
-                    "really is now (completed for what you did). Don't redo work and don't repeat your answer; if you are waiting for the person or a chat you opened works on it, keep the rest as they are." +
-                    (broken == null ? " Write nothing about this list or this note — just stop." : "");
+                if (left != null) reason += (reason.Length > 0 ? "\n\n" : "") + "Your task list above the chat still shows these as not done: " + left + ". First call mcp__flexlab__tasks with the whole list as it " +
+                    "really is now (completed for what you did; don't redo work). Then do what is still left now, one at a time as before — the person asked for it. If your answer ended with a QUESTION for " +
+                    "the person, only update the list and stop — write nothing, the question stands. Otherwise leave a task only if a chat you opened works on it: say so in one line." +
+                    (broken == null ? " Write nothing else about this list or this note." : "");
                 await Answer(c, (reason.Length == 0 ? new JObject() : new JObject { ["decision"] = "block", ["reason"] = reason }).ToString(Newtonsoft.Json.Formatting.None));
                 return;
             }
@@ -651,6 +654,28 @@ namespace FlexLab.Live
         };
 
         // tools that only read: Claude Code may call several of them at once (api + inspect + probe in one step)
+        // the agent's last text in its transcript (Claude Code writes it before the Stop hook runs); null when unreadable
+        static string LastAnswer(string transcript)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(transcript) || !File.Exists(transcript)) return null;
+                using var fs = new FileStream(transcript, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                fs.Seek(Math.Max(0, fs.Length - 262144), SeekOrigin.Begin);
+                var lines = new StreamReader(fs, Encoding.UTF8).ReadToEnd().Split('\n');
+                for (int i = lines.Length - 1; i >= 0; i--)
+                {
+                    if (!lines[i].Contains("\"assistant\"")) continue;
+                    JObject j; try { j = JObject.Parse(lines[i]); } catch { continue; }
+                    if ((string)j["type"] != "assistant") continue;
+                    var text = string.Join("\n", (j["message"]?["content"] as JArray ?? new JArray()).Where(b => (string)b["type"] == "text").Select(b => (string)b["text"]));
+                    if (text.Trim().Length > 0) return text;
+                }
+            }
+            catch { }
+            return null;
+        }
+
         static readonly string[] ReadOnly = { "api", "inspect", "help" };
         static JObject Tool(string name, string description, JObject properties) => new JObject
         {

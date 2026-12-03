@@ -1,6 +1,6 @@
 {
   "name": "com.flexlab.live",
-  "version": "0.6.54",
+  "version": "0.6.55",
   "displayName": "FlexLab",
   "description": "Edit your game right in Play without recompiling, together with your team, with FlexLab AI (your own Claude Code) next to the Inspector. Editor only — your game and its networking are untouched.",
   "unity": "6000.3",

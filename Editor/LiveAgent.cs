@@ -917,7 +917,7 @@ namespace FlexLab.Live
             if (BusyIn(chat))
             {
                 chat.lines[chat.lines.Count - 1].midRun = true;   // part of the request at work: no fork/rewind point of its own   // it is working on this chat: the message reaches it now, in the middle of the work, like typing into Claude Code
-                Send(RunOf(chat), "(The person adds while you work — put each new thing into `tasks` now (with what you are doing, if there is no list yet), then go on: same files or system as your work — yours, after the current one; independent of it and more than a few edits — its own sub-chat with `chats`.) " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : text) +
+                Send(RunOf(chat), "(The person adds while you work — a correction or an answer to what you are doing: just follow it; a new thing goes into `tasks` now (with what you are doing, if there is no list yet), then go on: same files or system as your work — yours, after the current one; independent of it and more than a few edits — its own sub-chat with `chats`.) " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : text) +
                     (files.Count == 0 ? "" : "\nAttached:\n" + string.Join("\n", files.Select(f => "- " + AttachInfo(f)))));
                 return;
             }
@@ -1155,8 +1155,8 @@ namespace FlexLab.Live
             $"{(scene.path.Length > 0 ? scene.path : "(untitled)")}{(GitBranch != null ? ", git branch " + GitBranch : "")}{(scene.isDirty ? " — it has unsaved edits (save it with yours, then say what `git diff --stat` shows — without a path: .unity files can't be read)" : "")}.\n" +
             facts + ProjectFacts.RulesInline() + around +
             "Scene objects, assets and every check in the game go through the tool mcp__flexlab__run (the rules for it are in your instructions).\n" +
-            "ALWAYS, unless the message is only a question or one tiny edit: your FIRST tool call is mcp__flexlab__tasks — every thing asked " +
-            "(\"fix X, change Y and commit\" = 3 tasks; one big job = its main steps, e.g. look, change, check in Play), in the person's words. " +
+            "Unless the message is only a question or one tiny edit, your first tool call is mcp__flexlab__tasks — every thing asked " +
+            "(\"fix X, change Y and commit\" = 3 tasks; one bug or feature = one line), in the person's words. " +
             "The person sees this list above the chat. Then ONE at a time: in_progress → do it and check it → completed, sending the whole list each time.\n" +
             "A list of several separate tasks: follow \"A big list of tasks\" in your rules before changing anything.\n" +
             "Never commit on your own; when the person asks for the work and a commit in one message, do the work, say what to check and ask " +
