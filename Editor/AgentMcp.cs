@@ -820,6 +820,21 @@ namespace FlexLab.Live
             if (await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(200))) != run)
                 await Main(() => HotReload.DropCheck("ERROR the check stopped answering after 200 s — dropped it; run it again"));
             var check = await run;
+            // failed under Hot.Fast: speed changes collisions, hits and input, so the FAIL may be the speed's — run it once more at
+            // normal speed right away (from the savepoint in Play), and answer with that run
+            var fastRows = System.Text.RegularExpressions.Regex.Match(check, @"Checks: (\d+)/(\d+) pass");
+            if (check.Split('\n')[0].Contains("(Hot.Fast)") && fastRows.Success && fastRows.Groups[1].Value != fastRows.Groups[2].Value && await Main(() => EditorApplication.isPlaying))
+            {
+                await Main(() => { global::Hot.NoFast = true; return true; });
+                try
+                {
+                    var again = await Main(() => HotReload.RunAsync(code, true, checkName));
+                    if (await Task.WhenAny(again, Task.Delay(TimeSpan.FromSeconds(200))) != again)
+                        await Main(() => HotReload.DropCheck("ERROR the check stopped answering after 200 s — dropped it; run it again"));
+                    check = $"at {check.Split('\n')[0].Split(new[] { " — ran at " }, StringSplitOptions.None).ElementAtOrDefault(1)?.Split(' ')[0] ?? "4x"} speed (Hot.Fast) it gave {fastRows.Value}; FlexLab ran it again at normal speed from the savepoint — this is that run (Hot.Fast was skipped):\n" + await again;
+                }
+                finally { await Main(() => { global::Hot.NoFast = false; return true; }); }
+            }
             await Main(() =>
             {
                 if (EditorApplication.isPlaying && !EditorApplication.isPaused && PauseAfterCheck)

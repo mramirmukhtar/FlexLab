@@ -568,7 +568,8 @@ public static class Hot
     static float? timeWas, captureWas;
     /// Game time runs x times faster for this check — for long waits (a flight, a timer, a walk across the level); set back when the
     /// check ends. Not for checks of frame-by-frame input feel.
-    public static void Fast(float x = 4) { if (timeWas == null) timeWas = Time.timeScale; Time.timeScale = x; }
+    public static void Fast(float x = 4) { if (NoFast) return; if (timeWas == null) timeWas = Time.timeScale; Time.timeScale = x; }
+    internal static bool NoFast;   // FlexLab reruns a check that failed under Fast at normal speed
     /// Every frame advances exactly dt game seconds, however slow the editor is — repeatable traces and before/after compares; set back
     /// when the check ends.
     public static void Fixed(float dt = 1 / 60f) { if (captureWas == null) captureWas = Time.captureDeltaTime; Time.captureDeltaTime = dt; }

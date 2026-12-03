@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.68 — 2026-12-04
+- A check that fails at fast game speed (`Hot.Fast`) is run again at normal speed by itself, so the speed no longer gives false fails.
+
 ## 0.6.67 — 2026-12-03
 - Fewer, sharper checks in the game: only real checks show as "Checked" (reading the game is "Looked", scene edits "Changed").
 - A check starts from a clean scene by itself, so leftovers of earlier runs don't fail it.
