@@ -564,7 +564,7 @@ namespace FlexLab.Live
             Tool("tasks", "The task list the person sees above the chat, with checkmarks. When the person asks for several things (or one big " +
                 "thing with clear parts), list them here first, then work ONE at a time: mark it in_progress, do it and check it, mark it completed " +
                 "(the chat shows \"Finished: …\"), then start the next. Send the whole list every time; add a task you find on the way. " +
-                "Not for a single small request.",
+                "Also for one bug or feature that takes more than a tiny edit — one line. Not for a question or one tiny edit.",
                 new JObject
                 {
                     ["tasks"] = new JObject { ["type"] = "array", ["description"] = "every task, in order", ["items"] = new JObject

@@ -1,5 +1,9 @@
 # What's new in FlexLab
 
+## 0.6.53 — 2026-12-03
+- What you add while the agent works goes into its task list; a separate job goes to its own sub-chat, the same system stays with the agent, in order.
+- The task list is used for one bug or feature too, not only for several.
+
 ## 0.6.52 — 2026-12-03
 - Replay: each part goes on up to 2 sheets of 48 frames — every frame when it is short, every 2nd when it is long, so nothing in between is lost.
 - A bug only you can reproduce by playing: the agent sets a pause point in your Play and waits for it, instead of asking you to copy logs.

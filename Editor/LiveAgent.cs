@@ -917,7 +917,7 @@ namespace FlexLab.Live
             if (BusyIn(chat))
             {
                 chat.lines[chat.lines.Count - 1].midRun = true;   // part of the request at work: no fork/rewind point of its own   // it is working on this chat: the message reaches it now, in the middle of the work, like typing into Claude Code
-                Send(RunOf(chat), "(The person adds while you work:) " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : text) +
+                Send(RunOf(chat), "(The person adds while you work — put each new thing into `tasks` now (with what you are doing, if there is no list yet), then go on: same files or system as your work — yours, after the current one; independent of it and more than a few edits — its own sub-chat with `chats`.) " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : text) +
                     (files.Count == 0 ? "" : "\nAttached:\n" + string.Join("\n", files.Select(f => "- " + AttachInfo(f)))));
                 return;
             }
