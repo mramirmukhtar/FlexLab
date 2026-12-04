@@ -1965,6 +1965,14 @@ namespace FlexLab.Live
             };
             GiveTypingBack();
         }
+        /// Run something that opens or focuses a window (the restart countdown) without taking the chat's cursor away.
+        internal static void KeepFocusThrough(Action a)
+        {
+            var w = EditorWindow.focusedWindow as LiveAgentWindow; bool typing = w != null && w.inputFocusedNow;
+            a();
+            if (w == null) return;
+            EditorApplication.delayCall += () => { if (!w) return; w.Focus(); if (typing) w.focusInput = true; w.Repaint(); };
+        }
         static void GiveTypingBack()
         {
             if (!SessionState.GetBool(TypingKey, false)) return;
@@ -3757,6 +3765,7 @@ namespace FlexLab.Live
             bool busyAny = LiveAgent.Busy, busyHere = LiveAgent.BusyIn(chat);
             bool focused = GUI.GetNameOfFocusedControl() == "agentInput";
             inputFocusedNow = focused;
+            if (focused && e.type == EventType.KeyDown) TypingHold.Note();   // arrows, a selection, a pause to think: still typing
             NoteTyping();
             // the next step Claude Code guessed (AgentSuggest): only in this chat's empty input after its turn, not while a card waits for an answer
             if (input.Length > 0) AgentSuggest.Drop(chat.id);   // typing (or dictation, a paste) makes it go

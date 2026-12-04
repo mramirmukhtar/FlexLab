@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.71 — 2026-12-04
+- Typing in the chat is no longer cut off while the agent works: Play started by FlexLab doesn't take the keyboard focus, and the restart countdown gives the cursor back.
+
 ## 0.6.70 — 2026-12-04
 - After FlexLab updates, the agent gets the new rules on its next request (the conversation goes on).
 

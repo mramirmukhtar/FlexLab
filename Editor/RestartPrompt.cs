@@ -94,7 +94,7 @@ namespace FlexLab.Live
             w.position = new Rect(main.center.x - size.x / 2, main.y + 120, size.x, size.y);
             // Utility: a floating window above the main window on Mac and Windows, not modal, and it doesn't bring Unity in front of
             // another app. When the main window is rebuilt (a view maximized or restored) it can drop behind it: Watch shows it anew then.
-            w.ShowUtility();
+            LiveAgentWindow.KeepFocusThrough(w.ShowUtility);   // someone typing in the chat goes on typing there
             w.Repaint();
         }
 

@@ -32,6 +32,8 @@ namespace FlexLab.Live
         static AgentPlay()
         {
             EditorApplication.playModeStateChanged += st => { if (st == PlayModeStateChange.EnteredEditMode) SessionState.SetBool(AgentPlayKey, false); };
+            EditorApplication.playModeStateChanged += st => { if (st == PlayModeStateChange.EnteredPlayMode || st == PlayModeStateChange.EnteredEditMode) FocusedBack(); };
+            FocusedBack();   // a switch that ended in a script reload
             Application.logMessageReceived += OnLog;
             EditorApplication.update += Tick;
             var saved = SessionState.GetString(OpKey, "");
@@ -99,9 +101,47 @@ namespace FlexLab.Live
             TypingHold.When(() =>   // not while someone types in the chat: the switch freezes Unity and the keys would be lost
             {
                 if (playing) EditorApplication.ExitPlaymode();
-                else { SessionState.SetBool(AgentPlayKey, true); if (fd >= 0) Hot.HotReload.SkipNextReload(); EditorApplication.EnterPlaymode(); }
+                else { SessionState.SetBool(AgentPlayKey, true); if (fd >= 0) Hot.HotReload.SkipNextReload(); EnterQuiet(); }
             });   // fd: a compile just reloaded
             return task;
+        }
+
+        // ── Play started by FlexLab (a check, a restart, a hot restart) doesn't take the keys: Unity's "Play Focused" puts the
+        // Game view in front, and whoever was typing in the chat went on typing into the game. Those Game views enter unfocused
+        // and are set back once Play is on. ──
+        const string UnfocusedKey = "FlexLabLive.playUnfocused";
+        static PropertyInfo PlayBehavior => typeof(EditorWindow).Assembly.GetType("UnityEditor.PlayModeView")?.GetProperty("enterPlayModeBehavior", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+
+        /// EditorApplication.EnterPlaymode, without moving the keyboard focus.
+        public static void EnterQuiet()
+        {
+            try
+            {
+                var p = PlayBehavior;
+                if (p != null && p.PropertyType.IsEnum && Enum.IsDefined(p.PropertyType, "PlayUnfocused"))
+                {
+                    var ids = new System.Collections.Generic.List<string>();
+                    foreach (var v in Resources.FindObjectsOfTypeAll(p.DeclaringType))
+                        if (p.GetValue(v).ToString() == "PlayFocused") { p.SetValue(v, Enum.Parse(p.PropertyType, "PlayUnfocused")); ids.Add(v.GetInstanceID().ToString()); }
+                    if (ids.Count > 0) SessionState.SetString(UnfocusedKey, string.Join(",", ids));
+                }
+            }
+            catch (Exception e) { Debug.LogWarning("[live] Play without focus: " + e.Message); }
+            EditorApplication.EnterPlaymode();
+        }
+
+        static void FocusedBack()
+        {
+            var ids = SessionState.GetString(UnfocusedKey, "");
+            if (ids.Length == 0 || EditorApplication.isPlayingOrWillChangePlaymode != EditorApplication.isPlaying) return;
+            SessionState.EraseString(UnfocusedKey);
+            try
+            {
+                var p = PlayBehavior; if (p == null) return;
+                foreach (var v in Resources.FindObjectsOfTypeAll(p.DeclaringType))
+                    if (ids.Split(',').Contains(v.GetInstanceID().ToString()) && p.GetValue(v).ToString() == "PlayUnfocused") p.SetValue(v, Enum.Parse(p.PropertyType, "PlayFocused"));
+            }
+            catch { }
         }
 
         static void OnLog(string message, string stack, LogType type)
@@ -140,7 +180,7 @@ namespace FlexLab.Live
                     {
                         Phase("entering"); SessionState.SetBool(AgentPlayKey, true);
                         if ((int)op["reloads"] > 0) Hot.HotReload.SkipNextReload();   // scripts recompiled after Play: that reload is enough
-                        TypingHold.When(EditorApplication.EnterPlaymode); return;
+                        TypingHold.When(EnterQuiet); return;
                     }
                     var compileFail = EditorUtility.scriptCompilationFailed;
                     Finish($"Play: off — left in {Now - (double)op["started"]:0.0} s" + ((int)op["reloads"] > 0 ? ", scripts recompiled after Play" : "")

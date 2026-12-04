@@ -94,7 +94,7 @@ namespace FlexLab.Live.Hot
             if (!SessionState.GetBool(ReenterKey, false) || EditorApplication.isPlayingOrWillChangePlaymode) return;
             if (EditorApplication.isCompiling || TypingHold.Holding) { Later.Run(Reenter); return; }   // not while someone types in the chat: it freezes Unity
             SessionState.SetBool(ReenterKey, false);
-            EditorApplication.EnterPlaymode();
+            AgentPlay.EnterQuiet();
         }
         static bool Missing()
         {

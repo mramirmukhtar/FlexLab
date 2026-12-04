@@ -1505,7 +1505,7 @@ namespace FlexLab.Live.Hot
                     Report("RESTARTING", "restarting Play: exiting, Unity compiles the code, entering again", new string[0]);
                     EditorApplication.ExitPlaymode();
                 }
-                else EditorApplication.EnterPlaymode();
+                else AgentPlay.EnterQuiet();
             }
             if (!EditorApplication.isPlaying && !EditorApplication.isPlayingOrWillChangePlaymode && SessionState.GetBool(ReenterKey, false)
                 && !EditorApplication.isCompiling && !EditorApplication.isUpdating && EditorApplication.timeSinceStartup - exitedAt > 2 && !TypingHold.Holding)
@@ -1516,7 +1516,7 @@ namespace FlexLab.Live.Hot
                 {
                     SkipNextReload();
                     if (SessionState.GetBool(ReenterAgentKey, false)) { SessionState.SetBool(ReenterAgentKey, false); SessionState.SetBool(AgentPlay.AgentPlayKey, true); }
-                    EditorApplication.EnterPlaymode();
+                    AgentPlay.EnterQuiet();
                 }
             }
         }
