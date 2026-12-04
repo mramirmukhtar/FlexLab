@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.70 — 2026-12-04
+- After FlexLab updates, the agent gets the new rules on its next request (the conversation goes on).
+
 ## 0.6.69 — 2026-12-04
 - Faster checks: long waits can run at 4x (`Hot.Until(..., fast: true)`, `Hot.Wait(s, fast: true)`), while the lines that judge always run at normal speed.
 - A wait for a condition right after a timed wait no longer stalls the check.

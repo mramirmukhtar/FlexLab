@@ -1031,7 +1031,7 @@ namespace FlexLab.Live
             Directory.CreateDirectory(Dir);
             var root = Path.GetFullPath(".");
             var model = Model == "auto" ? "opus" : Model;   // Auto = the strongest model: a short ask is often a new mechanic too
-            var setup = model + "|" + Effort + "|" + Access + (AgentSuggest.Flag ? "|suggest" : "");
+            var setup = model + "|" + Effort + "|" + Access + (AgentSuggest.Flag ? "|suggest" : "") + "|" + RulesStamp();   // FlexLab updated: a new process, so the new rules and tools reach it
             var run = RunOf(chat);
             if (run != null && Alive(run) && run.setup == setup)
             {   // its process is still there (the chat was used a moment ago): the request goes straight into it
@@ -1204,6 +1204,18 @@ namespace FlexLab.Live
         {
             var m = Regex.Match(text.Trim(), @"^/([\w:.-]+)\s*(.*)$", RegexOptions.Singleline);
             return m.Success ? $"use the skill /{m.Groups[1].Value} (the Skill tool) for this: {(m.Groups[2].Value.Length > 0 ? m.Groups[2].Value : "follow it")}" : text;
+        }
+
+        /// Which rules a process started with: the package version and its AGENT.md's size and date.
+        static string RulesStamp()
+        {
+            try
+            {
+                var pkg = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(LiveAgent).Assembly);
+                var f = pkg != null ? new FileInfo(Path.Combine(pkg.resolvedPath, "AGENT.md")) : null;
+                return pkg == null ? "" : pkg.version + (f != null && f.Exists ? "-" + f.Length + "-" + f.LastWriteTimeUtc.Ticks : "");
+            }
+            catch { return ""; }
         }
 
         /// AGENT.md of this package — the rules for agents, passed with every run.
