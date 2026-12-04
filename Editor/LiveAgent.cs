@@ -1790,6 +1790,12 @@ namespace FlexLab.Live
             step.result = Clip(text.Trim());
             if (step.tool == "Bash")   // "flexlab shot" and the like: the screenshot it wrote shows in the chat
                 foreach (Match m in Regex.Matches(text, @"[^\s""'`]+\.(png|jpe?g)\b", RegexOptions.IgnoreCase)) AddShot(step, m.Value);
+            if (check)
+            {   // a check's screenshots come as paths ("shot: …", "sheet: … — open this one"): the sheet if there is one, else each shot
+                var shots = Regex.Matches(text, @"^\s*(shot|sheet): (.+?\.(?:png|jpe?g))\b", RegexOptions.Multiline | RegexOptions.IgnoreCase).Cast<Match>().ToList();
+                var sheet = shots.LastOrDefault(m => m.Groups[1].Value.ToLowerInvariant() == "sheet");
+                foreach (var m in sheet != null ? new List<Match> { sheet } : shots.Take(6)) AddShot(step, m.Groups[2].Value.Trim(), copy: true);
+            }
             if (content is JArray arr)
                 foreach (var img in arr.Where(x => (string)x["type"] == "image"))
                     try
@@ -1803,13 +1809,14 @@ namespace FlexLab.Live
         }
 
         /// A picture the agent made or looked at, kept on its step so the chat shows it (not the person's own attachments: those show on their message).
-        static void AddShot(Line step, string path)
+        static void AddShot(Line step, string path, bool copy = false)
         {
             try
             {
                 step.files ??= new List<string>();
                 if (string.IsNullOrEmpty(path) || !FlexSystem.IsImage(path) || !File.Exists(path)) return;
-                var f = Keep(Path.GetFullPath(path));
+                // copy: a check's shots are written over by the next one with the same name (sheet.png): the chat keeps its own copy
+                var f = Keep(Path.GetFullPath(path), copy);
                 if (f.StartsWith(Path.GetFullPath(AttachDir)) || step.files.Contains(f)) return;
                 step.files.Add(f);
             }
@@ -1819,12 +1826,12 @@ namespace FlexLab.Live
         /// A picture or file the chat shows stays there: one outside the project (the agent's /tmp screenshots, a macOS screenshot
         /// dragged in from its temporary folder) is copied into Library/FlexLabLive/agent/media first and the chat keeps the copy —
         /// temporary folders get emptied, and the agent reuses its file names.
-        public static string Keep(string full)
+        public static string Keep(string full, bool always = false)
         {
             try
             {
                 var proj = Path.GetFullPath(".") + Path.DirectorySeparatorChar;
-                if (!File.Exists(full) || full.StartsWith(proj) || new FileInfo(full).Length > 50_000_000) return full;
+                if (!File.Exists(full) || full.StartsWith(proj) && !always || new FileInfo(full).Length > 50_000_000) return full;
                 var dir = Path.GetFullPath(Path.Combine(Dir, "media", DateTime.Now.ToString("yyyyMMdd")));
                 Directory.CreateDirectory(dir);
                 var copy = Path.Combine(dir, DateTime.Now.ToString("HHmmss-fff") + "-" + Path.GetFileName(full));

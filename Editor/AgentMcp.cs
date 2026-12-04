@@ -66,6 +66,18 @@ namespace FlexLab.Live
             return diskLow;
         }
 
+        /// The task list shown: and what the person will see wrong in it (several at once in progress; tasks closed in a batch at the end
+        /// show "not checked" in yellow — the person then can't tell what works).
+        static string TasksReply(JArray t)
+        {
+            int now = t.Count(x => (string)x["status"] == "in_progress");
+            var say = "Shown to the person.";
+            if (now > 1) say += $" {now} tasks are in_progress: keep ONE in_progress, the rest pending.";
+            if (t.Any(x => (string)x["status"] == "completed"))
+                say += " A task gets its proof from the checks since it went in_progress: mark each completed right after its own check — closed without one (or several at once) it shows \"not checked\" in yellow.";
+            return say;
+        }
+
         /// A tool that threw answers with what went wrong (the agent saw only "server answered 500" before) — a full disk said plainly.
         static async Task<JToken> CountedSafe(string name, JObject args)
         {
@@ -861,7 +873,7 @@ namespace FlexLab.Live
             "api" => AgentApi.Run,
             "inspect" => AgentInspect.Run,
             "help" => AgentHelp.Run,
-            "tasks" => a => a["tasks"] is JArray t && t.Count > 0 ? "Shown to the person." : "tasks: give the whole list [{text, status}]",
+            "tasks" => a => a["tasks"] is JArray t && t.Count > 0 ? TasksReply(t) : "tasks: give the whole list [{text, status}]",
             _ => null,
         };
 

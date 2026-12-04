@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.75 — 2026-12-04
+- The agent's check screenshots show in the chat under each check.
+- The agent is told when it keeps several tasks in progress or closes tasks without checking each one.
 ## 0.6.74 — 2026-12-04
 - A huge answer from a check no longer floods the agent: it gets the start and the end, the whole of it in a file.
 - Long chats keep everything you and the agent said; only old tool steps go.
