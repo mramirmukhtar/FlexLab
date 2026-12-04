@@ -107,7 +107,8 @@ namespace FlexLab.Live
         /// The Groq API key — only on this computer (EditorPrefs), never in the project or git.
         public static string GroqKey { get => EditorPrefs.GetString("FlexLab.Live.GroqKey", ""); set => EditorPrefs.SetString("FlexLab.Live.GroqKey", (value ?? "").Trim()); }
         /// Settings switch: Groq instead of Chrome (used only when a key is set).
-        public static bool GroqOn { get => EditorPrefs.GetBool("FlexLab.Live.DictGroq", true); set { EditorPrefs.SetBool("FlexLab.Live.DictGroq", value); if (value) MicDenied = false; } }
+        // on with every Unity start; turned off it stays off only until Unity restarts
+        public static bool GroqOn { get => SessionState.GetBool("FlexLab.Live.DictGroq", true); set { SessionState.SetBool("FlexLab.Live.DictGroq", value); if (value) MicDenied = false; } }
         // FlexLab's shared key, so dictation through Groq works for everyone at once (stored turned around, not as plain text);
         // the person's own key (Settings) is used instead when set. When the shared one is refused or its limit is used up,
         // dictation goes on through Chrome until Unity restarts.
@@ -118,8 +119,10 @@ namespace FlexLab.Live
         static bool UseGroq => GroqOn && Key.Length > 0 && !MicDenied;
         /// macOS gives Unity no sound (Unity isn't allowed the microphone, and often can't even be added to the list — Unity
         /// started from the Hub asks in the Hub's name): dictation goes through Chrome, which has its own permission. Remembered
-        /// on this computer; turning "Dictation through Groq" on again in Settings tries Unity's microphone again.
-        public static bool MicDenied { get => Application.platform == RuntimePlatform.OSXEditor && EditorPrefs.GetBool("FlexLab.Live.DictMicDenied", false); set => EditorPrefs.SetBool("FlexLab.Live.DictMicDenied", value); }
+        /// only until this Unity restarts (one silent recording — headphones switching, a Unity started without a mic — must not
+        /// turn Groq off for good, or in every project on the computer); turning "Dictation through Groq" on again tries at once.
+        public static bool MicDenied { get => Application.platform == RuntimePlatform.OSXEditor && SessionState.GetBool("FlexLab.Live.DictMicDenied", false); set => SessionState.SetBool("FlexLab.Live.DictMicDenied", value); }
+        [InitializeOnLoadMethod] static void ForgetOld() { EditorPrefs.DeleteKey("FlexLab.Live.DictMicDenied"); EditorPrefs.DeleteKey("FlexLab.Live.DictGroq"); }   // kept for good by older versions
         /// A one-line note while dictation runs (why it went through Chrome).
         public static string Note { get; private set; } = "";
         /// Dictation through Groq: the text comes all at once at the end, not word by word.

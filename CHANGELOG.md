@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.72 — 2026-12-04
+- Dictation through Groq is on whenever Unity starts; turning it off, or a silent microphone, lasts only until Unity restarts.
+
 ## 0.6.71 — 2026-12-04
 - Typing in the chat is no longer cut off while the agent works: Play started by FlexLab doesn't take the keyboard focus, and the restart countdown gives the cursor back.
 
