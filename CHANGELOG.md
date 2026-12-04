@@ -1,5 +1,9 @@
 # What's new in FlexLab
 
+## 0.6.74 — 2026-12-04
+- A huge answer from a check no longer floods the agent: it gets the start and the end, the whole of it in a file.
+- Long chats keep everything you and the agent said; only old tool steps go.
+- Code changes in Play work for `protected override` methods of networked objects (FishNet) too.
 ## 0.6.73 — 2026-12-04
 - A finished task shows only its own checks, and failing ones in yellow ("checks 2/8 pass — 6 failing").
 - A full disk is said plainly: the agent is told to ask you to free space, instead of a server error and checks stuck "already running"; under 1 GB free, checks don't start.

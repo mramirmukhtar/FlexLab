@@ -22,6 +22,33 @@ namespace FlexLab.Live
         static int port;
         static string token;   // a secret part of the address: only the agent FlexLab started knows it
         static readonly ConcurrentQueue<Action> onMain = new();
+        /// A text answer over 40k characters (a returned list of 20k objects came back as 550k once — it filled the agent's
+        /// context): its start and end go back, the whole of it to a file the agent can grep.
+        const int MaxAnswer = 40000;
+        static JToken Capped(string name, JToken result)
+        {
+            if (result?["content"] is not JArray parts) return result;
+            foreach (var part in parts)
+            {
+                var text = (string)part["text"];
+                if ((string)part["type"] != "text" || text == null || text.Length <= MaxAnswer) continue;
+                string file = null;
+                try
+                {
+                    var dir = System.IO.Path.GetFullPath(System.IO.Path.Combine("Library", "FlexLabLive", "agent", "answers"));
+                    System.IO.Directory.CreateDirectory(dir);
+                    foreach (var old in new System.IO.DirectoryInfo(dir).GetFiles().OrderByDescending(f => f.LastWriteTime).Skip(9)) old.Delete();
+                    file = System.IO.Path.Combine(dir, $"{name}-{DateTime.Now:HHmmss-fff}.txt");
+                    System.IO.File.WriteAllText(file, text);
+                }
+                catch { file = null; }
+                part["text"] = text.Substring(0, 30000) +
+                    $"\n\n… {text.Length - 38000} characters cut here (the answer was {text.Length}){(file != null ? " — all of it: " + file + " (grep it, don't read it whole)" : "")}. Return less next time: counts, the first few, what differs.\n\n" +
+                    text.Substring(text.Length - 8000);
+            }
+            return result;
+        }
+
         /// Under 1 GB free on the project's disk: Unity's own writes start failing (scene saves, Play's scene copy — a scene can come
         /// back with "broken PrefabInstance" errors). Checked at most every 10 s.
         static double diskAt = -100; static string diskLow;
@@ -44,7 +71,7 @@ namespace FlexLab.Live
         {
             var low = DiskLow();
             if (low != null && name is "run" or "pausepoint" or "play") return new JObject { ["content"] = new JArray(new JObject { ["type"] = "text", ["text"] = low }), ["isError"] = true };
-            try { return await Counted(name, args); }
+            try { return Capped(name, await Counted(name, args)); }
             catch (Exception e)
             {
                 var msg = FlexLab.Live.Hot.HotReload.IsDiskFull(e)

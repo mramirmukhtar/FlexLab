@@ -1017,6 +1017,25 @@ namespace FlexLab.Live.Hot
                     args[3] = References().ToArray(); args[9] = args[10] = null;
                     err = (string)compile.Invoke(null, args);
                 }
+                // An override whose base method a code weaver made public in the built game (FishNet does it to Awake/OnStartServer…
+                // of NetworkBehaviours): `protected override` doesn't compile against it (CS0507) — this compile gives it the base's access
+                for (int tries = 0; err != null && err.Contains("error CS0507") && tries < 2; tries++)
+                {
+                    var texts = (string[])args[2]; bool any = false;
+                    foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(err, @"([^\r\n(]+)\((\d+),\d+\): error CS0507: .*?overriding '(public|protected internal|internal|protected)' inherited"))
+                    {
+                        int i = Array.FindIndex(paths, x => x.Replace('\\', '/').EndsWith(m.Groups[1].Value.Trim().Replace('\\', '/')));
+                        if (i < 0) continue;
+                        var rows = texts[i].Split('\n'); int row = int.Parse(m.Groups[2].Value) - 1;
+                        if (row < 0 || row >= rows.Length) continue;
+                        var fixedRow = System.Text.RegularExpressions.Regex.Replace(rows[row], @"\b(?:(?:public|protected|internal|private)\s+)+(?=(?:\w+\s+)*override\b)", m.Groups[3].Value + " ");
+                        if (fixedRow == rows[row]) continue;
+                        rows[row] = fixedRow; texts[i] = string.Join("\n", rows); any = true;
+                    }
+                    if (!any) break;
+                    args[9] = args[10] = null;
+                    err = (string)compile.Invoke(null, args);
+                }
                 if (err != null)
                 {
                     memoryResult = err.Trim();

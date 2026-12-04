@@ -911,13 +911,27 @@ namespace FlexLab.Live
             return first.Length > 48 ? first.Substring(0, 46).TrimEnd() + "…" : first;
         }
 
+        /// Over 600 lines: the oldest tool steps of earlier requests go first, so what the person and the agent said stays
+        /// (a long night's work lost its whole start before); only past 2000 lines do the oldest messages go too.
+        static void Trim(Chat c)
+        {
+            int lastMe = c.lines.FindLastIndex(x => x.kind == Kind.Me), over = c.lines.Count - 600, removed = 0;
+            for (int i = 0; i < lastMe && removed < over; )
+                if (c.lines[i].kind == Kind.Step) { c.lines.RemoveAt(i); lastMe--; removed++; } else i++;
+            if (c.lines.Count > 2000) { removed += c.lines.Count - 2000; c.lines.RemoveRange(0, c.lines.Count - 2000); }
+            if (removed == 0) return;
+            // line marks kept by index move with the lines
+            if (planMark.TryGetValue(c.id, out var pm)) planMark[c.id] = Math.Max(0, pm - removed);
+            foreach (var k in taskLine.Keys.Where(k => k.StartsWith(c.id + "\u0001")).ToList()) taskLine[k] = Math.Max(0, taskLine[k] - removed);
+        }
+
         static Line Add(Chat c, Kind k, string text, List<string> files = null, bool queued = false)
         {
             if (c == null || (string.IsNullOrWhiteSpace(text) && (files == null || files.Count == 0))) return null;
             var line = new Line { kind = k, text = (text ?? "").Trim(), at = DateTime.Now.ToString("HH:mm"), ticks = DateTime.Now.Ticks, files = files?.ToList() ?? new List<string>(), queued = queued };
             c.lines.Add(line);
             if (k == Kind.Error && !text.StartsWith("Stopped.")) FlexReport.Agent(text);   // FlexLab AI failures go to the FlexLab team too (not the person's own Stop)
-            if (c.lines.Count > 600) c.lines.RemoveRange(0, c.lines.Count - 600);
+            if (c.lines.Count > 600) Trim(c);
             if (string.IsNullOrWhiteSpace(c.title) && k == Kind.Me) c.title = AutoTitle(c);
             c.updated = DateTime.Now.Ticks;
             if (!All.ContainsKey(c.id)) All[c.id] = c;
