@@ -22,6 +22,39 @@ namespace FlexLab.Live
         static int port;
         static string token;   // a secret part of the address: only the agent FlexLab started knows it
         static readonly ConcurrentQueue<Action> onMain = new();
+        /// Under 1 GB free on the project's disk: Unity's own writes start failing (scene saves, Play's scene copy — a scene can come
+        /// back with "broken PrefabInstance" errors). Checked at most every 10 s.
+        static double diskAt = -100; static string diskLow;
+        static string DiskLow()
+        {
+            var now = Environment.TickCount / 1000.0;
+            if (now - diskAt < 10) return diskLow;
+            diskAt = now;
+            try
+            {
+                var free = new System.IO.DriveInfo(System.IO.Path.GetPathRoot(System.IO.Path.GetFullPath("."))).AvailableFreeSpace;
+                diskLow = free < 1L << 30 ? $"ERROR the disk is almost full ({free / (1 << 20)} MB free). Unity's own writes fail now (scene saves, entering Play can break the scene's prefabs) — nothing was run. Tell the person to free disk space, then go on." : null;
+            }
+            catch { diskLow = null; }
+            return diskLow;
+        }
+
+        /// A tool that threw answers with what went wrong (the agent saw only "server answered 500" before) — a full disk said plainly.
+        static async Task<JToken> CountedSafe(string name, JObject args)
+        {
+            var low = DiskLow();
+            if (low != null && name is "run" or "pausepoint" or "play") return new JObject { ["content"] = new JArray(new JObject { ["type"] = "text", ["text"] = low }), ["isError"] = true };
+            try { return await Counted(name, args); }
+            catch (Exception e)
+            {
+                var msg = FlexLab.Live.Hot.HotReload.IsDiskFull(e)
+                    ? "ERROR the disk is full — Unity can't write files (" + e.Message + "). Tell the person to free disk space; nothing works until then."
+                    : $"ERROR {name} failed inside Unity: {e.GetType().Name}: {e.Message}";
+                Debug.LogWarning("[live] FlexLab AI tools: " + msg);
+                return new JObject { ["content"] = new JArray(new JObject { ["type"] = "text", ["text"] = msg }), ["isError"] = true };
+            }
+        }
+
         static readonly System.Threading.SemaphoreSlim oneCheck = new(1, 1);   // checks run one after another, not "already running"
         static DateTime lastRunStamp;
         const string PortKey = "FlexLab.AgentMcp.Port";
@@ -139,7 +172,7 @@ namespace FlexLab.Live
                         ["serverInfo"] = new JObject { ["name"] = "flexlab", ["version"] = "1" },
                     },
                     "tools/list" => new JObject { ["tools"] = Tools() },
-                    "tools/call" => await Counted((string)req["params"]?["name"], req["params"]?["arguments"] as JObject ?? new JObject()),
+                    "tools/call" => await CountedSafe((string)req["params"]?["name"], req["params"]?["arguments"] as JObject ?? new JObject()),
                     "ping" => new JObject(),
                     _ => null,
                 };

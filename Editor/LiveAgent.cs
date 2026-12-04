@@ -64,6 +64,7 @@ namespace FlexLab.Live
         static readonly Dictionary<string, long> taskStart = new();   // chat + task → when it went in progress (ticks)
         static readonly Dictionary<string, long> lastDone = new();    // chat → when its last task finished (ticks)
         static readonly Dictionary<string, int> planMark = new();   // chat → its line count when the task list last changed
+        static readonly Dictionary<string, int> taskLine = new();   // chat + task → the chat's line count when it went in progress
 
         /// What proved a task finished: the checks and reads that came back fine since the task list last changed; null: none.
         static string ProofSince(Chat chat, int from)
@@ -72,7 +73,8 @@ namespace FlexLab.Live
                 x.tool is "mcp__flexlab__run" or "mcp__flexlab__pausepoint").ToList();
             if (steps.Count == 0) return null;
             var checks = steps.Select(x => Regex.Match(x.result, @"Checks: (\d+)/(\d+) pass")).Where(m => m.Success).LastOrDefault();
-            if (checks != null) return $"checks {checks.Groups[1].Value}/{checks.Groups[2].Value} pass";
+            if (checks != null) return checks.Groups[1].Value == checks.Groups[2].Value ? $"checks {checks.Groups[1].Value}/{checks.Groups[2].Value} pass"
+                : $"checks {checks.Groups[1].Value}/{checks.Groups[2].Value} pass — {int.Parse(checks.Groups[2].Value) - int.Parse(checks.Groups[1].Value)} failing";
             var tests = steps.Select(x => Regex.Match(x.result, @"(\d+) passed")).Where(m => m.Success).LastOrDefault();
             if (tests != null) return $"tests: {tests.Groups[1].Value} passed";
             if (steps.Any(x => x.tool == "mcp__flexlab__run" && Regex.IsMatch(x.detail ?? "", @"yield return|Hot\.(Expect|Until|Step|Hold|Press)"))) return "ran in the game";
@@ -1588,7 +1590,7 @@ namespace FlexLab.Live
                             long nowT = DateTime.Now.Ticks;
                             long since = Math.Max(lastMe >= 0 ? chat.lines[lastMe].ticks : 0, lastDone.TryGetValue(chat.id, out var ld) ? ld : 0);
                             foreach (var t in todos)
-                                if ((string)t["status"] == "in_progress") taskStart.TryAdd(chat.id + "\u0001" + Txt(t), nowT);
+                                if ((string)t["status"] == "in_progress") { taskStart.TryAdd(chat.id + "\u0001" + Txt(t), nowT); taskLine.TryAdd(chat.id + "\u0001" + Txt(t), mark); }
                             foreach (var t in todos)
                                 if ((string)t["status"] == "completed" && !before.Contains(Txt(t)))
                                 {
@@ -1602,12 +1604,18 @@ namespace FlexLab.Live
                                         lastDone[chat.id] = nowT;
                                     }
                                 }
+                            bool proofGiven = false;
                             foreach (var t in todos)
                                 if ((string)t["status"] == "completed" && !before.Contains(Txt(t)))
-                                {   // each task finished, with what proved it (or plainly: not checked)
+                                {   // each task finished, with what proved it (or plainly: not checked). Its own checks: those since it went
+                                    // in progress; several marked done at once without their own start share one proof — it goes to the first only
+                                    var key = chat.id + "\u0001" + Txt(t);
+                                    var own = taskLine.TryGetValue(key, out var tl) ? ProofSince(chat, tl) : proofGiven ? null : proof;
+                                    if (!taskLine.ContainsKey(key)) proofGiven = true;
+                                    taskLine.Remove(key);
                                     planLine?.proof.RemoveAll(x => x.StartsWith(Txt(t) + "\u0001"));
-                                    planLine?.proof.Add(Txt(t) + "\u0001" + (proof ?? "not checked"));
-                                    if (plan > lastMe) Add(chat, Kind.Done, "Finished: " + Txt(t) + "  · " + (proof ?? "not checked"));
+                                    planLine?.proof.Add(Txt(t) + "\u0001" + (own ?? "not checked"));
+                                    if (plan > lastMe) Add(chat, Kind.Done, "Finished: " + Txt(t) + "  · " + (own ?? "not checked"));
                                 }
                             planMark[chat.id] = chat.lines.Count;
                             var cur = todos.FirstOrDefault(t => (string)t["status"] == "in_progress");
@@ -2720,7 +2728,7 @@ namespace FlexLab.Live
                 float pw = 0;
                 if (pf != null)
                 {
-                    var fs = new GUIStyle(sStep) { fontSize = 11, alignment = TextAnchor.MiddleRight, normal = { textColor = pf == "not checked" ? warn : faint } };
+                    var fs = new GUIStyle(sStep) { fontSize = 11, alignment = TextAnchor.MiddleRight, normal = { textColor = pf == "not checked" || pf.EndsWith(" failing") ? warn : faint } };
                     pw = Mathf.Min(fs.CalcSize(new GUIContent(pf)).x + 8, w * 0.4f);
                     GUI.Label(new Rect(w - 8 - pw, py, pw, Row), pf, fs);
                 }
@@ -2948,8 +2956,8 @@ namespace FlexLab.Live
                             // how long it took (the proof only when it wasn't checked)
                             var proofOf = l.proof?.LastOrDefault(x => x.StartsWith(tx + "\u0001"))?.Substring(tx.Length + 1);
                             var secs = l.took?.LastOrDefault(x => x.StartsWith(tx + "\u0001"))?.Substring(tx.Length + 1);
-                            bool unchecked_ = proofOf == "not checked";
-                            var pf = secs != null && int.TryParse(secs, out var sec) ? (sec >= 60 ? $"{sec / 60} min {sec % 60} s" : $"{sec} s") + (unchecked_ ? " · not checked" : "") : proofOf;
+                            bool unchecked_ = proofOf == "not checked" || proofOf != null && proofOf.EndsWith(" failing");
+                            var pf = secs != null && int.TryParse(secs, out var sec) ? (sec >= 60 ? $"{sec / 60} min {sec % 60} s" : $"{sec} s") + (unchecked_ ? " · " + proofOf : "") : proofOf;
                             float pw = 0;
                             if (pf != null)
                             {
@@ -2984,7 +2992,7 @@ namespace FlexLab.Live
                         if (pk > 0)
                         {   // "Finished: task  · checks 3/3 pass": the proof after it, quieter ("not checked" stands out)
                             var pf = dt.Substring(pk + 4); dt = dt.Substring(0, pk);
-                            var fs = Sty(sStep, 11, pf == "not checked" ? warn : faint);
+                            var fs = Sty(sStep, 11, pf == "not checked" || pf.EndsWith(" failing") ? warn : faint);
                             float pw = Mathf.Min(fs.CalcSize(new GUIContent(pf)).x + 4, cw * 0.4f), tw = Mathf.Min(ds.CalcSize(new GUIContent(dt)).x + 2, cw - dx - pw - 10);
                             GUI.Label(new Rect(full.x + dx, y, tw, 20), new GUIContent(Fit(dt, ds, tw), dt), ds);
                             GUI.Label(new Rect(full.x + dx + tw + 10, y, pw, 20), pf, fs);

@@ -47,6 +47,22 @@ namespace FlexLab.Live
             var day = DateTime.Now.AddDays(-1);
             foreach (var b in new DirectoryInfo(blobs).GetFiles())
                 if (!used.Contains(b.Name) && b.LastWriteTime < day) Del(b.FullName);
+                else if (b.Length >= RequestChanges.PackFrom && b.Length > 4) Pack(b);   // copies kept before they were gzipped
+        }
+
+        static void Pack(FileInfo b)
+        {
+            try
+            {
+                var data = File.ReadAllBytes(b.FullName);
+                if (RequestChanges.IsPacked(data)) return;
+                var tmp = b.FullName + ".tmp";
+                File.WriteAllBytes(tmp, RequestChanges.Pack(data));
+                var t = b.LastWriteTime;
+                File.Copy(tmp, b.FullName, true); File.Delete(tmp);
+                File.SetLastWriteTime(b.FullName, t);
+            }
+            catch { }
         }
 
         static void Dirs(string dir, Func<DirectoryInfo, bool> drop)

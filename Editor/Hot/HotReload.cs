@@ -642,6 +642,14 @@ namespace FlexLab.Live.Hot
             DropCheck("ERROR the person paused the game during the check — it stopped here. Their pause stays: don't unpause it; ask them, or go on without the game.");
         }
 
+        /// "No space left on device" (macOS ENOSPC 28) / "There is not enough space on the disk" (Windows 0x70).
+        internal static bool IsDiskFull(Exception e)
+        {
+            for (; e != null; e = e.InnerException)
+                if (e is IOException io && ((io.HResult & 0xFFFF) is 28 or 0x70 or 0x27) || (e.Message ?? "").IndexOf("space", StringComparison.OrdinalIgnoreCase) >= 0 && (e.Message.Contains("No space") || e.Message.Contains("not enough space"))) return true;
+            return false;
+        }
+
         internal static bool DropCheck(string why)
         {
             if (running == null && runTcs == null) return false;
@@ -657,8 +665,18 @@ namespace FlexLab.Live.Hot
             if (running != null || runTcs != null) return System.Threading.Tasks.Task.FromResult("ERROR another check is already running");
             runTcs = new System.Threading.Tasks.TaskCompletionSource<string>();
             nextFresh = fresh; nextName = string.IsNullOrWhiteSpace(name) ? null : name.Trim();
-            Directory.CreateDirectory(Path.GetDirectoryName(RunFile));
-            File.WriteAllText(RunFile, code);
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(RunFile));
+                File.WriteAllText(RunFile, code);
+            }
+            catch (Exception e)
+            {   // the check never started: free it at once (else every next check is "already running" until it times out)
+                runTcs = null;
+                return System.Threading.Tasks.Task.FromResult(IsDiskFull(e)
+                    ? "ERROR the disk is full — Unity can't write files (" + e.Message + "). Tell the person to free disk space; nothing works until then."
+                    : "ERROR the check couldn't start: " + e.GetType().Name + ": " + e.Message);
+            }
             var t = runTcs.Task;
             if (!Active)   // outside Play — run in the editor (no game), waits go by editor frames
             {

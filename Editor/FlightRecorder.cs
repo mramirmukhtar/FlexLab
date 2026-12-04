@@ -59,12 +59,16 @@ namespace FlexLab.Live
         public static bool Fresh => !EditorApplication.isPlaying && ring.Count > 0;
         public static float Span => ring.Count < 2 ? 0 : ring[ring.Count - 1].real - ring[0].real;
 
+        static volatile bool playing;   // EditorApplication.isPlaying for the log thread (Unity throws when it is read off the main thread)
+
         static FlightRecorder()
         {
+            playing = EditorApplication.isPlaying;
             EditorApplication.update += Tick;
             // the last 20 s stay after Play (Clip them then) and go when the next Play starts
             EditorApplication.playModeStateChanged += s =>
             {
+                playing = s == PlayModeStateChange.EnteredPlayMode || s == PlayModeStateChange.ExitingPlayMode;
                 if (s == PlayModeStateChange.EnteredPlayMode) { ring.Clear(); while (encoded.TryDequeue(out _)) { } pausedFor = 0; pausedAt = -1; }
                 if (s == PlayModeStateChange.EnteredPlayMode || s == PlayModeStateChange.ExitingPlayMode) { watched.Clear(); rescan = 0; }
             };
@@ -76,7 +80,7 @@ namespace FlexLab.Live
             };
             Application.logMessageReceivedThreaded += (text, stack, type) =>
             {
-                if (type == LogType.Log || text == null || !EditorApplication.isPlaying) return;
+                if (type == LogType.Log || text == null || !playing) return;
                 var at = System.Text.RegularExpressions.Regex.Match(stack ?? "", @"\(at (Assets/[^:)]+:\d+)\)");
                 lock (logLock) if (logs.Count < 40) logs.Add($"{type}: {text.Split('\n')[0].Trim()}{(at.Success ? " — " + at.Groups[1].Value : "")}");
             };

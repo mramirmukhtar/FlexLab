@@ -49,10 +49,32 @@ namespace FlexLab.Live
         {
             if (data == null) return None;
             var id = Hash(data); var f = Path.Combine(Blobs, id);
-            try { if (!File.Exists(f)) { Directory.CreateDirectory(Blobs); File.WriteAllBytes(f, data); } else File.SetLastWriteTime(f, DateTime.Now); } catch { }   // fresh time: DiskTidy keeps it
+            try { if (!File.Exists(f)) { Directory.CreateDirectory(Blobs); File.WriteAllBytes(f, Pack(data)); } else File.SetLastWriteTime(f, DateTime.Now); } catch { }   // fresh time: DiskTidy keeps it
             return id;
         }
-        static byte[] Get(string id) { if (id == None || id == null) return null; var f = Path.Combine(Blobs, id); return File.Exists(f) ? File.ReadAllBytes(f) : null; }
+        static byte[] Get(string id) { if (id == None || id == null) return null; var f = Path.Combine(Blobs, id); return File.Exists(f) ? Unpack(File.ReadAllBytes(f)) : null; }
+
+        // Big contents are kept gzipped (a 16 MB scene copy is ~1.3 MB): "FLZ1" + gzip; small ones and older copies as they are.
+        static readonly byte[] Packed = { (byte)'F', (byte)'L', (byte)'Z', (byte)'1' };
+        internal const int PackFrom = 64 * 1024;
+        internal static bool IsPacked(byte[] b) => b != null && b.Length >= 4 && b[0] == Packed[0] && b[1] == Packed[1] && b[2] == Packed[2] && b[3] == Packed[3];
+        internal static byte[] Pack(byte[] data)
+        {
+            if (data.Length < PackFrom) return data;
+            using var ms = new MemoryStream();
+            ms.Write(Packed, 0, 4);
+            using (var gz = new System.IO.Compression.GZipStream(ms, System.IO.Compression.CompressionLevel.Fastest, true)) gz.Write(data, 0, data.Length);
+            return ms.ToArray();
+        }
+        internal static byte[] Unpack(byte[] b)
+        {
+            if (!IsPacked(b)) return b;
+            using var src = new MemoryStream(b, 4, b.Length - 4);
+            using var gz = new System.IO.Compression.GZipStream(src, System.IO.Compression.CompressionMode.Decompress);
+            using var ms = new MemoryStream();
+            gz.CopyTo(ms);
+            return ms.ToArray();
+        }
         static byte[] Read(string rel) { try { var f = project + rel; return File.Exists(f) ? File.ReadAllBytes(f) : null; } catch { return null; } }
 
         /// A project path (Assets/…) for a full path; null for files outside the project or in its own folders (Library, Temp, Logs…).
