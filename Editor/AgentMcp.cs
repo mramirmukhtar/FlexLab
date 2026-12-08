@@ -676,6 +676,9 @@ namespace FlexLab.Live
                     "Go on; `run` compiles and gives the errors once Unity is back." } }.ToString(Newtonsoft.Json.Formatting.None);
         }
 
+        /// When FlexLab AI's own process last asked for its context (its UserPromptSubmit hooks), per conversation.
+        static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> ownPromptAt = new();
+
         static async Task PromptHook(HttpListenerContext c, JObject ev)
         {
             var session = (string)ev["session_id"] ?? "";
@@ -686,6 +689,15 @@ namespace FlexLab.Live
                 var ctxPath = c.Request.Url.AbsolutePath.Substring(("/hook/" + token).Length).Split('/');
                 if (ctxPath.Length == 4 && ctxPath[1] == "ctx" && int.TryParse(ctxPath[3], out int part))
                 {
+                    ownPromptAt[session] = DateTime.UtcNow;
+                    // Claude Code's notice that another session finished a turn, after FlexLab AI's own turn is over (it asked the person, it's
+                    // done): it changes nothing, but it would start a turn ("that was just a notice") that buries the question the person
+                    // is to answer. Dropped then; while FlexLab AI works it goes in as usual (it may be waiting for that session).
+                    if (part == 0 && ((string)ev["prompt"] ?? "").TrimStart().StartsWith("[Cross-session idle notice]") && !await Main(() => LiveAgent.BusyIn(session)))
+                    {
+                        await Answer(c, new JObject { ["decision"] = "block", ["reason"] = "FlexLab: another session's idle notice after this chat's turn was over — not a request." }.ToString(Newtonsoft.Json.Formatting.None));
+                        return;
+                    }
                     await Task.Delay(150 * part);
                     var text = LiveAgent.ContextPart(ctxPath[2], part);
                     await Answer(c, text == null ? "{}" : Context(text));
@@ -696,6 +708,19 @@ namespace FlexLab.Live
                 string state = "go";
                 try { state = await Main(() => LiveAgent.PromptState(session, (string)ev["prompt"])); } catch { }
                 if (state == "own") { await Answer(c, "{}"); return; }
+                // a message Claude Code puts into FlexLab AI's own running process (another session's message, a notice): it's that
+                // process's own turn going on, not a window waiting its turn — holding it would wait for itself (it hung 8 min). Its run's
+                // context hooks fire with this one, so a context hook for this conversation just now means it's FlexLab AI's process.
+                if (state == "busy")
+                    for (int i = 0; i < 15; i++)
+                    {
+                        if (ownPromptAt.TryGetValue(session, out var at) && (DateTime.UtcNow - at).TotalSeconds < 5)
+                        {
+                            try { await Main(() => { LiveAgent.DoneWaiting(session); return 0; }); } catch { }
+                            await Answer(c, "{}"); return;
+                        }
+                        await Task.Delay(100);
+                    }
                 try
                 {
                     var until = DateTime.UtcNow.AddMinutes(20);
@@ -1241,7 +1266,7 @@ namespace FlexLab.Live
             // a crate on the car) doesn't fail it; fresh:false keeps that state on purpose
             bool fresh = (bool?)a["fresh"] ?? (code != null && System.Text.RegularExpressions.Regex.IsMatch(code, @"\bHot\.Expect\(") && await Main(() => EditorApplication.isPlaying));
             try { res = AgentCompile.WithNote(AgentCompile.WithNote(await RunCheck(code, fresh, (string)a["name"]), note), postponed); }
-            finally { if ((DateTime.UtcNow - undoFrom).TotalSeconds < 10) await Main(() => { Undo.CollapseUndoOperations(undoGroup); return true; }); if (scope != null) busy = await Main(() => RequestChanges.EndRun(scope)); oneCheck.Release(); }
+            finally { if ((DateTime.UtcNow - undoFrom).TotalSeconds < 10) await Main(() => { Undo.CollapseUndoOperations(undoGroup); return true; }); if (scope != null) busy = await Main(() => RequestChanges.EndRun(scope)); if (outside) LastOutsideCheck = DateTime.UtcNow; oneCheck.Release(); }
             return busy == null ? res : AgentCompile.WithNote(res, busy);
         }
 
@@ -1454,6 +1479,8 @@ namespace FlexLab.Live
         static bool PauseAfterCheck => SessionState.GetBool(AgentPlay.AgentPlayKey, false);
         /// A check is waiting for its turn or running.
         internal static bool CheckBusy => oneCheck.CurrentCount == 0;
+        /// When an outside agent's check (the Claude app, VS Code, a terminal through FlexLab MCP) last ended: its game isn't stopped under it.
+        internal static DateTime LastOutsideCheck = DateTime.MinValue;
 
         // the check's pictures for the reply: the sheet of all its shots if there is one, else up to three shots
         static string[] Pictures(string text)

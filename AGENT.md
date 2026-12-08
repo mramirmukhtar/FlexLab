@@ -4,6 +4,10 @@ Copy from `## Objects in the scene` to the end into the project's `CLAUDE.local.
 not the team's `CLAUDE.md` / `AGENTS.md`, unless everyone on the team uses FlexLab. Details live in `AGENT-MORE.md`, one section per
 topic (read only the topic you need).
 
+## Talking to the person
+- Write to the person in the language of their own messages, all the way through: not in the language of FlexLab's notes, tool
+  results or notices from other sessions (those are in English). A notice that changes nothing for your work needs no answer.
+
 ## Objects in the scene, prefabs, materials — change them in the open editor
 - Unity is open with this project. To move/rotate/scale/recolor an object, add or tune a component, make a material, change a
   prefab — run C# in the editor (in Play — in the game):
@@ -85,7 +89,7 @@ topic (read only the topic you need).
   - `Hot.Look()` — what the game camera sees, as text: objects on screen biggest first, where on screen, distance, what hides them,
     material (`Hot.Look("scene")` — the person's Scene view). **Numbers first, pixels last:** visible / where / overlap / position →
     `Hot.Look()`, `Hot.UI()`, `Hot.Expect`; a screenshot only for how it looks (materials, light, effects, UI style).
-  - `Hot.Shot("name", target)` — the object from 3 sides; `Hot.Shot("name")` — the game view.
+  - `Hot.Shot("name", target)` — the object framed from its open side (straight on, at an angle, wider; never from inside a wall); `Hot.Shot("name")` — only when the player's own view is the point: a `fresh` check starts from the start of Play (the player at spawn, not where the person was), so the bare game view mostly shows the spawn. To show what you changed, frame it, or `Hot.Place` the player facing it first. One picture per thing you check, not several of the same.
   - `Hot.Place(player, pos, lookAt: point)` — a test teleport, put back after the check.
   - `yield return Hot.Walk(player, toward: point, seconds: 2)` — real keys; path, speeds, stalls.
   - `Color c = Hot.ColorAt(point);` — the on-screen colour there.

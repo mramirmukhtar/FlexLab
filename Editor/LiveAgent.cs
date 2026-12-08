@@ -1378,6 +1378,11 @@ namespace FlexLab.Live
         // drop a run from the list — only if it is still that chat's run (a new one may have taken its place)
         static void Forget(Run run) { if (Runs.TryGetValue(run.chat, out var r) && r == run) Runs.Remove(run.chat); }
 
+        /// At a request's end: Play is to stop — FlexLab AI entered it, or it stands paused (after its checks, or FlexLab's "caught"
+        /// recording paused it) — unless another agent (FlexLab MCP from the Claude app, VS Code…) checks in it now or did a moment ago.
+        static bool LeavePlay() => (SessionState.GetBool(AgentPlay.AgentPlayKey, false) || EditorApplication.isPaused) &&
+            !AgentMcp.CheckBusy && (DateTime.UtcNow - AgentMcp.LastOutsideCheck).TotalSeconds > 120;
+
         static bool Alive(Run run)
         {
             if (run.pid == 0) return false;
@@ -1399,9 +1404,18 @@ namespace FlexLab.Live
             Send(run, string.IsNullOrWhiteSpace(text) ? "look at the attached files" : text);
         }
         /// For the hook (AgentMcp): part `i` of run `run`'s context for its latest message; null when there's no such part.
+        static readonly Dictionary<string, (DateTime wt, DateTime first)> ctxServed = new();
         public static string ContextPart(string run, int i)
         {
             if (run.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || run.Contains("..")) return null;
+            // one message's context goes with that message only: a later prompt in the same process (another session's message, a
+            // notice) would otherwise get the last request's whole context again
+            DateTime wt; try { wt = File.GetLastWriteTimeUtc(CtxFile(run)); } catch { return null; }
+            lock (ctxServed)
+            {
+                if (ctxServed.TryGetValue(run, out var sv) && sv.wt == wt) { if ((DateTime.UtcNow - sv.first).TotalSeconds > 10) return null; }
+                else ctxServed[run] = (wt, DateTime.UtcNow);
+            }
             string ctx; try { ctx = File.ReadAllText(CtxFile(run)); } catch { return null; }
             var parts = new List<string>(); var sb = new StringBuilder();
             foreach (var line in ctx.Split('\n'))
@@ -1507,9 +1521,10 @@ namespace FlexLab.Live
             All.TryGetValue(run.chat, out var chat);
             try { var (_, req, _) = RequestOf(null, run.chat); RequestChanges.End(req); } catch (Exception e) { Debug.LogWarning("[flexlab] request changes: " + e.Message); }
             run.working = false;
-            // the Play FlexLab AI entered for its checks ends with its request (the person's own Play stays): no idle game loading the machine
-            if (EditorApplication.isPlaying && SessionState.GetBool(AgentPlay.AgentPlayKey, false) && !Runs.Values.Any(r => r.working && r != run))
-                TypingHold.When(() => { if (EditorApplication.isPlaying && !Busy && SessionState.GetBool(AgentPlay.AgentPlayKey, false)) EditorApplication.ExitPlaymode(); }); run.now = null; run.idleSince = (float)EditorApplication.timeSinceStartup;
+            // the request is done: the game stops for good (no paused game left loading the machine) — the Play FlexLab AI entered for
+            // its checks, and a Play left paused (its checks pause the game after them); only a game the person is playing (running) stays
+            if (EditorApplication.isPlaying && LeavePlay() && !Runs.Values.Any(r => r.working && r != run))
+                TypingHold.When(() => { if (EditorApplication.isPlaying && !Busy && LeavePlay()) { EditorApplication.isPaused = false; EditorApplication.ExitPlaymode(); } }); run.now = null; run.idleSince = (float)EditorApplication.timeSinceStartup;
             // away from Unity: a notice that it finished (a question or a permission has its own notice)
             if (chat != null && error != "stopped" && !UnityEditorInternal.InternalEditorUtility.isApplicationActive)
             {
@@ -1635,6 +1650,12 @@ namespace FlexLab.Live
             {   // a long think shows that it thinks and how much
                 run.thinkTok = (int?)ev["estimated_tokens"] ?? run.thinkTok;
                 if (run.working && run.stopping == 0) { run.now = run.thinkTok >= 1000 ? $"thinks · {run.thinkTok / 1000f:0.#}k tokens" : "thinks"; Changed?.Invoke(); }
+                return;
+            }
+            if ((string)ev["type"] == "tool_progress" && (bool?)ev["heartbeat"] == true && (string)ev["tool_name"] is string hk &&
+                Regex.IsMatch(hk, "^(UserPromptSubmit|PreToolUse|PostToolUse|Stop|SubagentStop|SessionStart|Notification)$"))
+            {   // a hook that takes long: say so instead of "Thinking" with a clock running
+                if (run.working && run.stopping == 0) { run.now = $"waits for Claude Code's {hk} hook — {(int?)ev["elapsed_time_seconds"] ?? 0} s"; Changed?.Invoke(); }
                 return;
             }
             if ((string)ev["type"] == "system" && (string)ev["subtype"] == "task_summary" && (string)ev["detail"] is string detail && detail.Length > 0 && chat != null && run.working
@@ -2028,6 +2049,8 @@ namespace FlexLab.Live
         static bool seenOpen;   // open at the previous look, in a plain layout
         static AgentWindowKeeper()
         {
+            // batchmode (tests, CI, another agent's background Unity): no one's screen to open it on — it would float over their apps
+            if (Application.isBatchMode) return;
             EditorApplication.playModeStateChanged += _ => changedAt = EditorApplication.timeSinceStartup;
             changedAt = EditorApplication.timeSinceStartup;   // after a script reload: as after a switch
             EditorApplication.update += Look;
@@ -3125,9 +3148,10 @@ namespace FlexLab.Live
                         float t = (float)EditorApplication.timeSinceStartup;
                         IconTube(new Rect(full.x - 2, y + 1, 18, 18), new Color(accent.r, accent.g, accent.b, 0.45f + 0.55f * Mathf.Abs(Mathf.Sin(t * 2.2f))));
                         var now = LiveAgent.NowIn(chat) ?? "thinking";
-                        var verb = !string.IsNullOrWhiteSpace(partial) ? "Writing" : now.StartsWith("think") ? "Thinking" : now.Contains("helper") ? char.ToUpperInvariant(now[0]) + now.Substring(1) : "Working";
+                        bool hookWait = now.StartsWith("waits for Claude Code's");
+                        var verb = !string.IsNullOrWhiteSpace(partial) ? "Writing" : hookWait ? "Waiting" : now.StartsWith("think") ? "Thinking" : now.Contains("helper") ? char.ToUpperInvariant(now[0]) + now.Substring(1) : "Working";
                         int tok = LiveAgent.TokensIn(chat);
-                        var tail = LiveAgent.ElapsedIn(chat) + (tok > 0 ? " · ↓ " + (tok >= 1000 ? $"{tok / 1000f:0.#}k" : tok.ToString()) + " tokens" : "");
+                        var tail = (hookWait ? now.Substring("waits ".Length) + " · " : "") + LiveAgent.ElapsedIn(chat) + (tok > 0 ? " · ↓ " + (tok >= 1000 ? $"{tok / 1000f:0.#}k" : tok.ToString()) + " tokens" : "");
                         // what Unity is doing meanwhile: why a step takes long ("Unity is compiling scripts — 12 s"), or that it waits for the typing
                         var unity = UnityPhase.Now() ?? (TypingHold.Holding && (AgentCompile.Waiting || AgentPlay.Busy) ? "Unity waits for you to stop typing to reload scripts" : null);
                         if (unity != null) tail += " · " + unity;
@@ -3306,6 +3330,7 @@ namespace FlexLab.Live
         }
         internal static void NotifyText(LiveAgent.Chat c, string what)
         {
+            if (Application.isBatchMode) return;   // a background Unity (tests, CI) notifies nobody
             if (what != null && what.Length > 160) what = what.Substring(0, 158) + "…";
             try
             {

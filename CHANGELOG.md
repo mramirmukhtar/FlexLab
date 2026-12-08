@@ -1,5 +1,14 @@
 # What's new in FlexLab
 
+## 0.6.79 — 2026-12-08
+- A FlexLab AI chat no longer hangs on "Thinking" for minutes when another session's message reaches it: the Claude app's wait-your-turn check held that message until FlexLab AI finished, which was waiting for the message.
+- The busy line says when Claude Code waits on a hook ("Waiting… for Claude Code's UserPromptSubmit hook — 30 s") instead of "Thinking".
+- A message's context (Unity's state, the rules) goes with that message only, not again with every later prompt in the same run.
+- "Check in the game" pictures show the thing that changed: `Hot.Shot` frames it from the side it can be seen from (never from inside a wall or a hull), a hole or decal straight on, at an angle and wider, and the game camera's view only when that camera sees it.
+- A finished request stops the game for good: the Play it entered, or one left paused, ends instead of staying paused. A game you play stays, and so does one another agent (FlexLab MCP from the Claude app, VS Code…) checks in.
+- FlexLab AI keeps writing in your language even when FlexLab's notes and other sessions' notices are in English; another session's "finished a turn" notice after the chat's turn is over no longer starts a turn that buries the chat's question.
+- A background Unity (tests, CI, another agent's) opens no FlexLab AI window and sends no notices (one opened over a full-screen browser).
+
 ## 0.6.78 — 2026-12-08
 - Chats don't hang over a compile, a script reload, a Play switch or a dialog: file-edit and shell checks wait on Unity at most 1.5 s (was up to 29 s), FlexLab's tools answer them even while Unity reloads, and a call caught by a dialog ends after 5 s with the dialog's text instead of waiting.
 - The chat says what Unity is doing while the agent waits: "Unity is compiling scripts — 12 s", entering or leaving Play, importing.

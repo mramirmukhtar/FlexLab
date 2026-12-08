@@ -66,27 +66,70 @@ public static partial class Hot
     /// A short "film" of the game as ONE image: `frames` camera shots over `seconds`, in a grid (left→right, top→bottom) — to see
     /// movement, a jump, an animation at a glance instead of many screenshots: yield return Hot.Film("jump", 2);
     /// The result gets a line "film jump: … → <path>" (open the .png). Camera only, no UI. In Play.
-    /// A target seen from around it without moving the player: an object (its renderers and colliders), a point or bounds is framed
-    /// from the front, the side and above, next to the game camera's view — one image (2×2) of this very moment; its path comes
-    /// in the result as `shot:`. Hot.ShotOf(portal, "portal"); Hot.ShotOf(new Vector3(0, 1, 30), "spot", size: 6);
+    /// A target seen from where it can be seen, without moving the player: an object (its renderers and colliders), a point or bounds,
+    /// one image (2×2) of this very moment, its path in the result as `shot:`. The views come from the open side: nothing between
+    /// them and the target, and for a thing lying on a surface (a bullet hole, a sign, a decal) from in front of that surface — never
+    /// from inside a wall or a hull. Tiles: the game camera when it sees the target (else a wide view from the open side), straight
+    /// on close, at an angle, and a wider view for where it is. Hot.ShotOf(portal, "portal"); Hot.ShotOf(new Vector3(0, 1, 30), "spot", size: 6);
     public static string ShotOf(object target, string name = "view", float size = 0)
     {
         if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
             return "screenshot unavailable: Unity is running without graphics (-nographics) — check with numbers instead (positions, values)";
-        Bounds b;
+        Bounds b; GameObject tgo = null;
         if (target is Bounds tb) b = tb;
         else if (target is Vector3 v) b = new Bounds(v, Vector3.one * (size > 0 ? size : 4));
         else
         {
-            var go = target is Component c ? c.gameObject : target as GameObject;
-            if (!go) return "ShotOf: no such object";
-            var parts = go.GetComponentsInChildren<Renderer>().Where(r => r.enabled).Select(r => r.bounds)
-                .Concat(go.GetComponentsInChildren<Collider>().Where(x => x.enabled).Select(x => x.bounds)).ToList();
-            b = parts.Count > 0 ? parts[0] : new Bounds(go.transform.position, Vector3.one);
+            tgo = target is Component c ? c.gameObject : target as GameObject;
+            if (!tgo) return "ShotOf: no such object";
+            var parts = tgo.GetComponentsInChildren<Renderer>().Where(r => r.enabled).Select(r => r.bounds)
+                .Concat(tgo.GetComponentsInChildren<Collider>().Where(x => x.enabled).Select(x => x.bounds)).ToList();
+            b = parts.Count > 0 ? parts[0] : new Bounds(tgo.transform.position, Vector3.one);
             foreach (var x in parts) b.Encapsulate(x);
             if (size > 0) b.size = Vector3.one * size;
         }
         var main = Camera.main ? Camera.main : Object.FindFirstObjectByType<Camera>();
+        float radius = Mathf.Max(b.extents.magnitude, 0.25f);
+        const float Fov = 50;
+        float near = radius / Mathf.Sin(Fov * 0.5f * Mathf.Deg2Rad) * 1.15f;
+        bool Own(Collider x) => tgo && x.transform.IsChildOf(tgo.transform);
+        // how far a camera can stand from the target along dir before something is in the way (0: right at it)
+        float Clear(Vector3 dir, float want)
+        {
+            var hits = Physics.RaycastAll(b.center, dir, want, ~0, QueryTriggerInteraction.Ignore).Where(h => !Own(h.collider) && h.distance > radius * 0.3f);
+            return hits.Any() ? hits.Min(h => h.distance) * 0.9f : want;
+        }
+        // which sides are open: rays toward the centre; a side whose ray reaches the target (or the surface the target lies on) is open,
+        // and a side that meets that surface right at the target is its front
+        var dirs = new List<Vector3>();
+        for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++) if (x != 0 || y != 0 || z != 0) dirs.Add(new Vector3(x, y, z).normalized);
+        float R = near * 1.5f;
+        var open = new List<(Vector3 d, bool front)>();
+        foreach (var d in dirs)
+        {
+            var hits = Physics.RaycastAll(b.center + d * R, -d, R * 2, ~0, QueryTriggerInteraction.Ignore).Where(h => !Own(h.collider)).OrderBy(h => h.distance).ToList();
+            if (hits.Count == 0 || hits[0].distance >= R - radius * 0.6f) open.Add((d, hits.Count > 0 && hits[0].distance <= R + radius * 0.6f));
+        }
+        var toCam = main ? (main.transform.position - b.center).normalized : Vector3.back;
+        var pool = open.Any(o => o.front) ? open.Where(o => o.front).Select(o => o.d).ToList() : open.Select(o => o.d).ToList();
+        if (pool.Count == 0) pool = dirs;
+        var face = pool.OrderByDescending(d => Vector3.Dot(d, toCam) + (Mathf.Abs(d.y) > 0.9f ? -0.3f : 0)).First();
+        if (open.Any(o => o.front))
+        {   // a thing on a surface: straight on is the surface's normal — the mean of the open front sides
+            var n = open.Where(o => o.front).Aggregate(Vector3.zero, (a, o) => a + o.d);
+            if (n.sqrMagnitude > 0.01f) face = n.normalized;
+        }
+        var side = (pool.Where(d => Vector3.Angle(d, face) >= 35 && Vector3.Angle(d, face) <= 70).OrderByDescending(d => Vector3.Dot(d, toCam)).FirstOrDefault());
+        if (side == Vector3.zero) side = Vector3.Slerp(face, Vector3.Cross(face, Mathf.Abs(face.y) > 0.9f ? Vector3.forward : Vector3.up).normalized, 0.5f).normalized;
+        // does the game camera see it: in view, not hidden, not too far for the target to show
+        bool camSees = false;
+        if (main)
+        {
+            var vp = main.WorldToViewportPoint(b.center);
+            float dist = Vector3.Distance(main.transform.position, b.center);
+            bool hidden = Physics.Linecast(main.transform.position, b.center + toCam * radius * 0.3f, out var lh, ~0, QueryTriggerInteraction.Ignore) && !Own(lh.collider);
+            camSees = vp.z > 0 && vp.x > 0 && vp.x < 1 && vp.y > 0 && vp.y < 1 && radius / dist > 0.02f && !hidden;
+        }
         const int W = 640, Hh = 360;
         var sheet = new Texture2D(W * 2, Hh * 2, TextureFormat.RGB24, false);
         var rt = new RenderTexture(W, Hh, 24);
@@ -94,21 +137,18 @@ public static partial class Hot
         var cam = tmp.AddComponent<Camera>();
         try
         {
-            float radius = Mathf.Max(b.extents.magnitude, 0.5f);
-            var fwd = main ? Vector3.ProjectOnPlane(main.transform.forward, Vector3.up).normalized : Vector3.forward;
-            if (fwd.sqrMagnitude < 0.01f) fwd = Vector3.forward;
-            // views: the game camera, then the target from the player's side, from its right, from above
-            var views = new (Vector3 dir, Camera from)[] { (default, main), (-fwd + Vector3.up * 0.35f, null), (Vector3.Cross(Vector3.up, fwd) + Vector3.up * 0.35f, null), (Vector3.up + fwd * 0.05f, null) };
+            var views = new (Vector3 dir, float dist, Camera from)[] {
+                camSees ? (default, 0, main) : (face, near * 4, null), (face, near, null), (side, near * 1.3f, null), (face, near * 3, null) };
             for (int i = 0; i < 4; i++)
             {
                 var c = views[i].from;
                 if (c == null)
                 {
                     if (main) cam.CopyFrom(main);
-                    cam.fieldOfView = 50; cam.nearClipPlane = 0.05f; cam.farClipPlane = Mathf.Max(radius * 20, 200);
-                    var dist = radius / Mathf.Sin(cam.fieldOfView * 0.5f * Mathf.Deg2Rad) * 1.15f;
-                    cam.transform.position = b.center + views[i].dir.normalized * dist;
-                    cam.transform.LookAt(b.center, i == 3 ? fwd : Vector3.up);
+                    cam.fieldOfView = Fov; cam.nearClipPlane = Mathf.Min(0.05f, radius * 0.1f); cam.farClipPlane = Mathf.Max(radius * 40, 200);
+                    var d = views[i].dir.normalized;
+                    cam.transform.position = b.center + d * Mathf.Max(radius * 0.6f, Clear(d, views[i].dist));
+                    cam.transform.LookAt(b.center, Mathf.Abs(d.y) > 0.9f ? (main ? main.transform.forward : Vector3.forward) : Vector3.up);
                     c = cam;
                 }
                 var prev = c.targetTexture; var prevAspect = c.aspect;
@@ -122,6 +162,8 @@ public static partial class Hot
             var path = Path.GetFullPath(Path.Combine(dir, name + ".png"));
             File.WriteAllBytes(path, sheet.EncodeToPNG());
             Shots.Add(path);
+            Say($"shot {name}: " + (camSees ? "top left the game camera" : "top left wide (the game camera doesn't see it)") +
+                ", top right straight on, bottom left at an angle, bottom right wider");
             return path;
         }
         finally { Object.DestroyImmediate(tmp); Object.DestroyImmediate(sheet); rt.Release(); Object.DestroyImmediate(rt); }

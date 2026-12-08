@@ -8,9 +8,11 @@ FlexLab AI gives one topic with the tool `mcp__flexlab__help {topic:"<name>"}`; 
   namespace — write `Object.FindObjectsByType<Health>(…).Where(…)`, not fully qualified names. Helpers: `Hot.Find<T>()`, `Hot.All<T>()`,
   `Hot.PathOf(go)`, `Hot.Say(x)`; **what is on screen, as text: `Hot.Look()`** (game camera; `Hot.Look("scene")` — the Scene view) —
   objects biggest first with screen rect, % of view, distance, what hides them, material: use it for "is it visible / where / what
-  overlaps" instead of a picture; **to see how what you built looks: `Hot.Shot("name", target)`** — the object or point framed from the front,
-  side and above next to the game view, one image, without moving the player; `Hot.Shot("name")` — the game view as the player sees
-  it; `Color Hot.ColorAt(Vector3 worldPoint)` — the colour the game camera shows there (materials, shaders) instead of hand-made pixel reads
+  overlaps" instead of a picture; **to see how what you built looks: `Hot.Shot("name", target)`** — the object or point framed from its open side
+  (straight on, at an angle, wider, and the game view when it shows it; a thing on a surface — a hole, a decal — from in front of that
+  surface, never from inside a wall or hull), one image, without moving the player; `Hot.Shot("name")` — the game view as the player
+  sees it, only when that view is the point: a `fresh` check starts at the start of Play (the player at spawn), so aim at the thing
+  (frame it, or `Hot.Place` the player facing it) — not a raycast from the player's camera hoping it is where the person was; `Color Hot.ColorAt(Vector3 worldPoint)` — the colour the game camera shows there (materials, shaders) instead of hand-made pixel reads
   (it says when the point is out of view); `Hot.ColorAtScreen(x, y)` — at a screen point (0–1), with the object there (vignette, UI, fog);
   `yield return Hot.Trace(() => value, 2);` — a value over 2 s of game time in one line, with min, max and period for a
   number (use it for anything that swings or repeats, not a hand-written loop); several objects at once:
