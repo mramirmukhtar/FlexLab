@@ -114,7 +114,7 @@ namespace FlexLab.Live
                 if (!Directory.Exists(r)) continue;
                 foreach (var f in Directory.EnumerateFiles(r, "*.cs", SearchOption.AllDirectories))
                 {
-                    var rel = f.Replace('\\', '/');
+                    var rel = f.Substring(r.Length).Replace('\\', '/');   // below the root only: the project itself may sit in a hidden folder (.claude/worktrees/…)
                     if (rel.Contains("~/") || rel.Contains("/.")) continue;   // Tests~, Samples~, hidden folders: Unity doesn't compile them
                     count++;
                     try { if (File.GetLastWriteTimeUtc(f) > stamp) res.Add(f); } catch { }
@@ -206,14 +206,21 @@ namespace FlexLab.Live
             var args = o["args"] as JObject ?? new JObject();
             // run {play:true}: the Play part answers this request
             if ((bool?)args["play"] == true) { AgentPlay.StartRun(args, null, id != null ? JToken.Parse(id) : null, note, fd); return; }
+            lock (answerLock) { answering = fd; answeringId = id; answeringNote = note; }
             Task.Run(async () =>
             {
                 JObject res;
                 try { res = WithNote(await AgentMcp.CallTool("run", args), note); }
                 catch (Exception e) { res = new JObject { ["content"] = new JArray { new JObject { ["type"] = "text", ["text"] = note + "\nthe check failed: " + e.Message } }, ["isError"] = true }; }
+                lock (answerLock) { if (answering != fd) return; answering = -1; }
                 Send(fd, id, res);
             });
         }
+
+        // the carried request's answer while its check runs: a check whose own code reloads the scripts (a compile it asked for,
+        // Play) would otherwise leave the request open past that reload, and the agent waits until its own timeout
+        static readonly object answerLock = new();
+        static long answering = -1; static string answeringId, answeringNote;
 
         // a run that joined a compile already running: scripts saved while it ran aren't in it — compile them too, once
         static bool Again()
@@ -251,6 +258,10 @@ namespace FlexLab.Live
         /// Right before scripts reload (AgentMcp calls it before closing its server): keep the waiting request's socket.
         public static void BeforeReload()
         {
+            long afd; string aid, anote;
+            lock (answerLock) { afd = answering; aid = answeringId; anote = answeringNote; answering = -1; }
+            if (afd >= 0) Send(afd, aid, new JObject { ["content"] = new JArray { new JObject { ["type"] = "text", ["text"] = anote +
+                "\nthe check ran, but Unity reloaded scripts before its answer came back (its code asked for a compile, or Play started): what it changed stays; look before running it again" } }, ["isError"] = false });
             if (op == null) return;
             if (live != null && liveCtx != null)
             {

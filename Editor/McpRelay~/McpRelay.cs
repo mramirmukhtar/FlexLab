@@ -25,7 +25,7 @@ static class McpRelay
     static int waitSeconds = 60;   // the longest a message waits for Unity to come back
     static int editorPid; static volatile bool editorGone; static bool front;
 
-    class Waiting { public bool carried; public long staleAt; public volatile bool lost; }
+    class Waiting { public bool carried; public long staleAt; public volatile bool lost, silent; }
     static readonly List<Waiting> waiting = new List<Waiting>();
 
     static int Main(string[] args)
@@ -151,15 +151,19 @@ static class McpRelay
     // Never sent again — it may have begun.
     static void Watch()
     {
-        string last = null;
+        string last = null; long heard = DateTime.UtcNow.Ticks;
         for (;;)
         {
             string now = null;
             var bp = bootPath;
             if (bp != null) try { string r; if (Post("GET", bp, null, null, 1000, out r) == 200) now = r.Trim(); } catch { }
             var t = DateTime.UtcNow.Ticks;
+            if (!string.IsNullOrEmpty(now) || bp == null) heard = t;
             lock (waiting)
             {
+                // a call that waits over a reload on purpose (run, permission, input) still ends once Unity hasn't answered at all for
+                // 2 minutes (a port left taken on Windows, a hung editor), instead of the client's 15-minute timeout
+                if (t - heard > TimeSpan.TicksPerSecond * 120) foreach (var w in waiting) if (w.staleAt == 0) { w.silent = true; w.lost = true; }
                 if (!string.IsNullOrEmpty(now) && last != null && now != last)
                     foreach (var w in waiting) if (!w.carried && w.staleAt == 0) w.staleAt = t;
                 foreach (var w in waiting) if (w.staleAt > 0 && t - w.staleAt > TimeSpan.TicksPerSecond * 10 && !w.lost) { w.lost = true; }
@@ -212,6 +216,7 @@ static class McpRelay
             catch (Exception e)
             {
                 if (editorGone) return Fail(id, method, "Unity was closed while this call was running. Open the project in Unity; look before calling it again.");
+                if (w.silent) return Fail(id, method, "Unity hasn't answered at all for 2 minutes, so this call was ended. Check that Unity isn't stuck; the call may have taken effect: look before calling it again.");
                 if (w.lost) return Fail(id, method, "Unity reloaded scripts and this call's answer was lost. It may have taken effect: look before calling it again.");
                 // written and then cut: it may have begun — not sent twice; not even connected: Unity is reloading, wait and send
                 if (w.staleAt != -1 && method == "tools/call") return Fail(id, method, "Unity reloaded scripts while this call was running, so its answer was lost. It may have taken effect: look before calling it again.");

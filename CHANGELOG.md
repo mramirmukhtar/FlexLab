@@ -1,5 +1,12 @@
 # What's new in FlexLab
 
+## 0.6.77 — 2026-12-08
+- A message sent in the Claude app or a terminal while FlexLab AI works on that conversation in Unity waits and goes when it finishes, with what FlexLab AI said meanwhile, so that window goes on knowing all of it; nothing is refused (Connect adds a `UserPromptSubmit` check to `.claude/settings.local.json`; Disconnect takes it out).
+- A FlexLab AI chat opened in the Claude app reads as it was written: each message is the person's own words. FlexLab's context for it (Unity's state, the project's facts, the rules) reaches the agent through its own hooks, unseen.
+- `run` no longer hangs until its timeout when its own code reloads scripts (asks for a compile, refreshes changed files) right after it waited out a compile: it answers that the check ran and Unity reloaded.
+- `run` notices changed scripts of a project kept in a hidden folder, such as a Claude Code worktree under `.claude/worktrees/`: before, every package script there was skipped and edits waited for Unity's focus.
+- Windows: a script reload no longer leaves a running FlexLab AI chat hanging (its check waiting up to 15 minutes, every edit ~30 s): programs Unity starts no longer keep FlexLab's tools port taken. A call Unity doesn't answer at all for 2 minutes ends with a clear message.
+
 ## 0.6.76 — 2026-12-08
 - A FlexLab AI chat and the Claude desktop app take turns on one conversation: ↗ at the top of a chat opens it in the Claude app (in this project's folder, under the chat's title); what was said there shows in the chat when you come back, and both sides remember every turn. A message written while the app works on it waits. Conversations started in the Claude app or a terminal open as FlexLab AI chats (window menu).
 - A chat that came with a Library copied from another project folder goes on in this folder as its own copy of the conversation (before, it kept working in the other folder's conversation).

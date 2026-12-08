@@ -90,7 +90,10 @@ works ("editing Health.cs", "checking in the game"), then the answer.
 - **The same chat in the Claude app**: ↗ at the top of a chat (or "Open in Claude app" in its "…" menu) opens its conversation in
   the Claude desktop app (Code tab), in this project's folder, under the chat's title. Go on there, then come back: what was said
   there (messages, answers, steps in short) shows in the chat, and FlexLab AI remembers it. Take turns, not both at once: a message
-  written here while the conversation works in the app waits and goes when the app finishes. Conversations started in the Claude
+  written here while the conversation works in the app waits and goes when the app finishes; the other way round, a message sent
+  in the app (or a terminal) while FlexLab AI works on it waits and goes when FlexLab AI finishes, with what FlexLab AI said
+  meanwhile (Connect adds this check to `.claude/settings.local.json`; Disconnect takes it out). In the app the conversation
+  reads as it was written: your messages, without FlexLab's context about Unity (that reaches the agent unseen). Conversations started in the Claude
   app or a terminal for this project open here as chats too: window menu (⋮) → "Open conversation from Claude app or terminal".
   The app has FlexLab's tools and rules only with FlexLab connected (Connect in FlexLab's settings; the button offers it).
 - New model versions show up on their own: the chips use Claude Code's aliases (always the newest of each family), the real

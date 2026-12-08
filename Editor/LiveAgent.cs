@@ -702,7 +702,8 @@ namespace FlexLab.Live
                 if ((string)o["type"] != "user") continue;
                 var c = o["message"]?["content"];
                 var text = c?.Type == JTokenType.String ? (string)c : string.Join(" ", (c as JArray ?? new JArray()).Where(b => (string)b["type"] == "text").Select(b => (string)b["text"]));
-                if (!text.Contains("Request: ") || !text.Contains(needle)) continue;
+                bool own = text.Contains("Request: ") || (string)o["entrypoint"] == "sdk-cli" && (bool?)o["isMeta"] != true;
+                if (!own || !text.Contains(needle)) continue;
                 if (seen++ == occ) cut = i;
             }
             if (cut < 0) return null;
@@ -1056,13 +1057,13 @@ namespace FlexLab.Live
             Directory.CreateDirectory(Dir);
             var root = Path.GetFullPath(".");
             var model = Model == "auto" ? "opus" : Model;   // Auto = the strongest model: a short ask is often a new mechanic too
-            var setup = model + "|" + Effort + "|" + Access + (AgentSuggest.Flag ? "|suggest" : "") + "|" + RulesStamp();   // FlexLab updated: a new process, so the new rules and tools reach it
+            var setup = model + "|" + Effort + "|" + Access + (AgentSuggest.Flag ? "|suggest" : "") + "|" + RulesStamp() + "|ctx";   // FlexLab updated: a new process, so the new rules and tools reach it
             var run = RunOf(chat);
             if (run != null && Alive(run) && run.setup == setup)
             {   // its process is still there (the chat was used a moment ago): the request goes straight into it
                 run.working = true; run.gotResult = false; run.answeredEarly = false; run.lastRaw = null; run.now = "thinking"; run.stopping = 0; run.thinkTok = 0; run.outTok = run.msgTok = 0; run.partial = null;
                 run.startedAt = (float)EditorApplication.timeSinceStartup; SaveRuns();
-                Send(run, raw ? text : Prompt(text, files, chat));
+                SendAsk(run, text, files, chat, raw);
                 Hot.HotReload.KeepAwakeForAgent(); Changed?.Invoke();
                 return;
             }
@@ -1072,7 +1073,7 @@ namespace FlexLab.Live
             var outp = Path.GetFullPath(Path.Combine(Dir, $"run-{stamp}.jsonl"));
             File.WriteAllText(inp, "", new UTF8Encoding(false));
             run = new Run { chat = chat.id, inFile = inp, outFile = outp, setup = setup, working = true, now = "thinking", startedAt = (float)EditorApplication.timeSinceStartup };
-            Send(run, raw ? text : Prompt(text, files, chat));
+            SendAsk(run, text, files, chat, raw);
             var args = new List<string> { "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--model", model };
             // FlexLab's own tools (checks in the game with their pictures in the reply) as an MCP server in this editor
             // JSON options go as files, not in the command line: no quoting trouble in cmd.exe on Windows
@@ -1128,7 +1129,10 @@ namespace FlexLab.Live
                     ["PostToolUse"] = new JArray { new JObject { ["matcher"] = "Edit|Write|Bash",
                     ["hooks"] = new JArray { new JObject { ["type"] = "command", ["command"] = hook } } } },
                     // before it finishes: a task list left at "0/7" while the answer says all is done gets brought up to date
-                    ["Stop"] = new JArray { new JObject { ["hooks"] = new JArray { new JObject { ["type"] = "command", ["command"] = hook } } } } };
+                    ["Stop"] = new JArray { new JObject { ["hooks"] = new JArray { new JObject { ["type"] = "command", ["command"] = hook } } } },
+                    // FlexLab's context for each message (SendAsk): one hook per part, Claude Code takes up to 10,000 characters from each
+                    ["UserPromptSubmit"] = new JArray { new JObject { ["hooks"] = new JArray(Enumerable.Range(0, CtxParts).Select(i =>
+                        new JObject { ["type"] = "command", ["command"] = $"{hook}/ctx/{stamp}/{i}" })) } } };
             args.Add("--settings"); args.Add(Cfg("settings", settings.ToString(Newtonsoft.Json.Formatting.None)));
             if (!string.IsNullOrEmpty(chat.session)) { args.Add("--resume"); args.Add(chat.session); if (chat.fork) { args.Add("--fork-session"); chat.fork = false; } }
             // attached files and folders outside the project: let the agent read them
@@ -1186,7 +1190,7 @@ namespace FlexLab.Live
             var scene = UnityEditor.SceneManagement.EditorSceneManager.GetActiveScene();
             var facts = ProjectFacts.Describe();
             var around = ProjectFacts.Around(text) + AgentContext.For(chat?.id);   // per request: never part of the facts diffed between requests
-            var request = RequestChanges.TakeNote(chat?.id) + StillOpen(chat) + "Request: " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : SkillAsk(text)) +
+            var request = RequestChanges.TakeNote(chat?.id) + StillOpen(chat) + "Request: " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : SkillAsk(text) is var ask && ask != text ? ask : "the person's message above.") +
                 (BigHelpers ? "\n(If this is a big new mechanic or system of several files, or several separate parts, do it in parallel: after reading the rules, " +
                     "write the contract to Library/FlexLabLive/agent/plan.md — the files, each class's public members and who " +
                     "calls what, how it attaches to the scene, the requirements each part must meet. In ONE message start one flexlab-helper per part but one " +
@@ -1271,6 +1275,7 @@ namespace FlexLab.Live
             try { foreach (var f in new DirectoryInfo(Dir).GetFiles("run-*.jsonl").OrderByDescending(f => f.LastWriteTime).Skip(20)) f.Delete(); } catch { }
             try { foreach (var f in new DirectoryInfo(Dir).GetFiles("in-*.jsonl").OrderByDescending(f => f.LastWriteTime).Skip(20)) f.Delete(); } catch { }
             try { foreach (var f in new DirectoryInfo(Dir).GetFiles("cfg-*.json").OrderByDescending(f => f.LastWriteTime).Skip(60)) f.Delete(); } catch { }
+            try { foreach (var f in new DirectoryInfo(Dir).GetFiles("ctx-*.txt").OrderByDescending(f => f.LastWriteTime).Skip(30)) f.Delete(); } catch { }
         }
 
         /// Stop the open chat's agent (its work so far stays).
@@ -1361,8 +1366,46 @@ namespace FlexLab.Live
             try { return !Process.GetProcessById(run.pid).HasExited; } catch { return false; }
         }
 
+        // What the person wrote goes to the run as the message itself: the Claude app shows that conversation as it is.
+        // FlexLab's context for it (Unity's state, the project's facts, the rules on a first message) is not part of it: it reaches the
+        // agent through the run's UserPromptSubmit hooks (additionalContext), from ctx-<run>.txt, a part of up to 9,000 characters per hook.
+        const int CtxPart = 9000, CtxParts = 8;
+        static string CtxFile(string run) => Path.Combine(Dir, $"ctx-{run}.txt");
+        static void SendAsk(Run run, string text, List<string> files, Chat chat, bool raw)
+        {
+            if (raw) { Send(run, text); return; }
+            if (AgentMcp.HookCommand() == null) { Send(run, Prompt(text, files, chat)); return; }   // no hooks for this run: as one message, as before
+            var ctx = "(FlexLab AI's context for the person's message above: from the Unity editor, the person doesn't see it.)\n" + Prompt(text, files, chat);
+            try { File.WriteAllText(CtxFile(Path.GetFileNameWithoutExtension(run.inFile).Substring(3)), ctx, new UTF8Encoding(false)); }
+            catch (Exception e) { Debug.LogWarning("[live] FlexLab AI: the context goes with the message: " + e.Message); Send(run, ctx); return; }
+            Send(run, string.IsNullOrWhiteSpace(text) ? "look at the attached files" : text);
+        }
+        /// For the hook (AgentMcp): part `i` of run `run`'s context for its latest message; null when there's no such part.
+        public static string ContextPart(string run, int i)
+        {
+            if (run.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || run.Contains("..")) return null;
+            string ctx; try { ctx = File.ReadAllText(CtxFile(run)); } catch { return null; }
+            var parts = new List<string>(); var sb = new StringBuilder();
+            foreach (var line in ctx.Split('\n'))
+            {
+                var l = line;
+                while (l.Length > CtxPart) { if (sb.Length > 0) { parts.Add(sb.ToString()); sb.Clear(); } parts.Add(l.Substring(0, CtxPart)); l = l.Substring(CtxPart); }
+                if (sb.Length + l.Length + 1 > CtxPart) { parts.Add(sb.ToString()); sb.Clear(); }
+                sb.Append(l).Append('\n');
+            }
+            if (sb.Length > 0) parts.Add(sb.ToString());
+            if (parts.Count > CtxParts)
+            {   // more than the hooks carry: the rest waits in a file the agent reads first
+                var rest = Path.GetFullPath(Path.Combine(Dir, $"ctx-{run}-rest.txt"));
+                try { File.WriteAllText(rest, string.Concat(parts.Skip(CtxParts - 1)), new UTF8Encoding(false)); } catch { }
+                parts = parts.Take(CtxParts - 1).Append("The rest of this context is in " + rest + ": read it before anything else.").ToList();
+            }
+            if (i < 0 || i >= parts.Count) return null;
+            return (parts.Count > 1 ? $"[FlexLab AI's context, part {i + 1} of {parts.Count}: read the parts in their order]\n" : "") + parts[i];
+        }
+
         // one message into a chat's process: a line of stream-json appended to the file it follows
-        static void Send(Run run, string text) => SendJson(run, new JObject { ["type"] = "user", ["message"] = new JObject { ["role"] = "user", ["content"] = text } });
+        static void Send(Run run, string text) { SentOwn(text); SendJson(run, new JObject { ["type"] = "user", ["message"] = new JObject { ["role"] = "user", ["content"] = text } }); }
         static void SendJson(Run run, JObject msg)
         {
             // plain ASCII (\uXXXX for the rest): PowerShell's pipe on Windows re-encodes text, Russian and "—" would arrive garbled
@@ -1461,7 +1504,7 @@ namespace FlexLab.Live
             if (run.pid == 0) Forget(run);
             SaveRuns();
             limitsAt = -999;   // a run used some of the limit — show the new numbers
-            if (chat != null && TranscriptOf(chat.session) is string tf) chat.seen = Length(tf);   // its own turns: not news when the chat is opened again
+            try { AfterOwnTurn(chat); } catch (Exception e) { Debug.LogWarning("[flexlab] the Claude app's side: " + e.Message); }
             if (chat != null) Save(chat);
             if (!UnityEditorInternal.InternalEditorUtility.isApplicationActive) EditorApplication.Beep();   // done while you were elsewhere
             // chats waiting for this one's files go on now; this chat, if it waited and its holder is done, goes on too (at once)

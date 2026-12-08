@@ -63,7 +63,7 @@ namespace FlexLab.Live
         }
 
         // ── who else has the conversation open: Claude Code's own list of its running processes (<config>/sessions/<pid>.json) ──
-        class Holder { public int pid; public string status, entrypoint; }
+        class Holder { public int pid; public long startedAt; public string status, entrypoint; }
         static List<Holder> HoldersOf(string session)
         {
             var list = new List<Holder>();
@@ -73,7 +73,7 @@ namespace FlexLab.Live
             {
                 JObject j; try { var s = File.ReadAllText(f); if (!s.Contains(session)) continue; j = JObject.Parse(s); } catch { continue; }
                 if ((string)j["sessionId"] != session || (int?)j["pid"] is not int pid || !ProcessAlive(pid)) continue;
-                list.Add(new Holder { pid = pid, status = (string)j["status"] ?? "idle", entrypoint = (string)j["entrypoint"] ?? "" });
+                list.Add(new Holder { pid = pid, startedAt = (long?)j["startedAt"] ?? 0, status = (string)j["status"] ?? "idle", entrypoint = (string)j["entrypoint"] ?? "" });
             }
             return list;
         }
@@ -192,6 +192,7 @@ namespace FlexLab.Live
                 JObject o; try { o = JObject.Parse(raw); } catch { continue; }
                 var type = (string)o["type"]; var ep = (string)o["entrypoint"] ?? "";
                 if (type is not ("user" or "assistant") || (bool?)o["isSidechain"] == true || ep == "sdk-cli") continue;
+                if ((string)o["message"]?["model"] == "<synthetic>") continue;   // Claude Code's own stand-in lines (a message held back by the check, "No response requested")
                 var content = o["message"]?["content"];
                 if (type == "user")
                 {
@@ -322,6 +323,98 @@ namespace FlexLab.Live
             Add(chat, Kind.Done, "Opened in the Claude app: what's said there shows here");
             Application.OpenURL("claude://resume?session=" + chat.session);
             return null;
+        }
+
+        /// After FlexLab AI's own turn: a Claude app process that had the conversation open meanwhile (opened during the turn)
+        /// knows only part of it; it goes (the app starts it again from the transcript at its next message).
+        static void AfterOwnTurn(Chat chat)
+        {
+            if (chat == null || string.IsNullOrEmpty(chat.session) || TranscriptOf(chat.session) is not string f) return;
+            chat.seen = Length(f);   // its own turns: not news when the chat is opened again
+            // the app's idle window lets go: its next message starts from this turn
+            if (!appWaiting.Contains(chat.session))   // not while its message waits on the check: it goes in that process now
+                foreach (var h in HoldersOf(chat.session).Where(h => h.entrypoint == "claude-desktop" && h.status == "idle")) try { Process.GetProcessById(h.pid).Kill(); } catch { }
+            // and the conversation's "go on from here" mark points at this turn: our own process writes it only at its next message or exit,
+            // and a message held back by the check meanwhile (from the app or a terminal) leaves a mark at its own place, before this answer
+            MarkLast(f, chat.session);
+            chat.seen = Length(f);
+        }
+
+        /// The Claude app or a terminal is about to send a message in a conversation (their UserPromptSubmit hook asks FlexLab,
+        /// FlexConnect.WriteAppGuard): why it must not now, or null. While FlexLab AI works on it, a message from there would
+        /// split the conversation in two; a window that loaded it before FlexLab AI's last turn doesn't know that turn.
+        // FlexLab AI's own runs work in this folder too, so the same check in .claude/settings.local.json sees their messages:
+        // what was just sent to a run goes through (once). Fingerprints, in SessionState: a script reload in between doesn't lose them.
+        const string OwnKey = "FlexLab.Live.OwnPrompts";
+        static string PromptPrint(string s)
+        {
+            using var sha = System.Security.Cryptography.SHA1.Create();
+            return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes((s ?? "").Replace("\r\n", "\n").Trim()))).Replace("-", "").Substring(0, 16);
+        }
+        static void SentOwn(string text)
+        {
+            long now = DateTime.UtcNow.Ticks;
+            var kept = SessionState.GetString(OwnKey, "").Split('\n').Where(l => l.Length > 17 && long.TryParse(l.Substring(17), out var at) && now - at < TimeSpan.TicksPerMinute * 10);
+            SessionState.SetString(OwnKey, string.Join("\n", kept.Append(PromptPrint(text) + " " + now)));
+        }
+        static bool OwnPrompt(string prompt)
+        {
+            var print = PromptPrint(prompt) + " ";
+            var lines = SessionState.GetString(OwnKey, "").Split('\n').ToList();
+            int i = lines.FindIndex(l => l.StartsWith(print));
+            if (i < 0) return false;
+            lines.RemoveAt(i); SessionState.SetString(OwnKey, string.Join("\n", lines));
+            return true;
+        }
+
+        // A message from the Claude app or a terminal in a conversation FlexLab AI has (the UserPromptSubmit check, FlexConnect.WriteAppGuard):
+        // nothing is refused. While FlexLab AI answers, the message waits and goes when it finishes (AgentMcp's hook holds it);
+        // then it goes with what FlexLab AI said since that window loaded the conversation, which the window doesn't know (Meanwhile).
+        static readonly HashSet<string> appWaiting = new();
+        static Chat ChatOf(string session) => string.IsNullOrEmpty(session) ? null : All.Values.FirstOrDefault(c => c.session == session);
+
+        /// "own": FlexLab AI's own message to its run; "busy": FlexLab AI answers in this conversation now (the message waits); "go".
+        public static string PromptState(string session, string prompt)
+        {
+            if (OwnPrompt(prompt)) return "own";
+            if (ChatOf(session) is not Chat chat || !BusyIn(chat)) return "go";
+            appWaiting.Add(session);   // its window waits on this check: FlexLab AI's turn end must not stop that process (AfterOwnTurn)
+            return "busy";
+        }
+        public static bool BusyIn(string session) => ChatOf(session) is Chat chat && BusyIn(chat);
+        public static void DoneWaiting(string session) => appWaiting.Remove(session);
+
+        /// What FlexLab AI said in this conversation since the window sending now loaded it (its process's start), from the transcript:
+        /// each request and answer, the newest kept when it's long. Null when that window knows it all.
+        public static string Meanwhile(string session)
+        {
+            if (ChatOf(session) == null || TranscriptOf(session) is not string f) return null;
+            var others = HoldersOf(session).Where(h => !Ours(h) && h.startedAt > 0).ToList();
+            if (others.Count == 0) return null;
+            var since = DateTimeOffset.FromUnixTimeMilliseconds(others.Min(h => h.startedAt)).UtcDateTime;
+            var said = new List<string>();
+            foreach (var raw in File.ReadLines(f))
+            {
+                if (!raw.Contains("\"sdk-cli\"") || !(raw.Contains("\"type\":\"user\"") || raw.Contains("\"type\":\"assistant\""))) continue;
+                JObject o; try { o = JObject.Parse(raw); } catch { continue; }
+                if ((string)o["entrypoint"] != "sdk-cli" || (bool?)o["isSidechain"] == true || (bool?)o["isMeta"] == true) continue;
+                if (!DateTime.TryParse((string)o["timestamp"], null, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var at) || at <= since) continue;
+                var content = o["message"]?["content"];
+                var text = content?.Type == JTokenType.String ? (string)content
+                    : string.Join("\n", (content as JArray ?? new JArray()).Where(b => (string)b["type"] == "text").Select(b => (string)b["text"]));
+                if (string.IsNullOrWhiteSpace(text) || (string)o["message"]?["model"] == "<synthetic>") continue;
+                if ((string)o["type"] == "user")
+                {
+                    int r = text.LastIndexOf("Request: ", StringComparison.Ordinal);   // FlexLab's earlier format: its context, then the request
+                    said.Add("The person (in Unity): " + (r >= 0 ? text.Substring(r + 9) : text).Trim());
+                }
+                else said.Add("FlexLab AI: " + text.Trim());
+            }
+            if (said.Count == 0) return null;
+            var all = string.Join("\n\n", said);
+            if (all.Length > 8000) all = "…" + all.Substring(all.Length - 8000);
+            return "While this window had the conversation open, it went on in Unity's FlexLab AI chat (the same conversation; you didn't see these turns). " +
+                "Take them as said before the message above:\n\n" + all;
         }
 
         // ── conversations started in the Claude app or a terminal for this project, opened as FlexLab AI chats ──

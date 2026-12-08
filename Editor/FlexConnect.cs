@@ -98,6 +98,7 @@ namespace FlexLab.Live
                             if (t.Result == false) FlexSetup.OnMain(() => { Debug.Log("[flexlab] Claude Code's entry for this project points elsewhere: registering FlexLab's tools again"); Connect(false); });
                         });
                     try { WriteRules(); } catch { }   // keeps the rules the same as this FlexLab version's
+                    try { WriteAppGuard(); } catch (Exception e) { Debug.LogWarning("[flexlab] .claude/settings.local.json: " + e.Message); }
                     // the other agents start the relay by its path: a new Unity version or FlexLab update builds a new one
                     try
                     {
@@ -263,6 +264,7 @@ namespace FlexLab.Live
                         var j = Read(); j["connected"] = true; j["registeredPort"] = port; j["registeredToken"] = token;
                         j.Remove("claudeRelay");
                         Write(j);
+                        try { WriteAppGuard(); } catch (Exception e) { Debug.LogWarning("[flexlab] .claude/settings.local.json: " + e.Message); }
                         try { WriteRules(); Note = "connected — start Claude Code in this project's folder" + Others(); }
                         catch (Exception e) { Note = "connected, but CLAUDE.local.md couldn't be written: " + e.Message; }
                         Debug.Log("[flexlab] FlexLab tools registered for Claude Code in this project (" + Name + " → port " + port + (shared ? ", this folder's .mcp.json: a git worktree" : "") + ")");
@@ -290,6 +292,7 @@ namespace FlexLab.Live
                     try { RemoveMcpJson(Path.GetFullPath(".")); } catch (Exception e) { Debug.LogWarning("[flexlab] .mcp.json: " + e.Message); }
                     var j = Read(); j["connected"] = false; j.Remove("registeredPort"); j.Remove("registeredToken"); j.Remove("registeredRelay"); Write(j);
                     try { RemoveRules(); } catch (Exception e) { Debug.LogWarning("[flexlab] CLAUDE.local.md: " + e.Message); }
+                    try { RemoveAppGuard(); } catch (Exception e) { Debug.LogWarning("[flexlab] .claude/settings.local.json: " + e.Message); }
                     Note = "disconnected"; Debug.Log("[flexlab] FlexLab tools removed from Claude Code in this project");
                     Changed?.Invoke(); FlexSetup.Refresh();
                 });
@@ -350,6 +353,56 @@ namespace FlexLab.Live
             if (b < 0 || e < b) return;
             var now = (old.Substring(0, b).TrimEnd() + "\n\n" + old.Substring(e + End.Length).TrimStart()).Trim();
             if (now.Length == 0) System.IO.File.Delete(LocalMd); else System.IO.File.WriteAllText(LocalMd, now + "\n");
+        }
+
+        // The Claude app and a terminal in this project ask FlexLab before each message they send (a UserPromptSubmit hook in
+        // .claude/settings.local.json, the person's own file — FlexLab's entry only): while FlexLab AI works on that same
+        // conversation the message waits until it's done instead of splitting it in two, then goes with what FlexLab AI said meanwhile
+        // (AgentMcp's hook, LiveAgent.PromptState and Meanwhile). Unity closed: the message goes at once.
+        static string SettingsLocal => Path.Combine(Path.GetFullPath("."), ".claude", "settings.local.json");
+        static bool OurHook(JObject h) => ((string)h["command"] ?? "") is var c && c.Contains("http://127.0.0.1:") && c.Contains("/hook/");
+        /// Takes FlexLab's entries out of the file's UserPromptSubmit hooks; true if it had any.
+        static bool DropAppGuard(JObject s)
+        {
+            if (s["hooks"]?["UserPromptSubmit"] is not JArray ups) return false;
+            bool had = false;
+            foreach (var g in ups.OfType<JObject>().ToList())
+                if (g["hooks"] is JArray hs)
+                {
+                    foreach (var h in hs.OfType<JObject>().Where(OurHook).ToList()) { h.Remove(); had = true; }
+                    if (!hs.HasValues) g.Remove();
+                }
+            if (!ups.HasValues) ((JObject)s["hooks"]).Remove("UserPromptSubmit");
+            if (s["hooks"] is JObject ho && !ho.HasValues) s.Remove("hooks");
+            return had;
+        }
+        static void WriteAppGuard()
+        {
+            if (Port <= 0 || string.IsNullOrEmpty(Token)) return;
+            // while FlexLab AI answers in that conversation the check holds the message (up to 20 minutes) and lets it go when it's done;
+            // Unity closed: the message goes as usual
+            var cmd = $"curl -s -m 1260 -X POST -H \"Content-Type: application/json\" --data-binary @- http://127.0.0.1:{Port}/hook/{Token} || exit 0";
+            JObject s;
+            try { s = System.IO.File.Exists(SettingsLocal) ? JObject.Parse(System.IO.File.ReadAllText(SettingsLocal)) : new JObject(); }
+            catch { return; }   // a file that doesn't read as JSON: the person's to fix, left as it is
+            var before = s.ToString();
+            DropAppGuard(s);
+            if (s["hooks"] is not JObject hooks) s["hooks"] = hooks = new JObject();
+            if (hooks["UserPromptSubmit"] is not JArray ups) hooks["UserPromptSubmit"] = ups = new JArray();
+            ups.Add(new JObject { ["hooks"] = new JArray { new JObject { ["type"] = "command", ["command"] = cmd, ["timeout"] = 1300,
+                ["statusMessage"] = "FlexLab AI: if it's answering in Unity, your message goes when it finishes" } } });
+            if (s.ToString() == before) return;
+            Directory.CreateDirectory(Path.GetDirectoryName(SettingsLocal));
+            System.IO.File.WriteAllText(SettingsLocal, s.ToString());
+            ExcludeFromGit(".claude/settings.local.json");
+        }
+        static void RemoveAppGuard()
+        {
+            if (!System.IO.File.Exists(SettingsLocal)) return;
+            var s = JObject.Parse(System.IO.File.ReadAllText(SettingsLocal));
+            if (!DropAppGuard(s)) return;
+            if (s.HasValues) System.IO.File.WriteAllText(SettingsLocal, s.ToString());
+            else System.IO.File.Delete(SettingsLocal);   // only FlexLab's check was in it
         }
 
         /// One line in this clone's .git/info/exclude (personal: not in .gitignore, which the team shares).

@@ -141,8 +141,50 @@ namespace FlexLab.Live
 
         static bool Listen(int p)
         {
-            try { var h = new HttpListener(); h.Prefixes.Add($"http://127.0.0.1:{p}/"); h.Start(); http = h; return true; }
+            try { var h = new HttpListener(); h.Prefixes.Add($"http://127.0.0.1:{p}/"); h.Start(); http = h; NoInherit(p); return true; }
             catch { return false; }
+        }
+
+        // Windows: a process started from Unity (a chat's Claude Code, its shells, the tools front) gets a copy of every inheritable
+        // handle, this server's listening socket too. After a script reload that copy keeps the port taken and nobody answers it: a
+        // chat's calls hang. So the socket is made non-inheritable as soon as it listens. Mono's HttpListener keeps it in
+        // System.Net.EndPointManager; found by its port.
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
+        static void NoInherit(int p)
+        {
+            if (Application.platform != RuntimePlatform.WindowsEditor) return;
+            var s = ListeningSocket(p);
+            if (s == null || !SetHandleInformation(s.Handle, 1 /* HANDLE_FLAG_INHERIT */, 0))
+                Debug.LogWarning($"[live] FlexLab: couldn't keep the tools port {p} from programs Unity starts; after a script reload a running chat may need Stop");
+        }
+        internal static System.Net.Sockets.Socket ListeningSocket(int p)
+        {
+            try
+            {
+                var manager = typeof(HttpListener).Assembly.GetType("System.Net.EndPointManager");
+                if (manager == null) return null;
+                foreach (var f in manager.GetFields(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic))
+                    if (FindSocket(f.GetValue(null), p, 0) is { } found) return found;
+            }
+            catch { }
+            return null;
+        }
+        static System.Net.Sockets.Socket FindSocket(object v, int p, int depth)
+        {
+            if (v == null || depth > 4) return null;
+            if (v is System.Net.Sockets.Socket s)
+                try { return !s.Connected && s.LocalEndPoint is IPEndPoint end && end.Port == p ? s : null; } catch (ObjectDisposedException) { return null; }
+            if (v is System.Collections.IDictionary d)
+            {
+                foreach (System.Collections.DictionaryEntry e in d) if (FindSocket(e.Value, p, depth + 1) is { } found) return found;
+                return null;
+            }
+            var t = v.GetType();
+            if (t.IsPrimitive || v is string || t.Assembly != typeof(HttpListener).Assembly) return null;
+            foreach (var f in t.GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic))
+                if (FindSocket(f.GetValue(v), p, depth + 1) is { } found) return found;
+            return null;
         }
 
         // tool calls' main-thread steps, a few milliseconds' worth per editor frame: many calls at once never stall typing in Unity
@@ -210,7 +252,7 @@ namespace FlexLab.Live
             {
                 // only the agent FlexLab started: the address carries its secret; a web page (it sends an Origin) is turned away
                 if (!string.IsNullOrEmpty(c.Request.Headers["Origin"])) { c.Response.StatusCode = 403; c.Response.Close(); return; }
-                if (c.Request.Url.AbsolutePath == "/hook/" + token) { await Hook(c); return; }
+                if (c.Request.Url.AbsolutePath == "/hook/" + token || c.Request.Url.AbsolutePath.StartsWith("/hook/" + token + "/ctx/")) { await Hook(c); return; }
                 if (c.Request.HttpMethod == "GET" && c.Request.Url.AbsolutePath == "/mcp/" + token + "/boot") { await Answer(c, Boot); return; }   // the relay sees a restart by it
                 if (c.Request.Url.AbsolutePath != "/mcp/" + token) { c.Response.StatusCode = 403; c.Response.Close(); return; }
                 if (c.Request.HttpMethod != "POST") { c.Response.StatusCode = 405; c.Response.Close(); return; }   // no server-sent stream
@@ -537,6 +579,44 @@ namespace FlexLab.Live
             using (var r = new StreamReader(c.Request.InputStream, Encoding.UTF8)) body = await r.ReadToEndAsync();
             var ev = JObject.Parse(body);
             var session = (string)ev["session_id"] ?? "";
+            if ((string)ev["hook_event_name"] == "UserPromptSubmit")
+            {
+                string Context(string text) => new JObject { ["hookSpecificOutput"] = new JObject { ["hookEventName"] = "UserPromptSubmit", ["additionalContext"] = text } }.ToString(Newtonsoft.Json.Formatting.None);
+                // FlexLab AI's own run: part i of its context for this message (/hook/<token>/ctx/<run>/<i>, LiveAgent.SendAsk);
+                // the parts are asked for at once and taken in the order they come back, so part i answers a moment after part i-1
+                var ctxPath = c.Request.Url.AbsolutePath.Substring(("/hook/" + token).Length).Split('/');
+                if (ctxPath.Length == 4 && ctxPath[1] == "ctx" && int.TryParse(ctxPath[3], out int part))
+                {
+                    await Task.Delay(150 * part);
+                    var text = LiveAgent.ContextPart(ctxPath[2], part);
+                    await Answer(c, text == null ? "{}" : Context(text));
+                    return;
+                }
+                // the Claude app or a terminal (FlexConnect.WriteAppGuard): while FlexLab AI answers in this conversation the message waits here,
+                // then it goes with what FlexLab AI said meanwhile; nothing is refused
+                string state = "go";
+                try { state = await Main(() => LiveAgent.PromptState(session, (string)ev["prompt"])); } catch { }
+                if (state == "own") { await Answer(c, "{}"); return; }
+                try
+                {
+                    var until = DateTime.UtcNow.AddMinutes(20);
+                    while (state == "busy" && DateTime.UtcNow < until)
+                    {
+                        await Task.Delay(1000);
+                        try { state = await Main(() => LiveAgent.BusyIn(session)) ? "busy" : "go"; } catch { state = "go"; }
+                    }
+                    if (state == "busy")
+                    {
+                        await Answer(c, new JObject { ["decision"] = "block", ["reason"] = "FlexLab AI is still answering in Unity after 20 minutes. Send this again when it's done there, or stop it there." }.ToString(Newtonsoft.Json.Formatting.None));
+                        return;
+                    }
+                    string more = null;
+                    try { more = await Main(() => LiveAgent.Meanwhile(session)); } catch { }
+                    await Answer(c, more == null ? "{}" : Context(more));
+                }
+                finally { try { await Main(() => { LiveAgent.DoneWaiting(session); return 0; }); } catch { } }
+                return;
+            }
             if ((string)ev["hook_event_name"] == "Stop")
             {   // the agent is about to finish: its task list above the chat must not be left behind (once — then it may stop)
                 string left = null, broken = null, added = null;
