@@ -158,7 +158,31 @@ namespace FlexLab.Live
         static readonly System.Collections.Concurrent.ConcurrentDictionary<long, Action> jobs = new();
         static long next;
 
-        static void Run(IntPtr context) { if (jobs.TryRemove(context.ToInt64(), out var job)) job(); }
+        static void Run(IntPtr context) { System.Threading.Interlocked.Decrement(ref queued); if (jobs.TryRemove(context.ToInt64(), out var job)) job(); }
+
+        // A queued job calls back into this domain's code. A script reload unloads that code, and a job still queued then (its caller
+        // gave up waiting while Unity was busy — "Unity isn't answering" asks every second) ran into freed code and crashed Unity
+        // (SIGSEGV in mono, called from libdispatch). So nothing is queued once a reload begins, and the reload first runs every job
+        // still in the queue, here, while this domain's code is still loaded.
+        static readonly object gate = new();
+        static bool reloading;
+        static int queued;
+
+        [UnityEditor.InitializeOnLoadMethod]
+        static void HookReload() { if (Mac) UnityEditor.AssemblyReloadEvents.beforeAssemblyReload += Drain; }
+
+        [DllImport("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")] static extern int CFRunLoopRunInMode(IntPtr mode, double seconds, byte returnAfterSourceHandled);
+
+        static void Drain()
+        {
+            lock (gate) reloading = true;
+            UnityEditor.EditorApplication.delayCall += () => { lock (gate) reloading = false; };   // runs only if the reload didn't happen
+            if (System.Threading.Volatile.Read(ref queued) <= 0) return;
+            var mode = Marshal.ReadIntPtr(dlsym(dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", 1), "kCFRunLoopDefaultMode"));
+            var until = DateTime.UtcNow.AddSeconds(2);
+            while (System.Threading.Volatile.Read(ref queued) > 0 && DateTime.UtcNow < until) CFRunLoopRunInMode(mode, 0.01, 1);
+            if (queued > 0) Debug.LogWarning($"[FlexLab] {queued} dialog read(s) still queued at a script reload");
+        }
 
         static T OnMain<T>(Func<T> f, int ms = 3000)
         {
@@ -168,7 +192,12 @@ namespace FlexLab.Live
             using var done = new System.Threading.ManualResetEventSlim();
             var id = System.Threading.Interlocked.Increment(ref next);
             jobs[id] = () => { try { result = f(); } catch (Exception e) { error = e; } finally { try { done.Set(); } catch { } } };
-            dispatch_async_f(mainQueue, new IntPtr(id), work);
+            lock (gate)
+            {
+                if (reloading) { jobs.TryRemove(id, out _); throw new TimeoutException("Unity is reloading scripts"); }
+                System.Threading.Interlocked.Increment(ref queued);
+                dispatch_async_f(mainQueue, new IntPtr(id), work);
+            }
             if (!done.Wait(ms)) { jobs.TryRemove(id, out _); throw new TimeoutException("Unity's main thread didn't answer"); }
             if (error != null) throw error;
             return result;

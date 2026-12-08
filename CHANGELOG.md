@@ -1,5 +1,11 @@
 # What's new in FlexLab
 
+## 0.6.81 — 2026-12-08
+- Unity no longer crashes after a script reload while an agent waits for it (macOS): FlexLab's check for an open dialog, queued while Unity was busy, ran after the reload into code that was gone.
+- A hung or busy Unity no longer holds the messages of every Claude Code chat in the project (the Claude app, a terminal): FlexLab's message check waits for Unity at most 1.5 s, up to a minute during a compile, reload or Play change, then the message goes. Before, it could wait 21 minutes.
+- Windows: a FlexLab AI message sent during Play no longer leaves the game's ports taken ("port in use" on the next Play, FishNet, FMOD): FlexLab AI's chat process no longer inherits Unity's handles.
+- When a `run`'s own code hangs Unity, the agent is told so (end Unity and open it again; don't send that code again) instead of "a dialog or a long import"; its rules forbid native calls on guessed handles and blocking waits in `run`.
+
 ## 0.6.80 — 2026-12-08
 - Several agents in one Unity take turns instead of breaking each other's work: FlexLab AI chats, your own Claude Code through FlexLab MCP (the Claude app, a terminal, VS Code) and `unity command flexlab run`. A `run`'s compile, Play change and check go one at a time, first come first served, so another agent's compile or Play restart no longer lands in the middle of a check. A call that waits too long answers "Not run yet" with who is ahead and for how long, and nothing of it ran.
 - No script reload cuts a check off: one that another agent's saved script or Unity's own refresh would cause waits until the check has answered.

@@ -1171,14 +1171,54 @@ namespace FlexLab.Live
             }
             try
             {
-                var p = Process.Start(psi);
-                run.pid = p.Id; Runs[chat.id] = run; SaveRuns(); NotePid(p.Id);
+                var pid = windows ? StartNoInherit(psi) : Process.Start(psi).Id;
+                run.pid = pid; Runs[chat.id] = run; SaveRuns(); NotePid(pid);
                 Hot.HotReload.KeepAwakeForAgent();
                 CleanOldRuns();
                 Changed?.Invoke();
             }
             catch (Exception e) { Add(chat, Kind.Error, "Couldn't start Claude Code: " + e.Message); }
         }
+
+        /// Windows: starts the chat's process without handing it Unity's handles. Process.Start (UseShellExecute = false) gives every
+        /// inheritable handle Unity has to the long-lived chain (cmd, the feed, Claude Code and its children) — the game's own sockets
+        /// too (FishNet's UDP, FMOD's TCP): the next Play found its ports taken for as long as the chat lived, even after Unity ended.
+        /// The chain's input and output are files and cmd's own pipe, so no handle needs to cross.
+        static int StartNoInherit(ProcessStartInfo psi)
+        {
+            // the variables as set on psi; Mono's StringDictionary may hold its keys lowercased: each gets Unity's own spelling of it,
+            // or upper case for one FlexLab added (git reads GIT_CONFIG_* by exact name)
+            var own = System.Environment.GetEnvironmentVariables().Keys.Cast<string>().GroupBy(k => k, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+            var env = new StringBuilder();
+            foreach (var k in psi.EnvironmentVariables.Keys.Cast<string>().OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
+                if (psi.EnvironmentVariables[k] is string v)
+                    env.Append(own.TryGetValue(k, out var name) ? name : k.ToUpperInvariant()).Append('=').Append(v).Append('\0');
+            env.Append('\0');
+            var block = System.Runtime.InteropServices.Marshal.StringToHGlobalUni(env.ToString());
+            try
+            {
+                var si = new StartupInfo { cb = System.Runtime.InteropServices.Marshal.SizeOf<StartupInfo>() };
+                var line = new StringBuilder("\"" + psi.FileName + "\" " + psi.Arguments);
+                const uint CreateNoWindow = 0x08000000, CreateUnicodeEnvironment = 0x00000400;
+                if (!CreateProcessW(null, line, IntPtr.Zero, IntPtr.Zero, false, CreateNoWindow | CreateUnicodeEnvironment, block, psi.WorkingDirectory, ref si, out var pi))
+                    throw new System.ComponentModel.Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+                CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+                return pi.dwProcessId;
+            }
+            finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(block); }
+        }
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        struct StartupInfo
+        {
+            public int cb; public string lpReserved, lpDesktop, lpTitle;
+            public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+            public short wShowWindow, cbReserved2; public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+        }
+        struct ProcessInformation { public IntPtr hProcess, hThread; public int dwProcessId, dwThreadId; }
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern bool CreateProcessW(string app, StringBuilder cmdLine, IntPtr procAttr, IntPtr threadAttr, bool inheritHandles, uint flags,
+            IntPtr env, string dir, ref StartupInfo si, out ProcessInformation pi);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
 
         // tasks the previous request left not done (it asked a question, or stopped): this request may be the answer — they must not be lost
         static string StillOpen(Chat chat)

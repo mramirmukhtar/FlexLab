@@ -266,6 +266,11 @@ namespace FlexLab.Live
                         why = dialog + "\n\nUnity waits in this dialog, so nothing else runs until it's answered. If you know the person's answer: " +
                               "dialog {press:\"<button>\"}, then go on. Otherwise ask them to answer it in the Unity window.";
                 }
+                // a `run` had begun, no dialog was read and Unity isn't compiling, reloading or importing: its own code is the likely cause
+                if (why == null && silent >= MainStopSeconds && UnityPhase.Phase == null && open.Values.Any(o => o.started && o.name == "run"))
+                    why = $"Unity's main thread stopped while a `run` was under way and hasn't run for {silent:0} s: that code itself most likely hangs " +
+                          "(a native call, a blocking wait, an endless loop). It can't be stopped from here — Unity stays frozen until the person ends it and opens it again. " +
+                          "Tell them so; don't send that code again.";
                 if (why == null && silent >= MainStopSeconds)
                     why = $"{UnityPhase.Describe()} — a dialog{(AgentDialog.Supported ? " FlexLab can't read" : "")}, a long import or a step that hangs. Ask the person to look at the Unity window.";
                 if (why == null) return;
@@ -678,6 +683,29 @@ namespace FlexLab.Live
                     "Go on; `run` compiles and gives the errors once Unity is back." } }.ToString(Newtonsoft.Json.Formatting.None);
         }
 
+        /// f on Unity's main thread, or `fallback` once that thread is gone too long: up to PromptHoldAway s in a known phase (compiling,
+        /// a reload, entering Play, an import: it ends by itself), MainDeadline s otherwise (a dialog, a hang). f still runs when it's back.
+        /// Every Claude Code message in the project passes the prompt hook: a hung Unity must not hold them (it held them 21 min).
+        static bool MainGone => UnityPhase.MainAwaySeconds > (UnityPhase.Phase != null ? PromptHoldAway : MainDeadline);
+        static async Task<T> MainOr<T>(Func<T> f, T fallback)
+        {
+            if (MainGone) return fallback;
+            var work = Main(f);
+            while (!work.IsCompleted)
+            {
+                await Task.WhenAny(work, Task.Delay(100));
+                if (!work.IsCompleted && MainGone)
+                {
+                    _ = work.ContinueWith(t => { var _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+                    return fallback;
+                }
+            }
+            return await work;
+        }
+
+        /// How long an outside message waits for FlexLab AI's turn while Unity's main thread doesn't run at all, before it goes anyway.
+        const double PromptHoldAway = 60;
+
         /// When FlexLab AI's own process last asked for its context (its UserPromptSubmit hooks), per conversation.
         static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> ownPromptAt = new();
 
@@ -695,7 +723,7 @@ namespace FlexLab.Live
                     // Claude Code's notice that another session finished a turn, after FlexLab AI's own turn is over (it asked the person, it's
                     // done): it changes nothing, but it would start a turn ("that was just a notice") that buries the question the person
                     // is to answer. Dropped then; while FlexLab AI works it goes in as usual (it may be waiting for that session).
-                    if (part == 0 && ((string)ev["prompt"] ?? "").TrimStart().StartsWith("[Cross-session idle notice]") && !await Main(() => LiveAgent.BusyIn(session)))
+                    if (part == 0 && ((string)ev["prompt"] ?? "").TrimStart().StartsWith("[Cross-session idle notice]") && !await MainOr(() => LiveAgent.BusyIn(session), true))
                     {
                         await Answer(c, new JObject { ["decision"] = "block", ["reason"] = "FlexLab: another session's idle notice after this chat's turn was over — not a request." }.ToString(Newtonsoft.Json.Formatting.None));
                         return;
@@ -707,8 +735,9 @@ namespace FlexLab.Live
                 }
                 // the Claude app or a terminal (FlexConnect.WriteAppGuard): while FlexLab AI answers in this conversation the message waits here,
                 // then it goes with what FlexLab AI said meanwhile; nothing is refused
+                // Unity's main thread not running (hung, a dialog; a reload past a minute): the message goes — it can't tell whose it is
                 string state = "go";
-                try { state = await Main(() => LiveAgent.PromptState(session, (string)ev["prompt"])); } catch { }
+                try { state = await MainOr(() => LiveAgent.PromptState(session, (string)ev["prompt"]), "go"); } catch { }
                 if (state == "own") { await Answer(c, "{}"); return; }
                 // a message Claude Code puts into FlexLab AI's own running process (another session's message, a notice): it's that
                 // process's own turn going on, not a window waiting its turn — holding it would wait for itself (it hung 8 min). Its run's
@@ -718,18 +747,26 @@ namespace FlexLab.Live
                     {
                         if (ownPromptAt.TryGetValue(session, out var at) && (DateTime.UtcNow - at).TotalSeconds < 5)
                         {
-                            try { await Main(() => { LiveAgent.DoneWaiting(session); return 0; }); } catch { }
+                            _ = Main(() => { LiveAgent.DoneWaiting(session); return 0; }).ContinueWith(t => { var _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
                             await Answer(c, "{}"); return;
                         }
                         await Task.Delay(100);
                     }
                 try
                 {
-                    var until = DateTime.UtcNow.AddMinutes(20);
+                    var until = DateTime.UtcNow.AddMinutes(20); string stuck = null;
                     while (state == "busy" && DateTime.UtcNow < until)
                     {
                         await Task.Delay(1000);
-                        try { state = await Main(() => LiveAgent.BusyIn(session)) ? "busy" : "go"; } catch { state = "go"; }
+                        // a reload or entering Play: wait it out; a main thread gone this long is a hang — the message goes then
+                        if (UnityPhase.MainAwaySeconds > PromptHoldAway) { state = "go"; stuck = UnityPhase.Describe(); break; }
+                        try { state = await MainOr(() => LiveAgent.BusyIn(session), true) ? "busy" : "go"; } catch { state = "go"; }
+                    }
+                    if (stuck != null)
+                    {
+                        await Answer(c, Context($"FlexLab: {stuck}, so this message didn't wait for FlexLab AI's turn there (it may still be answering in Unity). " +
+                            "Unity may be hung: if it stays so, the person ends it and opens it again."));
+                        return;
                     }
                     if (state == "busy")
                     {
@@ -737,10 +774,10 @@ namespace FlexLab.Live
                         return;
                     }
                     string more = null;
-                    try { more = await Main(() => LiveAgent.Meanwhile(session)); } catch { }
+                    try { more = await MainOr(() => LiveAgent.Meanwhile(session), null); } catch { }
                     await Answer(c, more == null ? "{}" : Context(more));
                 }
-                finally { try { await Main(() => { LiveAgent.DoneWaiting(session); return 0; }); } catch { } }
+                finally { _ = Main(() => { LiveAgent.DoneWaiting(session); return 0; }).ContinueWith(t => { var _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted); }
                 return;
             }
         }

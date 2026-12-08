@@ -34,6 +34,9 @@ topic (read only the topic you need).
   and says how it went. Outside Play, while the project doesn't compile, a `.cs` write returns its errors
   and Unity and `run` wait: finish the change (files in any order) or fix them.
 - Read files with Read, one each (a shell `cat` of many is cut short). The project facts list the scene's scripts.
+- `run` code runs on Unity's main thread and can't be stopped: no `DllImport` on guessed or enumerated handles, no blocking waits
+  (a socket, a process, a pipe) — a call that never returns freezes Unity until the person ends it. "Port in use": look from the shell
+  (`netstat -ano` / `lsof -nP -i :PORT`, then the process tree) — a process Unity started can hold its sockets.
 - **The real thing**: build what the request means the way an experienced developer would (the standard technique for
   it, controls that don't clash with the keys/buttons the project already reads — listed in the project facts) — not a simpler
   stand-in; if you leave something out, say so in the answer. When the project's rules say where new scene content or systems must
