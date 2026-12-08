@@ -461,6 +461,10 @@ namespace FlexLab.Live
             catch { return false; }
         }
 
+        /// Windows, once per Unity session (LiveAgent.EndLeftoversOnce): a dictation browser running from before was started holding
+        /// copies of Unity's handles (the game's ports); it's ended and starts again clean when dictation or voice needs it.
+        internal static void EndOldBrowser() { if (browser == null) KillBrowser(); }
+
         static void KillBrowser()
         {
             try

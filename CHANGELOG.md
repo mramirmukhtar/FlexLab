@@ -1,5 +1,10 @@
 # What's new in FlexLab
 
+## 0.6.83 — 2026-12-08
+- Windows: nothing to check by hand after updating. Once per Unity session FlexLab ends what earlier FlexLab AI chats left running and what still holds the game's ports ("port in use"): a chat's feed, Claude Code or tools relay that no live Unity stands above, and a dictation browser started before. Your own Claude app and terminal are left alone.
+- A frozen Unity (a debugger break, a deadlock) no longer holds your Claude Code messages in the project: after 10 s without any answer from Unity the message goes.
+- Pasting a picture or files into FlexLab AI's chat no longer freezes Unity while the clipboard is read (seconds on Windows).
+
 ## 0.6.82 — 2026-12-08
 - Windows: right after updating, a FlexLab AI chat that an older FlexLab started (holding the game's ports, "port in use" on the next Play) is restarted cleanly; its request goes on.
 - Windows: the dictation and voice browser, FlexLab MCP's tools front and the room tunnel no longer hold copies of Unity's handles (the game's ports).

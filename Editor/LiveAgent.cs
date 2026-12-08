@@ -1450,6 +1450,56 @@ namespace FlexLab.Live
         static bool LeavePlay() => (SessionState.GetBool(AgentPlay.AgentPlayKey, false) || EditorApplication.isPaused) &&
             !AgentMcp.CheckBusy && (DateTime.UtcNow - AgentMcp.LastOutsideCheck).TotalSeconds > 120;
 
+        // Windows, once per Unity session: what FlexLab AI's chats of an earlier FlexLab or an earlier Unity left running — a feed,
+        // Claude Code, a chat's tools relay whose chat shell is gone — still holds copies of Unity's handles from back then (the
+        // game's ports: "port in use" on every Play). A chat's process (its command line names this project's agent folder, or
+        // FlexLab's relay with a chat's address) that no live Unity and no chat this Unity holds stands above is ended; nobody has
+        // to look for it. Relays of the person's own Claude app or terminal carry no chat in their address: left alone. The dictation browser
+        // an older FlexLab started inherited them too: it's ended, and starts again clean when it's needed.
+        [InitializeOnLoadMethod] static void EndLeftoversOnce()
+        {
+            if (Application.platform != RuntimePlatform.WindowsEditor || Application.isBatchMode) return;
+            var key = "FlexLab.Live.LeftoversEnded";
+            if (SessionState.GetString(key, "") == FlexUpdate.Version) return;
+            SessionState.SetString(key, FlexUpdate.Version);
+            EditorApplication.delayCall += () =>
+            {
+                var keep = string.Join(",", Runs.Values.Where(r => r.clean && r.pid > 0).Select(r => r.pid));
+                var dir = Path.GetFullPath(Path.Combine("Library", "FlexLabLive")); var agent = Path.GetFullPath(Dir);
+                var script = Path.Combine(Path.GetFullPath(Dir), "end-leftovers.ps1");
+                System.Threading.Tasks.Task.Run(() =>
+                {
+                    try
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(script));
+                        File.WriteAllText(script, @"param([string]$dir, [string]$agent, [string]$keep)
+$keep = @($keep -split ',' | Where-Object { $_ } | ForEach-Object { [int]$_ })
+$all = @(Get-CimInstance Win32_Process)
+$byId = @{}; foreach ($p in $all) { $byId[[int]$p.ProcessId] = $p }
+foreach ($p in $all) {
+  $c = $p.CommandLine
+  if (-not $c -or $p.ProcessId -eq $PID) { continue }
+  $chat = $c.IndexOf($agent, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($c.IndexOf($dir, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $c.Contains('?chat='))
+  if (-not $chat) { continue }
+  $q = $p; $held = $false; $n = 0
+  while ($q -and $n -lt 40) {
+    if ($keep -contains [int]$q.ProcessId -or $q.Name -ieq 'Unity.exe') { $held = $true; break }
+    $q = $byId[[int]$q.ParentProcessId]; $n++
+  }
+  if (-not $held) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue; ""ended $($p.ProcessId) $($p.Name)"" }
+}", new UTF8Encoding(true));
+                        var psi = new ProcessStartInfo("powershell", $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -dir \"{dir}\" -agent \"{agent}\" -keep \"{keep}\"")
+                            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+                        using var p = Process.Start(psi);
+                        var said = p.StandardOutput.ReadToEnd(); p.WaitForExit(30000);
+                        if (said.Trim().Length > 0) Debug.Log("[live] FlexLab AI: ended processes earlier chats left running (they held Unity's ports):\n" + said.Trim());
+                    }
+                    catch (Exception e) { Debug.LogWarning("[live] FlexLab AI: couldn't look for processes earlier chats left: " + e.Message); }
+                    FlexDictation.EndOldBrowser();
+                });
+            };
+        }
+
         static bool Alive(Run run)
         {
             if (run.pid == 0) return false;
@@ -4198,9 +4248,17 @@ namespace FlexLab.Live
         bool PasteThings()
         {
             var got = FlexCopy.Pasted();
-            if (got.Count == 0) got = FlexSystem.ClipboardFiles(LiveAgent.AttachDir);
-            if (got.Count == 0) return false;
-            AddFiles(got); focusInput = true; return true;
+            if (got.Count > 0) { AddFiles(got); focusInput = true; return true; }
+            if (!FlexSystem.ClipboardHasFilesOrImage()) return false;
+            // files or a picture: read off Unity's main thread — on Windows a cold PowerShell takes seconds (Unity froze meanwhile);
+            // the chips come when it's read
+            var dir = LiveAgent.AttachDir;
+            System.Threading.Tasks.Task.Run(() => FlexSystem.ClipboardFiles(dir)).ContinueWith(t =>
+            {
+                var files = t.Status == System.Threading.Tasks.TaskStatus.RanToCompletion ? t.Result : null;
+                EditorApplication.delayCall += () => { if (this != null && files != null && files.Count > 0) { AddFiles(files); focusInput = true; Repaint(); } };
+            });
+            return true;
         }
 
         /// What dictation hears goes into the input as you speak (after what was already typed).

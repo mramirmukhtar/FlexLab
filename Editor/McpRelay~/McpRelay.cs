@@ -26,7 +26,7 @@ static class McpRelay
     static int waitSeconds = 60;   // the longest a message waits for Unity to come back
     static int editorPid; static volatile bool editorGone; static bool front;
 
-    class Waiting { public bool carried; public long staleAt; public volatile bool lost, silent; }
+    class Waiting { public bool carried, hook; public long staleAt; public volatile bool lost, silent; }
     static readonly List<Waiting> waiting = new List<Waiting>();
 
     static int Main(string[] args)
@@ -98,14 +98,21 @@ static class McpRelay
             // a file edit's or a shell command's hook while Unity's server is away (a script reload): answered here at once, the edit
             // goes ahead (the agent waits for this answer); a PostToolUse is queued for Unity's bookkeeping (Rewind) when it is back
             var hookEvent = abs.Contains("/hook/") && !abs.Contains("/ctx/") ? HookEvent(body) : null;
+            // a hook (a message's, an edit's) is answered by Unity's server off its main thread; when that server stops answering at all
+            // (a frozen Unity: a debugger break, a deadlock) a held hook would hold every Claude Code message in the project up to 21 min:
+            // Watch ends it once Unity's boot answer has been silent for HookSilentSeconds, and the message or edit goes on
+            bool isHook = abs.Contains("/hook/");
+            if (isHook && bootPath == null) { var parts = abs.Split('/'); if (parts.Length > 2) bootPath = "/mcp/" + parts[2] + "/boot"; }
             // anything else (the context hooks, a GET the server refuses): passed on, waiting only while it can't connect
             var until = DateTime.UtcNow.AddSeconds(30);
             for (;;)
             {
-                try { string r; status = Post(q.HttpMethod, path, body, null, 0, out r); Reply(c, status, r); return; }
+                var w = isHook ? new Waiting { hook = true, staleAt = -1 } : null;
+                try { string r; status = Post(q.HttpMethod, path, body, w, 0, out r); Reply(c, status, r); return; }
                 catch
                 {
                     if (hookEvent == "PreToolUse" || hookEvent == "PostToolUse") { Reply(c, 200, HookAway(hookEvent, body)); return; }
+                    if (w != null && w.lost) { Reply(c, 200, ""); return; }   // Unity stopped answering: the message goes
                     if (DateTime.UtcNow > until || editorGone) { Reply(c, 503, ""); return; }
                     Thread.Sleep(250);
                 }
@@ -215,6 +222,7 @@ static class McpRelay
     // Unity's server after a script reload is a new one (a new boot id). A request sent before and still unanswered may have been
     // lost with the old one: 10 s after the new server is seen it ends with a clear error instead of waiting for good.
     // Never sent again — it may have begun.
+    const int HookSilentSeconds = 10;
     static void Watch()
     {
         string last = null; long heard = DateTime.UtcNow.Ticks;
@@ -232,6 +240,7 @@ static class McpRelay
                 // a call that waits over a reload on purpose (run, permission, input) still ends once Unity hasn't answered at all for
                 // 2 minutes (a port left taken on Windows, a hung editor), instead of the client's 15-minute timeout
                 if (t - heard > TimeSpan.TicksPerSecond * 120) foreach (var w in waiting) if (w.staleAt == 0) { w.silent = true; w.lost = true; }
+                if (t - heard > TimeSpan.TicksPerSecond * HookSilentSeconds) foreach (var w in waiting) if (w.hook) w.lost = true;
                 if (!string.IsNullOrEmpty(now) && last != null && now != last)
                     foreach (var w in waiting) if (!w.carried && w.staleAt == 0) w.staleAt = t;
                 foreach (var w in waiting) if (w.staleAt > 0 && t - w.staleAt > TimeSpan.TicksPerSecond * 10 && !w.lost) { w.lost = true; }
