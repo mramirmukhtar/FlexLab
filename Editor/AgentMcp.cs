@@ -112,6 +112,8 @@ namespace FlexLab.Live
                 Stop();
             };
             EditorApplication.quitting += Stop;
+            AssemblyReloadEvents.beforeAssemblyReload += () => { watch?.Dispose(); watch = null; };
+            watch = new System.Threading.Timer(Watch, null, 1000, 1000);
             // always on in the editor (the person's own Claude Code may use it); after a script reload the same address comes back
             if (!Application.isBatchMode || SessionState.GetInt(PortKey, 0) > 0) Start();
         }
@@ -191,9 +193,15 @@ namespace FlexLab.Live
         static readonly System.Diagnostics.Stopwatch frame = new();
         static void Pump()
         {
+            UnityPhase.Beat();
             frame.Restart();
             while (frame.ElapsedMilliseconds < 8 && onMain.TryDequeue(out var a))
+            {
+                UnityPhase.StepBegins();
                 try { a(); } catch (Exception e) { Debug.LogException(e); }
+                UnityPhase.StepEnds();
+            }
+            HookQueue.Tick();
         }
         /// One step longer than this held Unity's editor (no typing, no redraw): it says so in the console, with the tool.
         const int SlowMs = 250;
@@ -236,6 +244,57 @@ namespace FlexLab.Live
                     catch { }
         }
 
+        // Unity's main thread stopped while calls are open (a modal dialog, a hung import, a step that never returns): every main-thread
+        // hop of those calls would wait for good, and the agent with them. Once it hasn't run for 5 s an open dialog is read and the
+        // calls end with its text; with no dialog to read they end after MainStopSeconds. Never sent again: a call that had begun may
+        // have taken effect.
+        const double MainStopSeconds = 30;
+        static System.Threading.Timer watch;
+        static double peekedAt;
+        static int watching;
+        static void Watch(object _)
+        {
+            if (open.IsEmpty || System.Threading.Interlocked.Exchange(ref watching, 1) == 1) return;
+            try
+            {
+                var silent = UnityPhase.MainSilentSeconds;
+                if (silent < 5) { peekedAt = 0; return; }
+                string why = null;
+                if (silent - peekedAt >= 3)
+                {   // reading a dialog takes up to 1.5 s: not on every tick
+                    peekedAt = silent;
+                    if (AgentDialog.Peek() is string dialog)
+                        why = dialog + "\n\nUnity waits in this dialog, so nothing else runs until it's answered. If you know the person's answer: " +
+                              "dialog {press:\"<button>\"}, then go on. Otherwise ask them to answer it in the Unity window.";
+                }
+                if (why == null && silent >= MainStopSeconds)
+                    why = $"{UnityPhase.Describe()} — a dialog{(AgentDialog.Supported ? " FlexLab can't read" : "")}, a long import or a step that hangs. Ask the person to look at the Unity window.";
+                if (why == null) return;
+                foreach (var kv in open.ToArray())
+                {
+                    var o = kv.Value;
+                    if (o.name == AgentPermission.Tool || o.name == "dialog") continue;   // the person's card; the dialog tool works without the main thread
+                    if (!open.TryRemove(kv.Key, out Open _)) continue;
+                    Debug.LogWarning($"[live] FlexLab AI tools: `{o.name}` ended — Unity's main thread hasn't run for {silent:0} s");
+                    Reply(kv.Key, o.id, Text((o.started ? $"`{o.name}` was running when Unity stopped answering: " : $"`{o.name}` didn't start: ") + why +
+                        (o.started ? "\nIt may have taken effect: look before calling it again." : "\nCall it again once Unity answers."), true));
+                }
+            }
+            catch { }
+            finally { System.Threading.Interlocked.Exchange(ref watching, 0); }
+        }
+
+        static void Reply(HttpListenerContext c, JToken id, JObject result)
+        {
+            try
+            {
+                var b = Encoding.UTF8.GetBytes(new JObject { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = result }.ToString(Newtonsoft.Json.Formatting.None));
+                c.Response.ContentType = "application/json"; c.Response.ContentLength64 = b.Length;
+                c.Response.OutputStream.Write(b, 0, b.Length); c.Response.Close();
+            }
+            catch { }
+        }
+
         static async void Listen(HttpListener h)
         {
             while (h.IsListening)
@@ -252,6 +311,7 @@ namespace FlexLab.Live
             {
                 // only the agent FlexLab started: the address carries its secret; a web page (it sends an Origin) is turned away
                 if (!string.IsNullOrEmpty(c.Request.Headers["Origin"])) { c.Response.StatusCode = 403; c.Response.Close(); return; }
+                AgentPlay.Carried.NoInherit(c);   // Windows: no program Unity starts from now on holds this connection open
                 if (c.Request.Url.AbsolutePath == "/hook/" + token || c.Request.Url.AbsolutePath.StartsWith("/hook/" + token + "/ctx/")) { await Hook(c); return; }
                 if (c.Request.HttpMethod == "GET" && c.Request.Url.AbsolutePath == "/mcp/" + token + "/boot") { await Answer(c, Boot); return; }   // the relay sees a restart by it
                 if (c.Request.Url.AbsolutePath != "/mcp/" + token) { c.Response.StatusCode = 403; c.Response.Close(); return; }
@@ -299,8 +359,9 @@ namespace FlexLab.Live
         {
             Start();
             AgentGate.WarmUp();
-            // over a script reload the server is gone for a few seconds: the hook retries instead of letting the edit pass unchecked
-            return port > 0 ? $"curl -s -m 5 --retry 10 --retry-delay 1 --retry-connrefused --retry-max-time 25 -X POST -H \"Content-Type: application/json\" --data-binary @- http://127.0.0.1:{port}/hook/{token}" : null;
+            // over a script reload the front answers by itself; without a front the server is gone for a few seconds: the hook retries
+            // a refused connect for a while instead of letting the edit pass unchecked
+            return port > 0 ? $"curl -s -m 5 --retry 4 --retry-delay 1 --retry-connrefused --retry-max-time 10 -X POST -H \"Content-Type: application/json\" --data-binary @- http://127.0.0.1:{port}/hook/{token}" : null;
         }
 
         // which chat is changing which file now: two chats never edit one file at the same time; a chat's files are let go when it finishes
@@ -406,7 +467,8 @@ namespace FlexLab.Live
                         "dialog {press:\"<button>\"}, then call again. Otherwise ask them to answer it in the Unity window.";
                 if (await Task.WhenAny(alive, Task.Delay(1000)) == alive) return null;
             }
-            return "Unity's editor hasn't answered for 20 s — a dialog may be open in Unity" + (AgentDialog.Supported ? " that FlexLab can't read" : "") +
+            return "Unity's editor hasn't answered for 20 s" + (UnityPhase.Phase is string ph ? $" ({UnityPhase.Describe()})" : "") +
+                " — a dialog may be open in Unity" + (AgentDialog.Supported ? " that FlexLab can't read" : "") +
                 ", or a long import or compile is running. Ask the person to look at the Unity window (close the dialog), then call again.";
         }
 
@@ -557,7 +619,7 @@ namespace FlexLab.Live
         }
 
         /// The files a tool call writes: an edit tool's file, or the project files a shell command writes (sed -i, a script, > …).
-        static System.Collections.Generic.List<string> WrittenFiles(JObject ev)
+        internal static System.Collections.Generic.List<string> WrittenFiles(JObject ev)
         {
             var cwd = (string)ev["cwd"] ?? Directory.GetCurrentDirectory();
             var files = new System.Collections.Generic.List<string>();
@@ -578,8 +640,45 @@ namespace FlexLab.Live
             string body;
             using (var r = new StreamReader(c.Request.InputStream, Encoding.UTF8)) body = await r.ReadToEndAsync();
             var ev = JObject.Parse(body);
+            if ((string)ev["hook_event_name"] == "UserPromptSubmit") { await PromptHook(c, ev); return; }
+            // a file edit, a shell command, the end of a turn: the agent waits for this answer before it goes on, so it never waits on
+            // Unity's main thread for long — once that thread hasn't run for MainDeadline (a reload, entering Play, a dialog, an import)
+            // the answer goes without FlexLab's checks; what they do for Rewind still happens when Unity is back (HookQueue)
+            var work = HookWork(c, ev);
+            await Answer(c, await WhileMainRuns(work, () => HookSkipped(ev)) ?? "");
+        }
+
+        /// How long a hook waits for Unity's main thread to run again before it answers without it.
+        const double MainDeadline = 1.5;
+
+        /// The work's result, or `skipped()` once Unity's main thread hasn't run for MainDeadline s (the work goes on by itself then).
+        static async Task<string> WhileMainRuns(Task<string> work, Func<string> skipped)
+        {
+            while (!work.IsCompleted)
+            {
+                await Task.WhenAny(work, Task.Delay(100));
+                if (!work.IsCompleted && UnityPhase.MainAwaySeconds > MainDeadline)
+                {
+                    _ = work.ContinueWith(t => { var _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+                    return skipped();
+                }
+            }
+            return await work;
+        }
+
+        /// A hook's answer while Unity's main thread doesn't run: the call goes ahead (as when Unity is closed), and after a write the
+        /// agent is told FlexLab's checks of it were skipped and why.
+        static string HookSkipped(JObject ev)
+        {
+            if ((string)ev["hook_event_name"] != "PostToolUse") return "";
+            return new JObject { ["hookSpecificOutput"] = new JObject { ["hookEventName"] = "PostToolUse",
+                ["additionalContext"] = $"FlexLab: {UnityPhase.Describe()}, so this write's checks (compile errors, removed serialized fields) were skipped. " +
+                    "Go on; `run` compiles and gives the errors once Unity is back." } }.ToString(Newtonsoft.Json.Formatting.None);
+        }
+
+        static async Task PromptHook(HttpListenerContext c, JObject ev)
+        {
             var session = (string)ev["session_id"] ?? "";
-            if ((string)ev["hook_event_name"] == "UserPromptSubmit")
             {
                 string Context(string text) => new JObject { ["hookSpecificOutput"] = new JObject { ["hookEventName"] = "UserPromptSubmit", ["additionalContext"] = text } }.ToString(Newtonsoft.Json.Formatting.None);
                 // FlexLab AI's own run: part i of its context for this message (/hook/<token>/ctx/<run>/<i>, LiveAgent.SendAsk);
@@ -617,6 +716,11 @@ namespace FlexLab.Live
                 finally { try { await Main(() => { LiveAgent.DoneWaiting(session); return 0; }); } catch { } }
                 return;
             }
+        }
+
+        static async Task<string> HookWork(HttpListenerContext c, JObject ev)
+        {
+            var session = (string)ev["session_id"] ?? "";
             if ((string)ev["hook_event_name"] == "Stop")
             {   // the agent is about to finish: its task list above the chat must not be left behind (once — then it may stop)
                 string left = null, broken = null, added = null;
@@ -635,15 +739,15 @@ namespace FlexLab.Live
                     (broken == null ? " Write nothing else about this list or this note." : "");
                 if (added != null) reason += (reason.Length > 0 ? "\n\n" : "") + "While you worked the person added: " + added + " — and your task list wasn't sent since. " +
                     "If it is new work, put it into mcp__flexlab__tasks and do it now; if it was a correction or an answer you already followed, write nothing about this and stop.";
-                await Answer(c, (reason.Length == 0 ? new JObject() : new JObject { ["decision"] = "block", ["reason"] = reason }).ToString(Newtonsoft.Json.Formatting.None));
-                return;
+                return (reason.Length == 0 ? new JObject() : new JObject { ["decision"] = "block", ["reason"] = reason }).ToString(Newtonsoft.Json.Formatting.None);
             }
             var files = WrittenFiles(ev);
             if ((string)ev["hook_event_name"] == "PostToolUse")
             {   // the files after the tool: what the request changed (RequestChanges, for Rewind)
                 try
                 {
-                    if ((string)ev["tool_name"] == "Bash") await Main(() => { SceneDisk.Check(); RequestChanges.AfterShell(session); return true; });
+                    // a shell command's files are compared on the main thread: queued on disk first, so a reload or a dialog now can't drop it
+                    if ((string)ev["tool_name"] == "Bash") { HookQueue.Add(ev); onMain.Enqueue(HookQueue.Drain); }
                     else RequestChanges.AfterTool(session, files);
                 }
                 catch (Exception e) { onMain.Enqueue(() => Debug.LogWarning("[flexlab] request changes: " + e.Message)); }
@@ -657,7 +761,7 @@ namespace FlexLab.Live
                     var h = (JObject)o["hookSpecificOutput"]; h["additionalContext"] = ((string)h["additionalContext"] is string ac && ac.Length > 0 ? ac + "\n\n" : "") + nudge;
                     after = o.ToString(Newtonsoft.Json.Formatting.None);
                 }
-                await Answer(c, after); return;
+                return after;
             }
             string reply = "";   // nothing: the call goes ahead
             // a commit takes only this chat's files: without --files, the agent is given them (one commit per task — the person checks each)
@@ -666,12 +770,11 @@ namespace FlexLab.Live
                 var mine = await Main(() => { var (me0, _, _) = LiveAgent.Owners(session, ""); return me0 == null ? null : RequestChanges.FilesOfChat(me0); });
                 if (mine != null)
                 {
-                    await Answer(c, new JObject { ["hookSpecificOutput"] = new JObject { ["hookEventName"] = "PreToolUse", ["permissionDecision"] = "deny",
+                    return new JObject { ["hookSpecificOutput"] = new JObject { ["hookEventName"] = "PreToolUse", ["permissionDecision"] = "deny",
                         ["permissionDecisionReason"] = "FlexLab: commit only this chat's own files, one commit per task: add --files '<paths, comma-separated>'. " +
                             (mine.Count > 0 ? "Files this chat changed: " + string.Join(",", mine) + ". " : "This chat changed no files. ") +
                             "Other chats' work stays out. Only if the person asked to commit everything in the project, use --files all." } }
-                        .ToString(Newtonsoft.Json.Formatting.None));
-                    return;
+                        .ToString(Newtonsoft.Json.Formatting.None);
                 }
             }
             // searching scene, prefab or material files as text for an asset's GUID: inspect says who uses an asset, without reading them
@@ -679,11 +782,10 @@ namespace FlexLab.Live
             if ((string)ev["tool_input"]?["command"] is string gc && !gc.Contains("<<") && System.Text.RegularExpressions.Regex.Split(gc, @"[;&|\n]+")
                     .Any(seg => System.Text.RegularExpressions.Regex.IsMatch(seg, @"^\s*\(?\s*(e?grep|rg|ag|ack|git\s+grep)\s") && System.Text.RegularExpressions.Regex.IsMatch(seg, @"\.(unity|prefab|mat)\b")))
             {
-                await Answer(c, new JObject { ["hookSpecificOutput"] = new JObject { ["hookEventName"] = "PreToolUse", ["permissionDecision"] = "deny",
+                return new JObject { ["hookSpecificOutput"] = new JObject { ["hookEventName"] = "PreToolUse", ["permissionDecision"] = "deny",
                     ["permissionDecisionReason"] = "FlexLab: don't search .unity/.prefab/.mat files as text (Unity has them open, and GUID greps are slow and miss things). " +
                         "mcp__flexlab__inspect {target:\"Assets/…/X.mat\"} (any asset) lists the project files that use it; for an object in the scene, inspect its hierarchy path." } }
-                    .ToString(Newtonsoft.Json.Formatting.None));
-                return;
+                    .ToString(Newtonsoft.Json.Formatting.None);
             }
             foreach (var file in files.Distinct())
             {
@@ -730,10 +832,7 @@ namespace FlexLab.Live
                     else RequestChanges.BeforeTool(session, rc, rq, rt, files);
                 }
                 catch (Exception e) { onMain.Enqueue(() => Debug.LogWarning("[flexlab] request changes: " + e.Message)); }
-            var bytes = Encoding.UTF8.GetBytes(reply);
-            c.Response.ContentType = "application/json"; c.Response.ContentLength64 = bytes.Length;
-            await c.Response.OutputStream.WriteAsync(bytes, 0, bytes.Length);
-            c.Response.Close();
+            return reply;
         }
 
         static JObject Initialize(JObject req, bool external)

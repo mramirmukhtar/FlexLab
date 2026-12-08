@@ -227,6 +227,7 @@ namespace FlexLab.Live
             new[] { V(9.3f, 3), V(12.5f, 3), V(12.5f, 6.2f) }, new[] { V(9.3f, 13), V(12.5f, 13), V(12.5f, 9.8f) });
 
         /// A chevron for tree rows: › closed, ⌄ open.
+        public static void IconChevronUp(Rect r, Color c) => Lines(r, c, new[] { V(5, 9.5f), V(8, 6.5f), V(11, 9.5f) });
         public static void IconChevron(Rect r, Color c, bool open) => Lines(r, c, open ? new[] { V(5, 6.5f), V(8, 9.5f), V(11, 6.5f) } : new[] { V(6.5f, 5), V(9.5f, 8), V(6.5f, 11) });
         public static void IconFile(Rect r, Color c) { var b = Center(r, 10, 13); Frame(b, c, 2, 1.3f); Box(new Rect(b.x + 2.5f, b.y + 4, 5, 1.2f), c, 0); Box(new Rect(b.x + 2.5f, b.y + 7, 5, 1.2f), c, 0); }
         public static void IconFolder(Rect r, Color c) { var b = Center(r, 14, 10); b.y += 1; Frame(b, c, 2, 1.3f); Box(new Rect(b.x, b.y - 2.5f, 6, 3), c, 1.2f); }

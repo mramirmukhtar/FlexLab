@@ -1,5 +1,14 @@
 # What's new in FlexLab
 
+## 0.6.78 — 2026-12-08
+- Chats don't hang over a compile, a script reload, a Play switch or a dialog: file-edit and shell checks wait on Unity at most 1.5 s (was up to 29 s), FlexLab's tools answer them even while Unity reloads, and a call caught by a dialog ends after 5 s with the dialog's text instead of waiting.
+- The chat says what Unity is doing while the agent waits: "Unity is compiling scripts — 12 s", entering or leaving Play, importing.
+- Task list: a chevron right of "Tasks 2/3" shows or hides the finished tasks; what a finished request left undone reads "needs your input" when it ended with a question, otherwise "not done".
+- FlexLab MCP shows your own Claude Code's task list live (Claude app, VS Code, a terminal), with ticks; finished tasks fold away.
+- A task checked in Play no longer reads "not checked": entering Play reloaded scripts and FlexLab forgot when the task began.
+- FlexLab AI answers in your language all the way through a long chat (it used to drift into English after a few turns of Russian).
+- Windows: sockets of calls in progress can't be held by programs Unity starts either.
+
 ## 0.6.77 — 2026-12-08
 - A message sent in the Claude app or a terminal while FlexLab AI works on that conversation in Unity waits and goes when it finishes, with what FlexLab AI said meanwhile, so that window goes on knowing all of it; nothing is refused (Connect adds a `UserPromptSubmit` check to `.claude/settings.local.json`; Disconnect takes it out).
 - A FlexLab AI chat opened in the Claude app reads as it was written: each message is the person's own words. FlexLab's context for it (Unity's state, the project's facts, the rules) reaches the agent through its own hooks, unseen.

@@ -62,10 +62,17 @@ namespace FlexLab.Live
         /// The tasks of this request's list that aren't marked done ("a; b"), or null (no list, or all done). Main thread.
         // tool calls since a chat's agent last sent its task list: a list left behind mid-work gets one nudge every PlanNudgeSteps calls
         static readonly Dictionary<string, int> planSteps = new();
-        static readonly Dictionary<string, long> taskStart = new();   // chat + task → when it went in progress (ticks)
-        static readonly Dictionary<string, long> lastDone = new();    // chat → when its last task finished (ticks)
-        static readonly Dictionary<string, int> planMark = new();   // chat → its line count when the task list last changed
-        static readonly Dictionary<string, int> taskLine = new();   // chat + task → the chat's line count when it went in progress
+        // what each task's time and proof count from; kept over script reloads (entering Play reloads them mid-task, and a task
+        // whose start was lost read "not checked" though its checks ran)
+        class TaskMarks { public Dictionary<string, long> taskStart = new(), lastDone = new(); public Dictionary<string, int> planMark = new(), taskLine = new(); }
+        static TaskMarks marks;
+        static TaskMarks Marks => marks ??= LoadMarks();
+        static TaskMarks LoadMarks() { try { return Newtonsoft.Json.JsonConvert.DeserializeObject<TaskMarks>(SessionState.GetString("FlexLab.Live.TaskMarks", "")) ?? new TaskMarks(); } catch { return new TaskMarks(); } }
+        static void SaveMarks() => SessionState.SetString("FlexLab.Live.TaskMarks", Newtonsoft.Json.JsonConvert.SerializeObject(Marks));
+        static Dictionary<string, long> taskStart => Marks.taskStart;   // chat + task → when it went in progress (ticks)
+        static Dictionary<string, long> lastDone => Marks.lastDone;     // chat → when its last task finished (ticks)
+        static Dictionary<string, int> planMark => Marks.planMark;      // chat → its line count when the task list last changed
+        static Dictionary<string, int> taskLine => Marks.taskLine;      // chat + task → the chat's line count when it went in progress
 
         /// What proved a task finished: the checks and reads that came back fine since the task list last changed; null: none.
         static string ProofSince(Chat chat, int from)
@@ -1185,12 +1192,23 @@ namespace FlexLab.Live
             return left.Count == 0 ? "" : "Still open from before: " + string.Join("; ", left) + " — if still wanted, keep them in your `tasks` (drop what the person cancelled).\n";
         }
 
+        /// The person's language, said outright each request: FlexLab's own notes around their words are in English (replay notes,
+        /// hooks, facts), and on a long chat the agent drifted into answering a Russian speaker in English.
+        static string Speak(string text)
+        {
+            text = Regex.Replace(text ?? "", @"\([^)]*before the end\)|`[^`]*`|\S+\.(cs|js|json|md|prefab|asset|unity|shader)\b", " ");
+            int cyr = text.Count(c => c >= '\u0400' && c <= '\u04FF'), lat = text.Count(c => c is >= 'a' and <= 'z' or >= 'A' and <= 'Z');
+            if (cyr + lat < 3) return "";
+            var lang = cyr <= lat ? "English" : Regex.IsMatch(text, "[іїєґІЇЄҐ]") ? "Ukrainian" : "Russian";
+            return $"The person writes in {lang}: everything you write to them (answers, questions, task names) is in {lang}, though FlexLab's notes are in English.\n";
+        }
+
         static string Prompt(string text, List<string> files, Chat chat)
         {
             var scene = UnityEditor.SceneManagement.EditorSceneManager.GetActiveScene();
             var facts = ProjectFacts.Describe();
             var around = ProjectFacts.Around(text) + AgentContext.For(chat?.id);   // per request: never part of the facts diffed between requests
-            var request = RequestChanges.TakeNote(chat?.id) + StillOpen(chat) + "Request: " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : SkillAsk(text) is var ask && ask != text ? ask : "the person's message above.") +
+            var request = RequestChanges.TakeNote(chat?.id) + StillOpen(chat) + Speak(text) + "Request: " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : SkillAsk(text) is var ask && ask != text ? ask : "the person's message above.") +
                 (BigHelpers ? "\n(If this is a big new mechanic or system of several files, or several separate parts, do it in parallel: after reading the rules, " +
                     "write the contract to Library/FlexLabLive/agent/plan.md — the files, each class's public members and who " +
                     "calls what, how it attaches to the scene, the requirements each part must meet. In ONE message start one flexlab-helper per part but one " +
@@ -1687,6 +1705,7 @@ namespace FlexLab.Live
                                     if (plan > lastMe) Add(chat, Kind.Done, "Finished: " + Txt(t) + "  · " + (own ?? "not checked"));
                                 }
                             planMark[chat.id] = chat.lines.Count;
+                            SaveMarks();
                             var cur = todos.FirstOrDefault(t => (string)t["status"] == "in_progress");
                             run.now = cur != null ? Txt(cur) : "makes a plan";
                             planSteps[chat.id] = 0;
@@ -2792,11 +2811,12 @@ namespace FlexLab.Live
 
         // ── the task list pinned above the chat while the agent works: ✓ done · ● now · ○ next.
         // It goes when the request ends (the list then shows under the answer); the header folds it. ──
-        bool tasksAll; Vector2 tasksScroll;
-        /// Every task of the chat, pinned above it: the newest 6 (finished ones go off the top), a click on the head shows them all.
+        readonly TaskChecklist.View tasksView = new();
+        /// Every task of the chat, pinned above it: finished ones fold into "✓ N done" (a click unfolds them), the one at work
+        /// stands out, and what a request that is over didn't finish reads "needs your input" (it asked you) or "not done".
         float Tasks(Rect r, LiveAgent.Chat chat, bool draw)
         {
-            var items = new List<(string st, string tx, LiveAgent.Line plan)>();
+            var items = new List<TaskChecklist.Item>();
             int last = chat.lines.FindLastIndex(x => x.kind == LiveAgent.Kind.Plan);
             bool working = last >= 0 && LiveAgent.BusyIn(chat) && last > chat.lines.FindLastIndex(x => x.kind == LiveAgent.Kind.Me && !x.queued && !x.midRun);
             for (int i = 0; i < chat.lines.Count; i++)
@@ -2807,57 +2827,12 @@ namespace FlexLab.Live
                     if (x.Length == 0) continue;
                     var k = x.IndexOf('|'); var st = k > 0 ? x.Substring(0, k) : ""; var tx = k > 0 ? x.Substring(k + 1) : x;
                     if (st == "in_progress" && !(working && i == last)) st = "pending";   // only the request at work has a current task
-                    items.Add((st, tx, pl));
+                    var pf = st == "completed" ? pl.proof?.FirstOrDefault(p => p.StartsWith(tx + "\u0001"))?.Split('\u0001')[1] : null;
+                    items.Add(new TaskChecklist.Item { st = st, tx = tx, proof = pf, left = st != "completed" && !(working && i == last) });
                 }
             }
-            if (items.Count == 0) return 0;
-            int done = items.Count(x => x.st == "completed");
-            const float Row = 20, Head = 26; const int Few = 6;
-            int maxAll = Mathf.Max(Few, (int)((position.height * 0.45f - Head) / Row));
-            int shown = tasksAll ? Mathf.Min(items.Count, maxAll) : Mathf.Min(items.Count, Few);
-            float h = Head + shown * Row + 6;
-            if (!draw) return h;
-            r.height = h;
-            Box(r, Color.Lerp(bg, hover, 0.6f), 8); Frame(r, line, 8);
-            var head = new Rect(r.x, r.y, r.width, Head);
-            var hs = new GUIStyle(sStep) { fontSize = 12, fontStyle = FontStyle.Bold, normal = { textColor = text } };
-            bool more = items.Count > Few;
-            GUI.Label(new Rect(r.x + 10, r.y + 4, r.width - 20, 20), $"{(more ? tasksAll ? "▾  " : "▸  " : "")}Tasks  {done}/{items.Count}", hs);
-            if (more)
-            {
-                EditorGUIUtility.AddCursorRect(head, MouseCursor.Link);
-                if (Event.current.type == EventType.MouseDown && head.Contains(Event.current.mousePosition)) { tasksAll = !tasksAll; tasksScroll = new Vector2(0, 1e6f); Event.current.Use(); Repaint(); }
-            }
-            void RowAt(float py, float w, (string st, string tx, LiveAgent.Line plan) it)
-            {
-                bool d = it.st == "completed", n = it.st == "in_progress";
-                var ps = new GUIStyle(sStep) { fontSize = 12, normal = { textColor = d ? faint : n ? text : muted } };
-                GUI.Label(new Rect(10, py, 16, Row), d ? "✓" : n ? "●" : "○", new GUIStyle(ps) { normal = { textColor = d ? green : n ? accent : faint } });
-                var pf = d ? it.plan.proof?.FirstOrDefault(x => x.StartsWith(it.tx + "\u0001"))?.Split('\u0001')[1] : null;
-                float pw = 0;
-                if (pf != null)
-                {
-                    var fs = new GUIStyle(sStep) { fontSize = 11, alignment = TextAnchor.MiddleRight, normal = { textColor = pf == "not checked" || pf.EndsWith(" failing") ? warn : faint } };
-                    pw = Mathf.Min(fs.CalcSize(new GUIContent(pf)).x + 8, w * 0.4f);
-                    GUI.Label(new Rect(w - 8 - pw, py, pw, Row), pf, fs);
-                }
-                GUI.Label(new Rect(28, py, w - 36 - pw, Row), Fit(it.tx, ps, w - 36 - pw), ps);
-            }
-            var body = new Rect(r.x, r.y + Head, r.width, shown * Row);
-            if (tasksAll && items.Count > shown)
-            {   // all of them, scrolled to the newest
-                tasksScroll = GUI.BeginScrollView(body, tasksScroll, new Rect(0, 0, body.width - 16, items.Count * Row), false, false, GUIStyle.none, GUI.skin.verticalScrollbar);
-                for (int i = 0; i < items.Count; i++) RowAt(i * Row, body.width - 16, items[i]);
-                GUI.EndScrollView();
-            }
-            else
-            {   // the newest few, the current one in view: older ones go off the top
-                int cur = items.FindIndex(x => x.st != "completed"); if (cur < 0) cur = items.Count - 1;
-                int from = Mathf.Clamp(cur - 2, 0, Mathf.Max(0, items.Count - shown));
-                GUI.BeginGroup(body);
-                for (int i = 0; i < shown; i++) RowAt(i * Row, body.width, items[from + i]);
-                GUI.EndGroup();
-            }
+            float h = TaskChecklist.Draw(r, items, tasksView, draw, position.height * 0.45f, fold: true, asks: Waits(chat) != null);   // it ended asking the person
+            if (draw && GUI.changed) Repaint();
             return h;
         }
 
@@ -3153,6 +3128,9 @@ namespace FlexLab.Live
                         var verb = !string.IsNullOrWhiteSpace(partial) ? "Writing" : now.StartsWith("think") ? "Thinking" : now.Contains("helper") ? char.ToUpperInvariant(now[0]) + now.Substring(1) : "Working";
                         int tok = LiveAgent.TokensIn(chat);
                         var tail = LiveAgent.ElapsedIn(chat) + (tok > 0 ? " · ↓ " + (tok >= 1000 ? $"{tok / 1000f:0.#}k" : tok.ToString()) + " tokens" : "");
+                        // what Unity is doing meanwhile: why a step takes long ("Unity is compiling scripts — 12 s"), or that it waits for the typing
+                        var unity = UnityPhase.Now() ?? (TypingHold.Holding && (AgentCompile.Waiting || AgentPlay.Busy) ? "Unity waits for you to stop typing to reload scripts" : null);
+                        if (unity != null) tail += " · " + unity;
                         var vs = Sty(sStep, 13, accent);
                         var vt = verb + "…"; float vw2 = vs.CalcSize(new GUIContent(vt)).x;
                         GUI.Label(new Rect(full.x + 18, y, vw2, 20), vt, vs);

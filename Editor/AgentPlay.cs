@@ -342,22 +342,36 @@ namespace FlexLab.Live
         {
             static bool Windows => Application.platform == RuntimePlatform.WindowsEditor;
 
-            public static long Take(HttpListenerContext ctx)
+            /// The request's connection, its socket field and the socket (Mono's HttpListener keeps it in HttpConnection).
+            static (object conn, FieldInfo field, Socket sock) Find(HttpListenerContext ctx)
             {
-                AgentMcp.Carried(ctx);
                 object conn = null;
                 foreach (var f in typeof(HttpListenerContext).GetFields(BindingFlags.NonPublic | BindingFlags.Instance))
                     if (f.FieldType.Name == "HttpConnection") { conn = f.GetValue(ctx); break; }
                 if (conn == null) throw new Exception("no HttpConnection in this runtime's HttpListenerContext");
                 var sf = conn.GetType().GetFields(BindingFlags.NonPublic | BindingFlags.Instance).FirstOrDefault(f => typeof(Socket).IsAssignableFrom(f.FieldType));
-                var sock = sf?.GetValue(conn) as Socket;
+                return (conn, sf, sf?.GetValue(conn) as Socket);
+            }
+
+            /// Windows: a request's accepted socket is inheritable, so a program Unity starts while it is open (a chat's Claude Code,
+            /// its shells) keeps a copy and the connection never closes for the caller. Taken out of inheritance as it comes in.
+            public static void NoInherit(HttpListenerContext ctx)
+            {
+                if (!Windows) return;
+                try { var s = Find(ctx).sock; if (s != null) SetHandleInformation(s.Handle, 1 /* HANDLE_FLAG_INHERIT */, 0); } catch { }
+            }
+
+            public static long Take(HttpListenerContext ctx)
+            {
+                AgentMcp.Carried(ctx);
+                var (conn, sf, sock) = Find(ctx);
                 if (sock == null) throw new Exception("the request's socket is gone");
                 long dup;
                 if (Windows)
                 {
                     var info = new byte[1024];   // WSAPROTOCOL_INFOW (628 bytes)
                     if (WSADuplicateSocketW(sock.Handle, System.Diagnostics.Process.GetCurrentProcess().Id, info) != 0) throw new Exception("WSADuplicateSocket failed " + Marshal.GetLastWin32Error());
-                    var s = WSASocketW(-1, -1, -1, info, 0, 1);
+                    var s = WSASocketW(-1, -1, -1, info, 0, 0x81);   // WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT: no child of Unity gets a copy
                     if (s == new IntPtr(-1)) throw new Exception("WSASocket failed " + Marshal.GetLastWin32Error());
                     dup = s.ToInt64();
                 }
@@ -401,6 +415,7 @@ namespace FlexLab.Live
             [DllImport("ws2_32.dll", SetLastError = true)] static extern IntPtr WSASocketW(int af, int type, int protocol, byte[] info, int g, int flags);
             [DllImport("ws2_32.dll")] static extern int send(IntPtr s, IntPtr buf, int len, int flags);
             [DllImport("ws2_32.dll")] static extern int closesocket(IntPtr s);
+            [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
         }
     }
 }

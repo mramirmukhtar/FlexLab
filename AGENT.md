@@ -127,7 +127,9 @@ FlexLab AI's chats get these in every request by themselves; outside it, call th
   when the person asks, after showing them the list (their own edits during your turn are in it too).
 - `pins {action:"add", at|points|object, label}` — your own numbered marks in the Scene view to show the person a spot ("A1: the gap is here");
   `{action:"clear", mine:true}` when done.
-(`tasks` and sub-chats are FlexLab AI's own; outside it, use your own task list.)
+- **Your own task list** (`tasks` and sub-chats are FlexLab AI's own): for any request with more than one step, write the list first
+  with your TodoWrite / TaskCreate (the person sees it in your app and in Unity's FlexLab MCP window), keep exactly one item
+  in_progress, and tick each one the moment it is done and checked — never all at the end.
 
 ## A big list of tasks
 When one message asks for several separate things:

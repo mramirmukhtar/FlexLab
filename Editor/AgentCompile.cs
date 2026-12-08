@@ -35,6 +35,10 @@ namespace FlexLab.Live
 
         const string StampKey = "FlexLab.AgentCompile.Stamp", OpKey = "FlexLab.AgentCompile.Op", NoteKey = "FlexLab.AgentCompile.Note", CountKey = "FlexLab.AgentCompile.Count";
         const double TimeoutSeconds = 90;
+        /// A run waits this long for the person to stop typing (the reload waits for them), then answers why it didn't run.
+        const double TypingCapSeconds = 45;
+        /// A run waits for saved scripts to compile (and reload).
+        internal static bool Waiting => op != null;
 
         static DateTime stamp;           // start of the last finished compile: files written after it are not in the loaded code
         static DateTime compileStart, refreshAt;
@@ -175,10 +179,12 @@ namespace FlexLab.Live
         static void Tick()
         {
             if (op == null) return;
+            if (TypingHold.HeldSeconds > TypingCapSeconds)
+            { Done($"scripts: not compiled yet — {TypingHold.Reason} (for {TypingHold.HeldSeconds:0} s now). This check didn't run: do other work meanwhile and call run again in a minute.", false, false); return; }
             if (TypingHold.Holding) { op["started"] = (double)op["started"] + (Now - (double)op["phaseAt"]); op["phaseAt"] = Now; return; }   // waiting for the typing to stop is not compiling
             double since = Now - (double)op["phaseAt"], total = Now - (double)op["started"];
             bool busy = EditorApplication.isCompiling || EditorApplication.isUpdating;
-            if (total > TimeoutSeconds) { Done($"scripts: still compiling after {TimeoutSeconds:0} s — this check didn't run; call run again", true, false); return; }
+            if (total > TimeoutSeconds) { Done($"scripts: still compiling after {TimeoutSeconds:0} s ({UnityPhase.Describe()}) — this check didn't run; call run again", true, false); return; }
             if (busy) { op["phaseAt"] = Now; return; }
             if ((string)op["phase"] == "compiling")
             {

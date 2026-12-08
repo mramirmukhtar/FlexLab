@@ -66,11 +66,17 @@ namespace FlexLab.Live
         }
 
         /// The open dialog as text, or null. For the "Unity isn't answering" reply.
+        /// One read at a time, shared for a second: while Unity's main thread is held, every waiting call asks, and a read blocks
+        /// its thread up to 1.5 s — many at once starved the thread pool (hooks then waited seconds for a thread).
         public static string Peek()
         {
             if (!Supported) return null;
-            try { var d = ReadAny(1500); return d == null ? null : Describe(d); } catch { return null; }
+            if (System.Diagnostics.Stopwatch.GetTimestamp() - peekedAt < System.Diagnostics.Stopwatch.Frequency || System.Threading.Interlocked.Exchange(ref peeking, 1) == 1) return peeked;
+            try { var d = ReadAny(1500); peeked = d == null ? null : Describe(d); } catch { peeked = null; }
+            finally { peekedAt = System.Diagnostics.Stopwatch.GetTimestamp(); System.Threading.Interlocked.Exchange(ref peeking, 0); }
+            return peeked;
         }
+        static volatile string peeked; static long peekedAt; static int peeking;
 
         public static string Describe(Dialog d)
         {

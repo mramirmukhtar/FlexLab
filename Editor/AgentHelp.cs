@@ -63,6 +63,8 @@ namespace FlexLab.Live
                 "- Prove each requirement by running it: `run` with one Hot.Expect row per requirement; anything that happens at runtime needs Play (`run {play:\"on\"}`); leave Play with `run {play:\"off\"}` when you're done.\n" +
                 "- What the person did in Unity and what they selected (\"this\"): `context` at the start of each request about the game. \"Pin 2\", \"this path\": `pins`. " +
                 "\"It glitched just now\": `recorder`. \"Pick up my FlexLab parcel\": `inbox`.\n" +
+                "- A request with more than one step: write your task list first (TodoWrite / TaskCreate — the person watches it in Unity too), " +
+                "keep exactly one item in progress, tick each as soon as it is done and checked.\n" +
                 "- Never commit or push unless the person asks.\n" +
                 "Read `help {topic:\"rules\"}` once before your first change in this project (all the rules); `help` lists the other topics.";
         }

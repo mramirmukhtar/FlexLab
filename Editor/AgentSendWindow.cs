@@ -41,7 +41,60 @@ namespace FlexLab.Live
             return w;
         }
 
-        void OnDisable() => ClearThumbs();
+        void OnEnable() => EditorApplication.update += Tick;
+        void OnDisable() { EditorApplication.update -= Tick; ClearThumbs(); }
+        void Tick() => OutsideTasks.Poll(Repaint);
+
+        // ── the connected agent's task list (OutsideTasks): the most recently active session, or the one picked from the head ──
+        [SerializeField] string pickedSession;
+        readonly TaskChecklist.View tasksView = new();
+        OutsideTasks.Session Shown()
+        {
+            var all = OutsideTasks.Active;
+            if (all.Count == 0) return null;
+            if (!string.IsNullOrEmpty(pickedSession)) foreach (var s in all) if (s.id == pickedSession) return s;
+            return all[0];
+        }
+        bool picking;   // the head was clicked: the sessions to pick from show in place of the list
+        void PickSession(Rect at) { picking = !picking; Repaint(); }
+
+        /// The sessions to pick from, in the card's look: the first row follows the most recently active one.
+        float Sessions(Rect r, bool draw)
+        {
+            var all = OutsideTasks.Active;
+            const float Row = 24;
+            float h = TaskChecklist.Head + (all.Count + 1) * Row + 6;
+            if (!draw) return h;
+            r.height = h;
+            FlexUI.Box(r, Color.Lerp(FlexUI.bg, FlexUI.hover, 0.6f), 8); FlexUI.Frame(r, FlexUI.line, 8);
+            var head = new Rect(r.x, r.y, r.width, TaskChecklist.Head);
+            sPickHead ??= new GUIStyle(FlexUI.sStep) { fontSize = 12, fontStyle = FontStyle.Bold, normal = { textColor = FlexUI.text } };
+            sPickRow ??= new GUIStyle(FlexUI.sStep) { fontSize = 12, normal = { textColor = FlexUI.text } };
+            sPickSub ??= new GUIStyle(FlexUI.sStep) { fontSize = 11, alignment = TextAnchor.MiddleRight, normal = { textColor = FlexUI.faint } };
+            GUI.Label(new Rect(r.x + 10, r.y + 4, r.width - 40, 20), "Whose tasks to show", sPickHead);
+            FlexUI.IconChevron(new Rect(r.xMax - 26, r.y + 5, 16, 16), FlexUI.muted, false);
+            EditorGUIUtility.AddCursorRect(head, MouseCursor.Link);
+            var e = Event.current;
+            if (e.type == EventType.MouseDown && e.button == 0 && head.Contains(e.mousePosition)) { picking = false; e.Use(); Repaint(); return h; }
+            for (int i = 0; i <= all.Count; i++)
+            {
+                var row = new Rect(r.x + 4, r.y + TaskChecklist.Head + i * Row, r.width - 8, Row - 2);
+                var s = i == 0 ? null : all[i - 1];
+                bool on = s == null ? string.IsNullOrEmpty(pickedSession) : pickedSession == s.id;
+                if (row.Contains(e.mousePosition) || on) FlexUI.Box(row, on ? new Color(FlexUI.accent.r, FlexUI.accent.g, FlexUI.accent.b, 0.12f) : FlexUI.hover, 5);
+                string sub = null;
+                if (s != null) { var mins = (int)(DateTime.Now - s.at).TotalMinutes; sub = s.where + ", " + (mins < 1 ? "now" : mins + " min ago"); }
+                float sw = sub != null ? Mathf.Min(sPickSub.CalcSize(new GUIContent(sub)).x + 8, row.width * 0.4f) : 0;
+                var label = s == null ? "The most recently active" : s.title;
+                GUI.Label(new Rect(row.x + 8, row.y, row.width - 16 - sw, row.height), FlexUI.Fit(label, sPickRow, row.width - 16 - sw), sPickRow);
+                if (sub != null) GUI.Label(new Rect(row.xMax - 8 - sw, row.y, sw, row.height), sub, sPickSub);
+                EditorGUIUtility.AddCursorRect(row, MouseCursor.Link);
+                if (e.type == EventType.MouseDown && e.button == 0 && row.Contains(e.mousePosition))
+                { pickedSession = s?.id; picking = false; tasksView.all = false; e.Use(); Repaint(); }
+            }
+            return h;
+        }
+        static GUIStyle sPickHead, sPickRow, sPickSub;
         void Say(string s, bool error) { status = s; statusError = error; statusUntil = EditorApplication.timeSinceStartup + 6; }
 
         // ── drawing: the FlexLab AI window's look (FlexUI) ──
@@ -85,6 +138,24 @@ namespace FlexLab.Live
             float textH = Mathf.Clamp(ts.CalcHeight(new GUIContent(text.Length > 0 ? text : "x\nx"), w - 24) + 6, 44, Mathf.Max(44, Mathf.Min(room * 0.6f, room - chipsH - bar - 16)));
             float boxH = Mathf.Min(room, 8 + chipsH + textH + bar);
             var box = new Rect(x, H - below - boxH, w, boxH);
+            var ses = Shown();
+            if (picking && OutsideTasks.Active.Count < 2) picking = false;
+            if (picking && box.y - top - 8 >= Sessions(default, false))
+            {
+                float sh = Sessions(default, false);
+                Sessions(new Rect(x, top, w, sh), true);
+                top += sh + 8;
+            }
+            else if (ses != null && box.y - top - 8 >= TaskChecklist.Head + TaskChecklist.Row + 6)
+            {
+                float maxH = box.y - top - 8;
+                var title = ses.head;
+                float th = TaskChecklist.Draw(new Rect(x, top, w, 0), ses.items, tasksView, false, maxH, 1, fold: true, ended: ses.ended, title: title, asks: ses.asks);
+                TaskChecklist.Draw(new Rect(x, top, w, th), ses.items, tasksView, true, maxH, 1, fold: true, ended: ses.ended, title: title,
+                    onTitle: OutsideTasks.Active.Count > 1 ? PickSession : null, asks: ses.asks);
+                if (GUI.changed) Repaint();
+                top += th + 8;
+            }
             if (box.y - top > 90)
                 GUI.Label(new Rect(x + 16, top, w - 32, box.y - top), "Write what your agent should do, add what it's about, then Copy and paste it in its chat.",
                     new GUIStyle(FlexUI.sHint) { fontSize = 12, wordWrap = true, alignment = TextAnchor.MiddleCenter });

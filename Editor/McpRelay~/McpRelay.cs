@@ -93,15 +93,62 @@ static class McpRelay
                 Reply(c, status, reply ?? "");
                 return;
             }
-            // anything else (the file-edit hook, a GET the server refuses): passed on, waiting only while it can't connect
+            // a file edit's or a shell command's hook while Unity's server is away (a script reload): answered here at once, the edit
+            // goes ahead (the agent waits for this answer); a PostToolUse is queued for Unity's bookkeeping (Rewind) when it is back
+            var hookEvent = abs.Contains("/hook/") && !abs.Contains("/ctx/") ? HookEvent(body) : null;
+            // anything else (the context hooks, a GET the server refuses): passed on, waiting only while it can't connect
             var until = DateTime.UtcNow.AddSeconds(30);
             for (;;)
             {
                 try { string r; status = Post(q.HttpMethod, path, body, null, 0, out r); Reply(c, status, r); return; }
-                catch { if (DateTime.UtcNow > until || editorGone) { Reply(c, 503, ""); return; } Thread.Sleep(250); }
+                catch
+                {
+                    if (hookEvent == "PreToolUse" || hookEvent == "PostToolUse") { Reply(c, 200, HookAway(hookEvent, body)); return; }
+                    if (DateTime.UtcNow > until || editorGone) { Reply(c, 503, ""); return; }
+                    Thread.Sleep(250);
+                }
             }
         }
         catch { try { c.Response.Abort(); } catch { } }
+    }
+
+    static string HookEvent(string body)
+    {
+        try { var m = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<Dictionary<string, object>>(body); return m.TryGetValue("hook_event_name", out var e) ? e as string : null; }
+        catch { return null; }
+    }
+
+    // the front runs in the project's folder (started by the editor): the same files as FlexLab's (HookQueue.cs, UnityPhase.cs)
+    static readonly object queueLock = new object();
+    static string HookAway(string ev, string body)
+    {
+        if (ev != "PostToolUse") return "";
+        try
+        {
+            var q = Path.Combine(Environment.CurrentDirectory, "Library", "FlexLabLive", "agent", "hook-queue.jsonl");
+            lock (queueLock) { Directory.CreateDirectory(Path.GetDirectoryName(q)); File.AppendAllText(q, body.Replace("\r", "").Replace("\n", " ") + "\n"); }
+        }
+        catch { }
+        var js = new JavaScriptSerializer();
+        return "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":" + js.Serialize("FlexLab: " + (Phase() ?? "Unity is reloading scripts") +
+            ", so this write's checks (compile errors, removed serialized fields) were skipped. Go on; `run` compiles and gives the errors once Unity is back.") + "}}";
+    }
+
+    /// What Unity is busy with, from the editor's Library/FlexLabLive/phase.json ("Unity is compiling scripts — 12 s"), or null.
+    static string Phase()
+    {
+        try
+        {
+            var f = Path.Combine(Environment.CurrentDirectory, "Library", "FlexLabLive", "phase.json");
+            if (!File.Exists(f)) return null;
+            var m = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(f));
+            var p = m.TryGetValue("phase", out var x) ? x as string : null;
+            if (string.IsNullOrEmpty(p)) return null;
+            long since = Convert.ToInt64(m["since"]);
+            var s = (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - since) / 1000;
+            return "Unity is " + p + " — " + Math.Max(0, s) + " s";
+        }
+        catch { return null; }
     }
 
     static void Reply(HttpListenerContext c, int status, string body)
@@ -129,6 +176,7 @@ static class McpRelay
             if (w != null) w.staleAt = 0;   // written: from here it waits for its answer
             var all = new MemoryStream(); var buf = new byte[16384]; int n;
             var dead = timeoutMs > 0 ? DateTime.UtcNow.AddMilliseconds(timeoutMs) : DateTime.MaxValue;
+            int bodyAt = -1; long length = -1;
             for (;;)
             {   // wait in short steps: in Mono, closing a socket from another thread doesn't wake a blocked Read
                 if (w != null && w.lost) throw new IOException("lost");
@@ -136,6 +184,10 @@ static class McpRelay
                 if (!tcp.Client.Poll(300000, SelectMode.SelectRead)) continue;
                 if ((n = s.Read(buf, 0, buf.Length)) <= 0) break;   // the server closes when it has answered
                 all.Write(buf, 0, n);
+                // the answer is whole once Content-Length bytes are in: done, even if the connection stays open (on Windows a program
+                // started meanwhile may hold a copy of Unity's end of it, and the close never comes)
+                if (bodyAt < 0) Head(all, out bodyAt, out length);
+                if (bodyAt >= 0 && length >= 0 && all.Length - bodyAt >= length) break;
             }
             var text = utf8.GetString(all.ToArray());
             int sp = text.IndexOf(' '), end = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
@@ -144,6 +196,18 @@ static class McpRelay
             return int.Parse(text.Substring(sp + 1, 3));
         }
         finally { if (w != null) lock (waiting) waiting.Remove(w); tcp.Close(); }
+    }
+
+    // where the body starts and its Content-Length (-1 when not known yet / not given)
+    static void Head(MemoryStream all, out int bodyAt, out long length)
+    {
+        bodyAt = -1; length = -1;
+        var b = all.GetBuffer(); int len = (int)all.Length;
+        for (int i = 3; i < len; i++)
+            if (b[i] == '\n' && b[i - 1] == '\r' && b[i - 2] == '\n' && b[i - 3] == '\r') { bodyAt = i + 1; break; }
+        if (bodyAt < 0) return;
+        foreach (var line in Encoding.ASCII.GetString(b, 0, bodyAt).Split('\n'))
+            if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase) && long.TryParse(line.Substring(15).Trim(), out var l)) length = l;
     }
 
     // Unity's server after a script reload is a new one (a new boot id). A request sent before and still unanswered may have been
@@ -206,7 +270,7 @@ static class McpRelay
                 if (st == 503 || id != null && st == 200 && string.IsNullOrWhiteSpace(reply))
                 {
                     if (editorGone) return Fail(id, method, "Unity was closed. Open the project in Unity and call again.");
-                    if (DateTime.UtcNow > until) return Fail(id, method, "Unity is still reloading scripts after " + waitSeconds + " s.");
+                    if (DateTime.UtcNow > until) return Fail(id, method, "Unity is still reloading scripts after " + waitSeconds + " s" + Why() + ".");
                     Thread.Sleep(250); continue;
                 }
                 if (st >= 300 && st != 202) { if (!front) return Fail(id, method, "FlexLab's server in Unity answered " + st + "."); status = st; return reply; }   // the server's own refusal: as it is for an HTTP agent
@@ -216,15 +280,17 @@ static class McpRelay
             catch (Exception e)
             {
                 if (editorGone) return Fail(id, method, "Unity was closed while this call was running. Open the project in Unity; look before calling it again.");
-                if (w.silent) return Fail(id, method, "Unity hasn't answered at all for 2 minutes, so this call was ended. Check that Unity isn't stuck; the call may have taken effect: look before calling it again.");
+                if (w.silent) return Fail(id, method, "Unity hasn't answered at all for 2 minutes" + Why() + ", so this call was ended. Check that Unity isn't stuck; the call may have taken effect: look before calling it again.");
                 if (w.lost) return Fail(id, method, "Unity reloaded scripts and this call's answer was lost. It may have taken effect: look before calling it again.");
                 // written and then cut: it may have begun — not sent twice; not even connected: Unity is reloading, wait and send
                 if (w.staleAt != -1 && method == "tools/call") return Fail(id, method, "Unity reloaded scripts while this call was running, so its answer was lost. It may have taken effect: look before calling it again.");
-                if (DateTime.UtcNow > until) return Fail(id, method, "Unity hasn't answered for " + waitSeconds + " s (" + e.Message + "). Is the project open in Unity?");
+                if (DateTime.UtcNow > until) return Fail(id, method, "Unity hasn't answered for " + waitSeconds + " s (" + e.Message + ")" + Why() + ". Is the project open in Unity?");
                 Thread.Sleep(250);
             }
         }
     }
+
+    static string Why() { var p = front ? Phase() : null; return p == null ? "" : " (" + p + ")"; }
 
     static string Fail(object id, string method, string text)
     {
