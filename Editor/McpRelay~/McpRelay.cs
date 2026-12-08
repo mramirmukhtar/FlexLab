@@ -14,12 +14,13 @@ using System.Web.Script.Serialization;
 ///   editor runs, and passes each request on to the editor's server behind it. A request that can't get through while Unity reloads
 ///   waits and goes when the server is back, so any agent on the plain address (an open Claude Code chat, Cursor, Codex…) never
 ///   sees a reload. Ends with the editor.
-/// - `<address>`: a stdio MCP server for one agent process (Claude Desktop, FlexLab AI's chats) doing the same, for agents that
-///   only start programs.
+/// - `<address> [<mcp.json>]`: a stdio MCP server for one agent process (Claude Desktop, FlexLab AI's chats) doing the same, for
+///   agents that only start programs. With the project's Library/FlexLabLive/mcp.json it follows FlexLab's port when that moves
+///   (another program took it while Unity restarted): the agent's config keeps the old address, the relay reads the new one.
 /// Plain sockets towards Unity, not WebRequest: a request lost in a reload must be ended from outside, and a WebRequest can't be.
 static class McpRelay
 {
-    static string host = "127.0.0.1", bootPath; static int port;
+    static string host = "127.0.0.1", bootPath, cfg; static int port;
     static Stream stdout;
     static readonly UTF8Encoding utf8 = new UTF8Encoding(false);
     static int waitSeconds = 60;   // the longest a message waits for Unity to come back
@@ -33,6 +34,7 @@ static class McpRelay
         if (args.Length == 1 && args[0] == "--ping") { Console.Out.WriteLine("ok"); return 0; }   // FlexLab's start-up check
         if (args.Length == 4 && args[0] == "--front") return Front(int.Parse(args[1]), int.Parse(args[2]), int.Parse(args[3]));
         var u = new Uri(args[0]); host = u.Host; port = u.Port; bootPath = u.AbsolutePath + "/boot";
+        if (args.Length >= 2) cfg = args[1];
         new Thread(Watch) { IsBackground = true }.Start();
         stdout = Console.OpenStandardOutput();
         var stdin = new StreamReader(Console.OpenStandardInput(), utf8);
@@ -222,6 +224,8 @@ static class McpRelay
             var bp = bootPath;
             if (bp != null) try { string r; if (Post("GET", bp, null, null, 1000, out r) == 200) now = r.Trim(); } catch { }
             var t = DateTime.UtcNow.Ticks;
+            // FlexLab's server isn't on this port (any more): its port moved. Calls written to the old one get no answer from there.
+            if (string.IsNullOrEmpty(now) && Repoint()) lock (waiting) foreach (var w in waiting) if (w.staleAt == 0) w.lost = true;
             if (!string.IsNullOrEmpty(now) || bp == null) heard = t;
             lock (waiting)
             {
@@ -285,8 +289,30 @@ static class McpRelay
                 // written and then cut: it may have begun — not sent twice; not even connected: Unity is reloading, wait and send
                 if (w.staleAt != -1 && method == "tools/call") return Fail(id, method, "Unity reloaded scripts while this call was running, so its answer was lost. It may have taken effect: look before calling it again.");
                 if (DateTime.UtcNow > until) return Fail(id, method, "Unity hasn't answered for " + waitSeconds + " s (" + e.Message + ")" + Why() + ". Is the project open in Unity?");
+                Repoint();
                 Thread.Sleep(250);
             }
+        }
+    }
+
+    // FlexLab's port as the project's mcp.json says now (stdio relay started with it); true when it moved and the relay follows it
+    static long repointedAt;
+    static bool Repoint()
+    {
+        if (cfg == null || front) return false;
+        lock (queueLock)
+        {
+            if (DateTime.UtcNow.Ticks - repointedAt < TimeSpan.TicksPerSecond) return false;
+            repointedAt = DateTime.UtcNow.Ticks;
+            try
+            {
+                var m = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(cfg));
+                int p = m.TryGetValue("port", out var x) ? Convert.ToInt32(x) : 0;
+                if (p <= 0 || p == port) return false;
+                Console.Error.WriteLine("[flexlab relay] FlexLab moved from port " + port + " to " + p + ": following it");
+                port = p; return true;
+            }
+            catch { return false; }
         }
     }
 

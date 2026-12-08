@@ -78,6 +78,9 @@ namespace FlexLab.Live.Pipeline
         {
             if (string.IsNullOrWhiteSpace(code) && !string.IsNullOrEmpty(file)) code = File.ReadAllText(file);
             if (string.IsNullOrWhiteSpace(code)) { cmd.Log.Error("--code or --file is required"); return ExitCode.InvalidUsage; }
+            // Unity's turn: not in the middle of an agent's compile, Play change or check (AgentTraffic)
+            using var turn = await FlexLab.Live.AgentTraffic.Take(System.Guid.NewGuid().ToString("N"), "unity command flexlab run (CLI)", "run", 280);
+            if (turn == null) { cmd.Log.Error(FlexLab.Live.AgentTraffic.Waiting(280)); return ExitCode.Failed; }
             // code just saved is applied first (no separate `flexlab wait`); a new outcome of that edit that isn't OK comes on top
             var status = await Settle(cmd, 30);
             string edit = "";

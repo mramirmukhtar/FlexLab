@@ -1,5 +1,12 @@
 # What's new in FlexLab
 
+## 0.6.80 — 2026-12-08
+- Several agents in one Unity take turns instead of breaking each other's work: FlexLab AI chats, your own Claude Code through FlexLab MCP (the Claude app, a terminal, VS Code) and `unity command flexlab run`. A `run`'s compile, Play change and check go one at a time, first come first served, so another agent's compile or Play restart no longer lands in the middle of a check. A call that waits too long answers "Not run yet" with who is ahead and for how long, and nothing of it ran.
+- No script reload cuts a check off: one that another agent's saved script or Unity's own refresh would cause waits until the check has answered.
+- One Play, several agents: none stops or restarts a Play another agent is checking in (the answer says who uses it). `play:"off"` means "I'm done"; the last one out stops the game. An edit that needs a restart runs on the old code while another agent is in the game. A fresh check in a shared Play puts the game back afterwards as it was (positions, parents, active flags, velocities, objects made during the check; not script fields).
+- Your own Claude Code in the project (the Claude app, a terminal) and FlexLab AI's chats keep off each other's files: a file one of them is changing right now is refused to the other for a few seconds, both ways. While other agents work, broad git commands (`add -A`, `commit -a`, `stash`, `reset --hard`, `checkout .`, `clean`) are refused, with how to commit only your own files. Connect adds this check to `.claude/settings.local.json`; Disconnect removes it.
+- FlexLab MCP follows Unity when its port moves (another program took it while Unity restarted): the Claude app's and FlexLab AI's tools find the new port by themselves, and a call stuck on the old one ends in seconds instead of 2–15 minutes.
+
 ## 0.6.79 — 2026-12-08
 - A FlexLab AI chat no longer hangs on "Thinking" for minutes when another session's message reaches it: the Claude app's wait-your-turn check held that message until FlexLab AI finished, which was waiting for the message.
 - The busy line says when Claude Code waits on a hook ("Waiting… for Claude Code's UserPromptSubmit hook — 30 s") instead of "Thinking".

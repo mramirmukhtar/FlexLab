@@ -364,15 +364,18 @@ namespace FlexLab.Live
         /// Takes FlexLab's entries out of the file's UserPromptSubmit hooks; true if it had any.
         static bool DropAppGuard(JObject s)
         {
-            if (s["hooks"]?["UserPromptSubmit"] is not JArray ups) return false;
             bool had = false;
-            foreach (var g in ups.OfType<JObject>().ToList())
-                if (g["hooks"] is JArray hs)
-                {
-                    foreach (var h in hs.OfType<JObject>().Where(OurHook).ToList()) { h.Remove(); had = true; }
-                    if (!hs.HasValues) g.Remove();
-                }
-            if (!ups.HasValues) ((JObject)s["hooks"]).Remove("UserPromptSubmit");
+            foreach (var ev in new[] { "UserPromptSubmit", "PreToolUse" })
+            {
+                if (s["hooks"]?[ev] is not JArray ups) continue;
+                foreach (var g in ups.OfType<JObject>().ToList())
+                    if (g["hooks"] is JArray hs)
+                    {
+                        foreach (var h in hs.OfType<JObject>().Where(OurHook).ToList()) { h.Remove(); had = true; }
+                        if (!hs.HasValues) g.Remove();
+                    }
+                if (!ups.HasValues) ((JObject)s["hooks"]).Remove(ev);
+            }
             if (s["hooks"] is JObject ho && !ho.HasValues) s.Remove("hooks");
             return had;
         }
@@ -391,6 +394,11 @@ namespace FlexLab.Live
             if (hooks["UserPromptSubmit"] is not JArray ups) hooks["UserPromptSubmit"] = ups = new JArray();
             ups.Add(new JObject { ["hooks"] = new JArray { new JObject { ["type"] = "command", ["command"] = cmd, ["timeout"] = 1300,
                 ["statusMessage"] = "FlexLab AI: if it's answering in Unity, your message goes when it finishes" } } });
+            // its edits and shell commands: a file FlexLab AI is changing right now waits, and broad git commands wait while others work
+            // (answered at once; Unity closed or busy: the call goes ahead)
+            if (hooks["PreToolUse"] is not JArray pre) hooks["PreToolUse"] = pre = new JArray();
+            pre.Add(new JObject { ["matcher"] = "Edit|Write|MultiEdit|NotebookEdit|Bash", ["hooks"] = new JArray { new JObject { ["type"] = "command",
+                ["command"] = $"curl -s -m 5 -X POST -H \"Content-Type: application/json\" --data-binary @- http://127.0.0.1:{Port}/hook/{Token}/app || exit 0", ["timeout"] = 10 } } });
             if (s.ToString() == before) return;
             Directory.CreateDirectory(Path.GetDirectoryName(SettingsLocal));
             System.IO.File.WriteAllText(SettingsLocal, s.ToString());

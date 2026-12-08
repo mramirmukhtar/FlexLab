@@ -24,7 +24,7 @@ namespace FlexLab.Live
             {
                 var o = JObject.Parse("{" + entry + "}"); var s = (JObject)o["flexlab"];
                 var url = (string)s["url"]; s.Remove("url");
-                s["type"] = "stdio"; s["command"] = mono; s["args"] = new JArray(exe, url); s["env"] = new JObject { ["MONO_PATH"] = lib };
+                s["type"] = "stdio"; s["command"] = mono; s["args"] = new JArray(exe, url, Config); s["env"] = new JObject { ["MONO_PATH"] = lib };
                 var t = o.ToString(Newtonsoft.Json.Formatting.None); return t.Substring(1, t.Length - 2);
             }
             catch (Exception e) { Debug.LogWarning("[live] FlexLab AI: tools go without the reload relay (" + e.Message + ")"); return entry; }
@@ -32,7 +32,10 @@ namespace FlexLab.Live
 
         /// The relay as a stdio server for an outside client's config (Claude Desktop, Cursor, Codex): command, its arguments and
         /// MONO_PATH; null when the relay isn't available here.
-        public static (string command, string[] args, string monoPath)? Stdio(string url) => Ready() ? (mono, new[] { exe, url }, lib) : null;
+        public static (string command, string[] args, string monoPath)? Stdio(string url) => Ready() ? (mono, new[] { exe, url, Config }, lib) : null;
+
+        // the project's address file: a relay follows FlexLab's port through it when the port moves
+        static string Config => Path.GetFullPath(Path.Combine("Library", "FlexLabLive", "mcp.json"));
 
         const string FrontPid = "FlexLab.Front.Pid", FrontPort = "FlexLab.Front.Port", FrontInner = "FlexLab.Front.Inner", FrontExe = "FlexLab.Front.Exe";
 

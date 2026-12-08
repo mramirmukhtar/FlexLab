@@ -1064,7 +1064,7 @@ namespace FlexLab.Live
             Directory.CreateDirectory(Dir);
             var root = Path.GetFullPath(".");
             var model = Model == "auto" ? "opus" : Model;   // Auto = the strongest model: a short ask is often a new mechanic too
-            var setup = model + "|" + Effort + "|" + Access + (AgentSuggest.Flag ? "|suggest" : "") + "|" + RulesStamp() + "|ctx";   // FlexLab updated: a new process, so the new rules and tools reach it
+            var setup = model + "|" + Effort + "|" + Access + (AgentSuggest.Flag ? "|suggest" : "") + "|" + RulesStamp() + "|ctx|" + FlexConnect.Port;   // FlexLab updated (or its port moved: the hooks and tools address are baked into the process): a new process, so the new rules and tools reach it
             var run = RunOf(chat);
             if (run != null && Alive(run) && run.setup == setup)
             {   // its process is still there (the chat was used a moment ago): the request goes straight into it
@@ -1380,6 +1380,21 @@ namespace FlexLab.Live
 
         /// At a request's end: Play is to stop — FlexLab AI entered it, or it stands paused (after its checks, or FlexLab's "caught"
         /// recording paused it) — unless another agent (FlexLab MCP from the Claude app, VS Code…) checks in it now or did a moment ago.
+        // the request is done: Play is left once no agent's turn runs on Unity (another agent's check in this Play, a CLI run) — within a minute
+        static void LeaveWhenFree()
+        {
+            var until = EditorApplication.timeSinceStartup + 60;
+            EditorApplication.CallbackFunction tick = null;
+            tick = () =>
+            {
+                if (!EditorApplication.isPlaying || Busy || EditorApplication.timeSinceStartup > until) { EditorApplication.update -= tick; return; }
+                if (AgentMcp.CheckBusy) return;
+                EditorApplication.update -= tick;
+                if (LeavePlay()) TypingHold.When(() => { if (EditorApplication.isPlaying && !Busy && LeavePlay()) { EditorApplication.isPaused = false; EditorApplication.ExitPlaymode(); } });
+            };
+            EditorApplication.update += tick;
+        }
+
         static bool LeavePlay() => (SessionState.GetBool(AgentPlay.AgentPlayKey, false) || EditorApplication.isPaused) &&
             !AgentMcp.CheckBusy && (DateTime.UtcNow - AgentMcp.LastOutsideCheck).TotalSeconds > 120;
 
@@ -1496,6 +1511,7 @@ namespace FlexLab.Live
         // a chat refused a file another chat holds: it is continued as soon as that chat finishes
         static readonly Dictionary<string, (string holder, string file)> waiting = new();
         public static void WaitFor(string chat, string holder, string file) => waiting[chat] = (holder, file);
+        public static string[] WorkingChats() => Runs.Values.Where(r => r.working).Select(r => r.chat).ToArray();
         public static bool Working(string chat) => chat != null && Runs.TryGetValue(chat, out var r) && r.working;
         public static string TitleOf(string chat) => chat != null && All.TryGetValue(chat, out var c) ? c.Title : "another chat";
 
@@ -1523,8 +1539,7 @@ namespace FlexLab.Live
             run.working = false;
             // the request is done: the game stops for good (no paused game left loading the machine) — the Play FlexLab AI entered for
             // its checks, and a Play left paused (its checks pause the game after them); only a game the person is playing (running) stays
-            if (EditorApplication.isPlaying && LeavePlay() && !Runs.Values.Any(r => r.working && r != run))
-                TypingHold.When(() => { if (EditorApplication.isPlaying && !Busy && LeavePlay()) { EditorApplication.isPaused = false; EditorApplication.ExitPlaymode(); } }); run.now = null; run.idleSince = (float)EditorApplication.timeSinceStartup;
+            if (EditorApplication.isPlaying && !Runs.Values.Any(r => r.working && r != run)) LeaveWhenFree(); run.now = null; run.idleSince = (float)EditorApplication.timeSinceStartup;
             // away from Unity: a notice that it finished (a question or a permission has its own notice)
             if (chat != null && error != "stopped" && !UnityEditorInternal.InternalEditorUtility.isApplicationActive)
             {

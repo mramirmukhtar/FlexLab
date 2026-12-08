@@ -31,7 +31,7 @@ namespace FlexLab.Live
 
         static AgentPlay()
         {
-            EditorApplication.playModeStateChanged += st => { if (st == PlayModeStateChange.EnteredEditMode) SessionState.SetBool(AgentPlayKey, false); };
+            EditorApplication.playModeStateChanged += st => { if (st == PlayModeStateChange.EnteredEditMode) { SessionState.SetBool(AgentPlayKey, false); SessionState.EraseString(UsersKey); } };
             EditorApplication.playModeStateChanged += st => { if (st == PlayModeStateChange.EnteredPlayMode || st == PlayModeStateChange.EnteredEditMode) FocusedBack(); };
             FocusedBack();   // a switch that ended in a script reload
             Application.logMessageReceived += OnLog;
@@ -53,6 +53,44 @@ namespace FlexLab.Live
 
         /// Set when FlexLab AI entered Play itself (not the person): its Play is left when its request ends.
         public const string AgentPlayKey = "FlexLab.Live.AgentEnteredPlay";
+        // ---- who uses Play now: several agents may check in one Play; none restarts or stops it under another ----
+        const string UsersKey = "FlexLab.Live.PlayUsers";   // key=ticks;… — a chat id, or "outside" for agents through FlexLab MCP
+
+        /// An agent's call in Play or into it (main thread).
+        public static void Use(string who)
+        {
+            if (string.IsNullOrEmpty(who)) return;
+            var m = Users(); m[who] = DateTime.UtcNow; SaveUsers(m);
+        }
+
+        /// The agent is done with Play (its `play:"off"`).
+        public static void Drop(string who) { var m = Users(); if (m.Remove(who ?? "")) SaveUsers(m); }
+
+        /// The other agents using this Play now, by name ("FlexLab AI “Sparks”, an outside agent (FlexLab MCP)"), or null (main thread).
+        /// A FlexLab AI chat uses it while its request works; an outside agent for 2 minutes after its last call.
+        public static string OthersIn(string who)
+        {
+            if (!EditorApplication.isPlaying) return null;
+            var now = DateTime.UtcNow;
+            var names = Users().Where(kv => kv.Key != who && (kv.Key == "outside" ? (now - kv.Value).TotalSeconds < 120
+                                                              : LiveAgent.Working(kv.Key) && (now - kv.Value).TotalMinutes < 30))
+                .Select(kv => kv.Key == "outside" ? "an outside agent (FlexLab MCP)" : $"FlexLab AI “{LiveAgent.TitleOf(kv.Key)}”").ToList();
+            return names.Count > 0 ? string.Join(", ", names) : null;
+        }
+
+        static System.Collections.Generic.Dictionary<string, DateTime> Users()
+        {
+            var m = new System.Collections.Generic.Dictionary<string, DateTime>();
+            foreach (var part in SessionState.GetString(UsersKey, "").Split(';'))
+            {
+                var i = part.LastIndexOf('=');
+                if (i > 0 && long.TryParse(part.Substring(i + 1), out var t)) m[part.Substring(0, i)] = new DateTime(t, DateTimeKind.Utc);
+            }
+            return m;
+        }
+        static void SaveUsers(System.Collections.Generic.Dictionary<string, DateTime> m) =>
+            SessionState.SetString(UsersKey, string.Join(";", m.Select(kv => kv.Key.Replace(";", "").Replace("=", "") + "=" + kv.Value.Ticks)));
+
         /// FlexLab AI is entering, restarting or leaving Play right now.
         public static bool Busy => op != null;
         // "Play stays on" is said once per Unity session

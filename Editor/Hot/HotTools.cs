@@ -898,6 +898,14 @@ public static partial class Hot
     sealed class Saved { public string name; public Transform t, parent; public bool hadParent, active; public Vector3 lp, ls, v, av; public Quaternion lr; public Rigidbody rb; }
     static List<Saved> save; static HashSet<int> saveIds; static string saveAt;
     internal static bool HasSave => save != null;
+    // a second savepoint beside Play's own: a fresh check in a Play another agent uses puts the game back afterwards as it was before
+    internal static object SaveAside() { var keep = (save, saveIds, saveAt); SaveCore(); var aside = (save, saveIds, saveAt); (save, saveIds, saveAt) = keep; return aside; }
+    internal static string RestoreAside(object aside)
+    {
+        var keep = (save, saveIds, saveAt);
+        (save, saveIds, saveAt) = ((List<Saved>, HashSet<int>, string))aside;
+        try { return RestoreCore(); } finally { (save, saveIds, saveAt) = keep; }
+    }
     /// Save the scene's state now: every object's transform, parent and active flag, Rigidbody velocities and which objects exist.
     /// Hot.Restore() (or run with fresh:true) puts that back and destroys objects made since. Kept until Play ends.
     public static string Save() { var r = SaveCore(); Say(r); return r; }

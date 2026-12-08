@@ -94,7 +94,6 @@ namespace FlexLab.Live
             }
         }
 
-        static readonly System.Threading.SemaphoreSlim oneCheck = new(1, 1);   // checks run one after another, not "already running"
         static DateTime lastRunStamp;
         const string PortKey = "FlexLab.AgentMcp.Port";
 
@@ -312,7 +311,7 @@ namespace FlexLab.Live
                 // only the agent FlexLab started: the address carries its secret; a web page (it sends an Origin) is turned away
                 if (!string.IsNullOrEmpty(c.Request.Headers["Origin"])) { c.Response.StatusCode = 403; c.Response.Close(); return; }
                 AgentPlay.Carried.NoInherit(c);   // Windows: no program Unity starts from now on holds this connection open
-                if (c.Request.Url.AbsolutePath == "/hook/" + token || c.Request.Url.AbsolutePath.StartsWith("/hook/" + token + "/ctx/")) { await Hook(c); return; }
+                if (c.Request.Url.AbsolutePath == "/hook/" + token || c.Request.Url.AbsolutePath == "/hook/" + token + "/app" || c.Request.Url.AbsolutePath.StartsWith("/hook/" + token + "/ctx/")) { await Hook(c); return; }
                 if (c.Request.HttpMethod == "GET" && c.Request.Url.AbsolutePath == "/mcp/" + token + "/boot") { await Answer(c, Boot); return; }   // the relay sees a restart by it
                 if (c.Request.Url.AbsolutePath != "/mcp/" + token) { c.Response.StatusCode = 403; c.Response.Close(); return; }
                 if (c.Request.HttpMethod != "POST") { c.Response.StatusCode = 405; c.Response.Close(); return; }   // no server-sent stream
@@ -329,6 +328,7 @@ namespace FlexLab.Live
                 request.Value = (c, id);
                 if (method == "tools/call")
                 {
+                    if (External(c)) outsideSeen["mcp"] = DateTime.UtcNow;   // an outside agent at work (for the git rule)
                     if (closing) { c.Response.StatusCode = 503; c.Response.Close(); return; }   // a reload is starting: the relay sends it again
                     open[c] = new Open { id = id, name = (string)req["params"]?["name"] };
                 }
@@ -641,6 +641,8 @@ namespace FlexLab.Live
             using (var r = new StreamReader(c.Request.InputStream, Encoding.UTF8)) body = await r.ReadToEndAsync();
             var ev = JObject.Parse(body);
             if ((string)ev["hook_event_name"] == "UserPromptSubmit") { await PromptHook(c, ev); return; }
+            // an outside Claude Code session's edit or shell command in this project (the Claude app, a terminal: FlexConnect's app guard)
+            if (c.Request.Url.AbsolutePath.EndsWith("/app")) { await Answer(c, await WhileMainRuns(AppHook(ev), () => "") ?? ""); return; }
             // a file edit, a shell command, the end of a turn: the agent waits for this answer before it goes on, so it never waits on
             // Unity's main thread for long — once that thread hasn't run for MainDeadline (a reload, entering Play, a dialog, an import)
             // the answer goes without FlexLab's checks; what they do for Rewind still happens when Unity is back (HookQueue)
@@ -743,6 +745,64 @@ namespace FlexLab.Live
             }
         }
 
+        // ---- outside agents' edits and git commands (Claude Code in the Claude app or a terminal, through FlexConnect's app guard) ----
+        static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> outsideSeen = new();   // "cc:<session>" or "mcp" → last seen
+
+        static string Deny(string reason) => new JObject { ["hookSpecificOutput"] = new JObject { ["hookEventName"] = "PreToolUse",
+            ["permissionDecision"] = "deny", ["permissionDecisionReason"] = "FlexLab: " + reason } }.ToString(Newtonsoft.Json.Formatting.None);
+
+        /// An outside Claude Code session's PreToolUse: a file a FlexLab AI chat (or another session) is changing right now is refused,
+        /// its own files are leased so FlexLab AI's chats leave them alone, and broad git commands wait while others work.
+        static async Task<string> AppHook(JObject ev)
+        {
+            if ((string)ev["hook_event_name"] != "PreToolUse") return "";
+            var session = (string)ev["session_id"] ?? "";
+            // FlexLab AI's own processes read this project's settings too: their own hooks do all of this
+            if (await Main(() => LiveAgent.Owners(session, "").me) != null) return "";
+            var key = "cc:" + session; outsideSeen[key] = DateTime.UtcNow;
+            if (await GitGuard(ev, key) is string no) return no;
+            foreach (var file in WrittenFiles(ev).Distinct())
+            {
+                string full; try { full = Path.GetFullPath(file); } catch { continue; }
+                string holder = null;
+                lock (claims)
+                {
+                    if (claims.TryGetValue(full, out var h) && h.chat != key && Live(h)) holder = h.chat;
+                    else claims[full] = (key, DateTime.UtcNow.AddSeconds(LeaseSeconds));
+                }
+                if (holder == null) continue;
+                var who = holder.StartsWith("cc:") ? "Another Claude Code session" : $"FlexLab AI “{await Main(() => LiveAgent.TitleOf(holder))}” (in Unity)";
+                return Deny($"{who} is changing {Path.GetFileName(full)} right now. Don't edit it this moment: do the other parts of your task, " +
+                    "then read the file again (in a few seconds) and make your change on top of theirs.");
+            }
+            return "";
+        }
+
+        // git commands that take or undo everyone's files, not just the caller's
+        const string BroadGit = @"\bgit\s+(add\s+(-A\b|--all\b|\.(\s|$|;|&))|commit\s+(-[a-zA-Z]*a[a-zA-Z]*\b|--all\b)|stash(\s|$|;|&)|reset\s+--hard|checkout\s+(--\s+)?\.(\s|$|;|&)|restore\s+(\S+\s+)*\.(\s|$|;|&)|clean\s+-)";
+
+        /// A broad git command while other agents work in this project: refused, with what to do instead. `me`: the caller (a chat id,
+        /// "cc:<session>"), null when not known.
+        static async Task<string> GitGuard(JObject ev, string me)
+        {
+            if ((string)ev["tool_input"]?["command"] is not string cmd || !System.Text.RegularExpressions.Regex.IsMatch(cmd, BroadGit)) return null;
+            var others = await Main(() => OtherAgents(me));
+            if (others == null) return null;
+            return Deny($"{others} work in this project now, and this git command would take or undo their files too. " +
+                "Commit only your own files: `git add <your files>` then `git commit -m …` (or `unity command flexlab commit --files <your files>`); " +
+                "never stash, reset --hard, checkout . or clean while others work.");
+        }
+
+        /// The other agents at work in this project now, by name, or null (main thread).
+        static string OtherAgents(string me)
+        {
+            var names = LiveAgent.WorkingChats().Where(ch => ch != me).Select(ch => $"FlexLab AI “{LiveAgent.TitleOf(ch)}”").ToList();
+            bool outsider = me != null && me.StartsWith("cc:");
+            if (outsideSeen.Any(kv => kv.Key != me && !(outsider && kv.Key == "mcp") && (DateTime.UtcNow - kv.Value).TotalSeconds < 120))
+                names.Add("an outside agent (Claude Code in the Claude app or a terminal)");
+            return names.Count > 0 ? string.Join(", ", names) : null;
+        }
+
         static async Task<string> HookWork(HttpListenerContext c, JObject ev)
         {
             var session = (string)ev["session_id"] ?? "";
@@ -802,6 +862,8 @@ namespace FlexLab.Live
                         .ToString(Newtonsoft.Json.Formatting.None);
                 }
             }
+            // a git command that would take or undo other agents' files too, while they work in this project
+            if (await GitGuard(ev, await Main(() => LiveAgent.Owners(session, "").me)) is string gitNo) return gitNo;
             // searching scene, prefab or material files as text for an asset's GUID: inspect says who uses an asset, without reading them
             // (only a search command's own words count: a script or heredoc that mentions both elsewhere is fine)
             if ((string)ev["tool_input"]?["command"] is string gc && !gc.Contains("<<") && System.Text.RegularExpressions.Regex.Split(gc, @"[;&|\n]+")
@@ -832,6 +894,9 @@ namespace FlexLab.Live
                                     "you automatically as soon as that chat's write is done (seconds): re-read the file then and apply your prepared change on top of theirs.",
                             },
                         }.ToString(Newtonsoft.Json.Formatting.None);
+                    else if (me != null && claims.TryGetValue(full, out var oh) && oh.chat.StartsWith("cc:") && Live(oh))
+                        reply = Deny($"An outside agent (Claude Code in the Claude app or a terminal) is changing {Path.GetFileName(full)} right now. " +
+                            "Don't edit it this moment: do the other parts of your task, then read the file again (in a few seconds) and make your change on top of theirs.");
                     else if (me != null)
                     {
                         bool fresh = !claims.TryGetValue(full, out var was) || !Live(was);
@@ -840,7 +905,7 @@ namespace FlexLab.Live
                     }
                 }
                 var note = $"[live] FlexLab AI edit {Path.GetFileName(full)}: chat {me ?? "?"} " + (reply.Length > 0 ? "refused (another chat holds it)" : "allowed");
-                if (reply.Length > 0 && me != null) { var waiter = me; var holderChat = other; var f = full; onMain.Enqueue(() => LiveAgent.WaitFor(waiter, holderChat, f)); }
+                if (reply.Length > 0 && me != null && other != null) { var waiter = me; var holderChat = other; var f = full; onMain.Enqueue(() => LiveAgent.WaitFor(waiter, holderChat, f)); }
                 onMain.Enqueue(() => Debug.Log(note));
             }
             // a shell command's start: the .cs files it writes are checked after it (AgentGate)
@@ -1200,8 +1265,14 @@ namespace FlexLab.Live
                 return await Call("run", new JObject { ["play"] = true, ["code"] = $"yield return Hot.Replay(\"{rn}\", {speed.ToString(System.Globalization.CultureInfo.InvariantCulture)}f);\nHot.Shot(\"after-replay\");\n{(string)a["then"]}" });
             }
             if (name != "run") return Text("no tool " + name, true);
-            if ((bool?)a["recheck"] == true) return await Recheck((a["names"] as JArray)?.Select(x => (string)x).ToArray());
-            if (a["tests"] != null) { var (tc, tid) = request.Value; return await AgentTests.Run(a, tc, tid); }   // the project's Unity tests (AgentTests)
+            if ((bool?)a["recheck"] == true || a["tests"] != null)
+            {
+                var (tc, tid) = request.Value;
+                using var rt = await AgentTraffic.Take(Guid.NewGuid().ToString("N"), await Who(tc), a["tests"] != null ? "Unity tests" : "recheck", WaitFor(tc));
+                if (rt == null) return Text(AgentTraffic.Waiting(WaitFor(tc)), false);
+                if (a["tests"] != null) return await AgentTests.Run(a, tc, tid);   // the project's Unity tests (AgentTests)
+                return await Recheck((a["names"] as JArray)?.Select(x => (string)x).ToArray());
+            }
             var code = (string)a["code"];
             if (string.IsNullOrWhiteSpace(code) && !string.IsNullOrEmpty((string)a["file"])) code = File.ReadAllText(Path.GetFullPath((string)a["file"]));
             // play: true, or a Play state "on" | "off" | "restart"
@@ -1213,7 +1284,24 @@ namespace FlexLab.Live
                 return Text($"play: \"{playArg}\" — use true, \"on\", \"off\" or \"restart\"", true);
             if (string.IsNullOrWhiteSpace(code))
             {
-                if (playState != null) { var (c, id) = request.Value; return await await Main(() => AgentPlay.Start(playState, c, id)); }
+                if (playState != null)
+                {
+                    var (c, id) = request.Value;
+                    using var pt = await AgentTraffic.Take(Guid.NewGuid().ToString("N"), await Who(c), "Play " + playState, WaitFor(c));
+                    if (pt == null) return Text(AgentTraffic.Waiting(WaitFor(c)), false);
+                    var key = PlayKey(c);
+                    // another agent checks in this Play: it isn't stopped or restarted under it
+                    var others = await Main(() => playState == "on" ? null : AgentPlay.OthersIn(key));
+                    if (others != null)
+                    {
+                        await Main(() => { if (playState == "off") AgentPlay.Drop(key); else AgentPlay.Use(key); return true; });
+                        return Text(playState == "off"
+                            ? $"Play stays on: {others} uses it now. You're done with it; FlexLab leaves Play when they are done too."
+                            : $"Play was not restarted: {others} uses it now (a restart would reset their game). Restart when they are done, or check in the running game.", false);
+                    }
+                    if (playState != "off") await Main(() => { AgentPlay.Use(key); return true; });
+                    return await await Main(() => AgentPlay.Start(playState, c, id));
+                }
                 return Text(await Main(() => HotReload.StatusText() + (EditorApplication.isPlaying ? "playing: yes" : "playing: no")), false);
             }
             if (playState == "off") return Text("play: \"off\" takes no code — leave Play with run {play:\"off\"}, then run the code", true);
@@ -1234,10 +1322,25 @@ namespace FlexLab.Live
             // who asked rides with the args: a run carried over a script reload (into Play, after a compile) has no request left
             if (c0 != null) a["_outside"] = External(c0);
             bool outside = (bool?)a["_outside"] == true;
+            // Unity's turn, before anything here touches the shared editor (compile, Play, the check); a run carried over a reload
+            // (into Play, after a compile) comes back with its token and goes on in the same turn
+            if (a["_turn"] == null) a["_turn"] = Guid.NewGuid().ToString("N");
+            var turnToken = (string)a["_turn"];
+            var who = (string)a["_who"] ?? await Who(c0); a["_who"] = who;
+            var turn = await AgentTraffic.Take(turnToken, who, (bool?)a["play"] == true ? "run in Play" : "run", WaitFor(c0), keep: true);
+            if (turn == null) return Text(AgentTraffic.Waiting(WaitFor(c0)), false);
+            try {
+            if (c0 != null) a["_key"] = PlayKey(c0);
+            var playKey = (string)a["_key"];
+            await Main(() => { if (EditorApplication.isPlaying || (bool?)a["play"] == true) AgentPlay.Use(playKey); return true; });
+            AgentTraffic.Doing(turnToken, "compiling saved scripts");
             var (early, note) = await AgentCompile.BeforeRun(c0, id0, a);
             if (early != null) return early;
             // play:"restart" in Play: a fresh Play, then the check
-            if (restart && c0 != null && await Main(() => EditorApplication.isPlaying))
+            // …unless another agent checks in this Play: then the check runs in the game as it is
+            var sharedWith = await Main(() => AgentPlay.OthersIn(playKey));
+            if (restart && sharedWith != null) note = (note == null ? "" : note + "\n") + $"Play was not restarted: {sharedWith} uses it now — this check ran in the running game.";
+            else if (restart && c0 != null && await Main(() => EditorApplication.isPlaying))
                 return await await Main(() => AgentPlay.StartRun(a, c0, id0, note, state: "restart"));
             // play:true outside Play: into Play, the check, out again (over the script reload entering Play brings)
             if ((bool?)a["play"] == true && c0 != null && !await Main(() => EditorApplication.isPlayingOrWillChangePlaymode))
@@ -1247,13 +1350,15 @@ namespace FlexLab.Live
             // (once per such edit: its status line carries its time, so the same one never restarts twice)
             // the person postponed that restart: no restart now, the prompt comes back once and the result says the game runs old code
             var postponed = c0 != null ? await Main(RestartPrompt.AgentRun) : null;
+            if (postponed == null && sharedWith != null && c0 != null && await Main(() => EditorApplication.isPlaying && HotReload.StatusText().Split('\n')[0].Contains(" RESTART ")))
+                postponed = $"The last edit can't apply to the running game, and Play was not restarted: {sharedWith} uses it now. This check ran on the old code; restart with run {{play:\"restart\"}} when they are done.";
             if (postponed == null && c0 != null && await Main(() => EditorApplication.isPlaying && HotReload.StatusText().Split('\n')[0] is var st && st.Contains(" RESTART ")
                     && st != SessionState.GetString("FlexLab.Live.RestartedFor", "")))
             {
                 var why = await Main(() => { var st = HotReload.StatusText().Split('\n')[0]; SessionState.SetString("FlexLab.Live.RestartedFor", st); return st.Trim(); });
                 return await await Main(() => AgentPlay.StartRun(a, c0, id0, "FlexLab restarted Play first — the last edit can't apply to the running game: " + why, state: "restart"));
             }
-            await oneCheck.WaitAsync();
+            AgentTraffic.Doing(turnToken, "check");
             // what the run changes in files and open scenes belongs to its request (RequestChanges, for Rewind)
             var chatId = c0?.Request.QueryString["chat"];
             var scope = await Main(() => { var (rc, rq, rt) = outside ? AgentTurns.Now : LiveAgent.RequestOf(null, chatId); return RequestChanges.BeginRun(rq, rc, rt); });
@@ -1265,16 +1370,41 @@ namespace FlexLab.Live
             // a check (Hot.Expect rows) in Play starts from the savepoint by default: what earlier runs left (a moved player, a broken engine,
             // a crate on the car) doesn't fail it; fresh:false keeps that state on purpose
             bool fresh = (bool?)a["fresh"] ?? (code != null && System.Text.RegularExpressions.Regex.IsMatch(code, @"\bHot\.Expect\(") && await Main(() => EditorApplication.isPlaying));
+            // a fresh check in a Play another agent uses: their game is put back afterwards as it was before this check
+            var shared = fresh ? await Main(() => AgentPlay.OthersIn(playKey)) : null;
+            var aside = shared != null ? await Main(() => global::Hot.SaveAside()) : null;
             try { res = AgentCompile.WithNote(AgentCompile.WithNote(await RunCheck(code, fresh, (string)a["name"]), note), postponed); }
-            finally { if ((DateTime.UtcNow - undoFrom).TotalSeconds < 10) await Main(() => { Undo.CollapseUndoOperations(undoGroup); return true; }); if (scope != null) busy = await Main(() => RequestChanges.EndRun(scope)); if (outside) LastOutsideCheck = DateTime.UtcNow; oneCheck.Release(); }
+            finally
+            {
+                if (aside != null)
+                {
+                    var back = await Main(() => EditorApplication.isPlaying ? global::Hot.RestoreAside(aside) : null);
+                    if (back != null) res = AgentCompile.WithNote(res, $"{shared} uses this Play too: after this fresh check the game was put back as it was before it ({back}). Script fields (health, ammo, timers) aren't put back.");
+                }
+                if ((DateTime.UtcNow - undoFrom).TotalSeconds < 10) await Main(() => { Undo.CollapseUndoOperations(undoGroup); return true; }); if (scope != null) busy = await Main(() => RequestChanges.EndRun(scope)); if (outside) LastOutsideCheck = DateTime.UtcNow; }
             return busy == null ? res : AgentCompile.WithNote(res, busy);
+            } finally { turn.Dispose(); }
         }
+
+        // who asks, for the turn queue's "who is ahead": a FlexLab AI chat by its title, an outside agent through FlexLab MCP
+        static async Task<string> Who(HttpListenerContext c)
+        {
+            if (c == null) return "a run carried over a script reload";
+            var chat = c.Request.QueryString["chat"];
+            if (string.IsNullOrEmpty(chat)) return "an outside agent (FlexLab MCP)";
+            return await Main(() => $"FlexLab AI “{LiveAgent.TitleOf(chat)}”");
+        }
+
+        // who uses Play, for AgentPlay's users: a FlexLab AI chat by id, any outside agent as one
+        static string PlayKey(HttpListenerContext c) => c?.Request.QueryString["chat"] is string ch && ch.Length > 0 ? ch : "outside";
+
+        // how long a call waits for its turn before it answers "not run yet": under an outside client's own tool timeout
+        static double WaitFor(HttpListenerContext c) => WaitTest > 0 ? WaitTest : c == null ? 600 : External(c) ? 45 : 240;
+        internal static double WaitTest;   // self-tests: a short wait
 
         // run {recheck:true}: the kept checks again, resumed and paused like a run
         static async Task<JObject> Recheck(string[] names)
         {
-            await oneCheck.WaitAsync();
-            try
             {
                 await Settle(30);
                 await Main(() => { if (EditorApplication.isPlaying && EditorApplication.isPaused && SessionState.GetBool(PausedKey, false)) { EditorApplication.isPaused = false; SessionState.SetBool(PausedKey, false); } return true; });
@@ -1282,7 +1412,6 @@ namespace FlexLab.Live
                 await Main(() => { if (EditorApplication.isPlaying && !EditorApplication.isPaused && PauseAfterCheck) { EditorApplication.isPaused = true; SessionState.SetBool(PausedKey, true); } return true; });
                 return Text(text, false);
             }
-            finally { oneCheck.Release(); }
         }
 
         /// A tool call from the editor itself (a `run` carried over a script reload is run again here).
@@ -1302,7 +1431,18 @@ namespace FlexLab.Live
             _ => null,
         };
 
+        // no script reload in the middle of a check (another agent's saved script, Unity refreshing when the person clicks into it):
+        // it waits until the check is done. Not for code that compiles or reloads on purpose (it would wait for itself).
         static async Task<JObject> RunCheck(string code, bool fresh = false, string checkName = null)
+        {
+            bool hold = code == null || !System.Text.RegularExpressions.Regex.IsMatch(code, @"AssetDatabase\.(Refresh|ImportAsset)|RequestScriptReload|RequestScriptCompilation");
+            if (hold) await Main(() => { EditorApplication.LockReloadAssemblies(); return true; });
+            try { return await CheckNow(code, fresh, checkName); }
+            // let go a moment later: the reply goes out first (a reload right away would cut this call off before it answers)
+            finally { if (hold) _ = Task.Delay(1500).ContinueWith(_ => Main(() => { EditorApplication.UnlockReloadAssemblies(); return true; })); }
+        }
+
+        static async Task<JObject> CheckNow(string code, bool fresh, string checkName)
         {
             // code just saved is applied first; a new outcome of that edit that isn't OK comes on top
             var status = await Settle(30);
@@ -1478,7 +1618,7 @@ namespace FlexLab.Live
         /// After a check the game stands paused while FlexLab AI goes on (it edits or thinks) — only in the Play FlexLab entered, never the person's.
         static bool PauseAfterCheck => SessionState.GetBool(AgentPlay.AgentPlayKey, false);
         /// A check is waiting for its turn or running.
-        internal static bool CheckBusy => oneCheck.CurrentCount == 0;
+        internal static bool CheckBusy => AgentTraffic.Busy;
         /// When an outside agent's check (the Claude app, VS Code, a terminal through FlexLab MCP) last ended: its game isn't stopped under it.
         internal static DateTime LastOutsideCheck = DateTime.MinValue;
 
