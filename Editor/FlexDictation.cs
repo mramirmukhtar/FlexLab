@@ -417,7 +417,7 @@ namespace FlexLab.Live
             {
                 if (Application.platform == RuntimePlatform.OSXEditor)
                     Process.Start(new ProcessStartInfo("/usr/bin/open", $"-g -j -n -a \"{b}\" --args {args}") { UseShellExecute = false });   // -g: Unity keeps the focus, -j: launched hidden
-                else browser = Process.Start(new ProcessStartInfo(b, args) { UseShellExecute = false });
+                else browser = Process.GetProcessById(LiveAgent.StartNoInherit(new ProcessStartInfo(b, args)));   // not holding Unity's handles (the game's ports)
                 return true;
             }
             catch { return false; }
@@ -467,7 +467,7 @@ namespace FlexLab.Live
             {
                 // Windows: wmic is gone on new Windows 11 — PowerShell finds the processes of this profile
                 var psi = Application.platform == RuntimePlatform.WindowsEditor
-                    ? new ProcessStartInfo("powershell", "-NoProfile -Command \"Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*" + Path.GetFileName(ProfileDir) + "*' } | Invoke-CimMethod -MethodName Terminate\"")
+                    ? new ProcessStartInfo("powershell", "-NoProfile -Command \"Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*" + Path.GetFileName(ProfileDir) + "*' -and $_.ProcessId -ne $PID } | Invoke-CimMethod -MethodName Terminate\"")
                     : new ProcessStartInfo("/usr/bin/pkill", $"-f \"{ProfileDir}\"");
                 psi.UseShellExecute = false; psi.CreateNoWindow = true;
                 Process.Start(psi)?.WaitForExit(2000);

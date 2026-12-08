@@ -1,5 +1,11 @@
 # What's new in FlexLab
 
+## 0.6.82 — 2026-12-08
+- Windows: right after updating, a FlexLab AI chat that an older FlexLab started (holding the game's ports, "port in use" on the next Play) is restarted cleanly; its request goes on.
+- Windows: the dictation and voice browser, FlexLab MCP's tools front and the room tunnel no longer hold copies of Unity's handles (the game's ports).
+- A chat process left from an earlier Unity is taken over only if it is still that chat's shell, never a program that got its number after a reboot (FlexLab could have ended that program later).
+- Windows: closing the dictation browser works again (its close command ended itself first).
+
 ## 0.6.81 — 2026-12-08
 - Unity no longer crashes after a script reload while an agent waits for it (macOS): FlexLab's check for an open dialog, queued while Unity was busy, ran after the reload into code that was gone.
 - A hung or busy Unity no longer holds the messages of every Claude Code chat in the project (the Claude app, a terminal): FlexLab's message check waits for Unity at most 1.5 s, up to a minute during a compile, reload or Play change, then the message goes. Before, it could wait 21 minutes.

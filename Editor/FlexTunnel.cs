@@ -61,7 +61,7 @@ namespace FlexLab.Live
             psi.UseShellExecute = false; psi.CreateNoWindow = true;
             try
             {
-                Pid = Process.Start(psi).Id;
+                Pid = win ? LiveAgent.StartNoInherit(psi) : Process.Start(psi).Id;   // Windows: without Unity's handles (the game's ports)
                 Status = "opening the room to the internet…"; Changed?.Invoke();
             }
             catch (Exception e) { Status = "cloudflared didn't start: " + e.Message; Changed?.Invoke(); }

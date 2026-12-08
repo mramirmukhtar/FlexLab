@@ -57,7 +57,8 @@ namespace FlexLab.Live
                 {
                     var psi = new ProcessStartInfo(mono, $"\"{exe}\" --front {p} {inner} {Process.GetCurrentProcess().Id}") { UseShellExecute = false, CreateNoWindow = true };
                     psi.EnvironmentVariables["MONO_PATH"] = lib;
-                    var proc = Process.Start(psi);
+                    // Windows: without Unity's handles — it lives as long as Unity and would keep the game's ports
+                    var proc = Application.platform == RuntimePlatform.WindowsEditor ? Process.GetProcessById(LiveAgent.StartNoInherit(psi)) : Process.Start(psi);
                     for (var until = DateTime.UtcNow.AddSeconds(6); DateTime.UtcNow < until && !proc.HasExited; System.Threading.Thread.Sleep(100))
                         if (Says(p, "flexlab-front " + Process.GetCurrentProcess().Id))
                         {

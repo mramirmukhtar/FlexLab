@@ -176,6 +176,7 @@ namespace FlexLab.Live
             public int pid, readPos;
             public float startedAt, idleSince;
             public bool working, gotResult, answeredEarly;
+            public bool clean;   // started without Unity's handles (0.6.81 on): Windows replaces one that isn't (see LoadRuns)
             public int helpers;   // background helpers still at work: the request isn't done until they are and the agent has put it together
             public float stopping;   // Stop asked it to interrupt (when): the process stays for the next request
             public int thinkTok;     // thinking tokens of the current step so far (shown while it thinks)
@@ -199,21 +200,31 @@ namespace FlexLab.Live
             if (fresh) try { json = File.Exists(RunsFile) ? File.ReadAllText(RunsFile) : "[]"; } catch { json = "[]"; }
             List<Run> list; try { list = Newtonsoft.Json.JsonConvert.DeserializeObject<List<Run>>(json) ?? new List<Run>(); } catch { list = new List<Run>(); }
             var d = list.Where(r => r.chat != null).GroupBy(r => r.chat).ToDictionary(g => g.Key, g => g.First());
-            if (fresh && d.Count > 0)
+            bool win = Application.platform == RuntimePlatform.WindowsEditor, dropped = false;
+            if (d.Count > 0)
             {   // the clock starts again with Unity; a request whose agent is gone with the old Unity goes on in a new one
                 float now = (float)EditorApplication.timeSinceStartup;
                 foreach (var r in d.Values.ToList())
                 {
-                    r.startedAt = r.idleSince = now; r.stopping = 0;
-                    if (Alive(r)) continue;
-                    d.Remove(r.chat);
+                    // Windows: a chat process an older FlexLab started holds copies of Unity's handles, the game's sockets too
+                    // ("port in use" on the next Play): it's ended here, its request goes on in a clean one (--resume)
+                    bool old = win && !r.clean && r.pid > 0;
+                    if (old) { KillTree(r.pid); r.pid = 0; }
+                    if (!fresh && !old) continue;
+                    if (fresh) { r.startedAt = r.idleSince = now; r.stopping = 0; }
+                    // from an earlier Unity: the chat's own shell, not a stranger that got its number after a reboot (it'd be killed later)
+                    if (fresh ? r.pid != 0 && Running(r.pid, "cmd", "sh") : Alive(r)) continue;
+                    d.Remove(r.chat); dropped = true;
+                    var why = old ? "FlexLab was updated and restarted your process while you worked on this."
+                                  : "Unity stopped and was opened again while you worked on this.";
                     if (r.working) EditorApplication.delayCall += () =>
                     {
                         if (All.TryGetValue(r.chat, out var c) && !BusyIn(c))
-                            Ask(c, "Unity stopped and was opened again while you worked on this. Go on from where you stopped: check what is already done before redoing it.");
+                            Ask(c, why + " Go on from where you stopped: check what is already done before redoing it.");
                     };
                 }
             }
+            if (dropped) EditorApplication.delayCall += SaveRuns;   // not noted again by the next script reload
             return d;
         }
         static Run RunOf(Chat c) => c != null && Runs.TryGetValue(c.id, out var r) ? r : null;
@@ -1079,7 +1090,7 @@ namespace FlexLab.Live
             var inp = Path.GetFullPath(Path.Combine(Dir, $"in-{stamp}.jsonl"));
             var outp = Path.GetFullPath(Path.Combine(Dir, $"run-{stamp}.jsonl"));
             File.WriteAllText(inp, "", new UTF8Encoding(false));
-            run = new Run { chat = chat.id, inFile = inp, outFile = outp, setup = setup, working = true, now = "thinking", startedAt = (float)EditorApplication.timeSinceStartup };
+            run = new Run { chat = chat.id, inFile = inp, outFile = outp, setup = setup, working = true, now = "thinking", startedAt = (float)EditorApplication.timeSinceStartup, clean = true };
             SendAsk(run, text, files, chat, raw);
             var args = new List<string> { "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--model", model };
             // FlexLab's own tools (checks in the game with their pictures in the reply) as an MCP server in this editor
@@ -1183,8 +1194,9 @@ namespace FlexLab.Live
         /// Windows: starts the chat's process without handing it Unity's handles. Process.Start (UseShellExecute = false) gives every
         /// inheritable handle Unity has to the long-lived chain (cmd, the feed, Claude Code and its children) — the game's own sockets
         /// too (FishNet's UDP, FMOD's TCP): the next Play found its ports taken for as long as the chat lived, even after Unity ended.
-        /// The chain's input and output are files and cmd's own pipe, so no handle needs to cross.
-        static int StartNoInherit(ProcessStartInfo psi)
+        /// The chain's input and output are files and cmd's own pipe, so no handle needs to cross. Every long-lived program FlexLab
+        /// starts on Windows goes through here (the dictation browser, the tools front, the tunnel); its output can't be redirected.
+        internal static int StartNoInherit(ProcessStartInfo psi)
         {
             // the variables as set on psi; Mono's StringDictionary may hold its keys lowercased: each gets Unity's own spelling of it,
             // or upper case for one FlexLab added (git reads GIT_CONFIG_* by exact name)
