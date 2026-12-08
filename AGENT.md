@@ -114,6 +114,21 @@ topic (read only the topic you need).
   and wait — you answer when it's caught; `wait:false` + `action:"list"` if they want to chat meanwhile. Don't save that file while armed.
   Only what's on screen: ask for "Clip 20 s" → Send. Temporary code only for history a probe can't read — and `run {}` must say it applied before you ask them to play.
 
+## In your own Claude Code, Claude Desktop or Cursor (not FlexLab AI's window)
+FlexLab AI's chats get these in every request by themselves; outside it, call them:
+- `context` — what happened in Unity since your last call (new console errors, the person's Play, what they moved or edited) and what
+  is selected now ("this"): call it at the start of each request about the game.
+- `pins` — the marks the person placed in the Scene view ("put it HERE", "a path like this"): numbers, world points, the object under them.
+- `recorder` — the last 20 s of Play: `{action:"clip"}` catches them now; `{}` gives the last clip — frame sheets as images, how things
+  moved, the console, and the person's Replay marks ("what's wrong", red paint) if they made any. For "it glitched just now".
+- `inbox` — what the person sent you from the FlexLab AI window (↗): their words and the objects, components, assets, pictures they
+  attached. "Pick up my FlexLab parcel" means: call `inbox`.
+- `changes` — what your last turn changed (your `run` calls and the files you edited between calls); `{rewind:true}` puts it back — only
+  when the person asks, after showing them the list (their own edits during your turn are in it too).
+- `pins {action:"add", at|points|object, label}` — your own numbered marks in the Scene view to show the person a spot ("A1: the gap is here");
+  `{action:"clear", mine:true}` when done.
+(`tasks` and sub-chats are FlexLab AI's own; outside it, use your own task list.)
+
 ## A big list of tasks
 When one message asks for several separate things:
 - First `tasks` with all of them, then look before changing anything: which scripts, scene objects and system each touches (`api {usages}`, `inspect`), and whether it can be done in the open scene on this git branch.

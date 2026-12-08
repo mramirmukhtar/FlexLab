@@ -1,5 +1,24 @@
 # What's new in FlexLab
 
+## 0.6.76 — 2026-12-08
+- A FlexLab AI chat and the Claude desktop app take turns on one conversation: ↗ at the top of a chat opens it in the Claude app (in this project's folder, under the chat's title); what was said there shows in the chat when you come back, and both sides remember every turn. A message written while the app works on it waits. Conversations started in the Claude app or a terminal open as FlexLab AI chats (window menu).
+- A chat that came with a Library copied from another project folder goes on in this folder as its own copy of the conversation (before, it kept working in the other folder's conversation).
+- FlexLab AI's runs start clean when an agent opened Unity: they no longer pass for that agent's Claude app session (its entry point, its child session, its message channel).
+- Two Unity editors on worktrees of one repository each reach their own chats: Claude Code keeps one local entry for all worktrees, so FlexLab registers there through the folder's own `.mcp.json` (approved in `.claude/settings.local.json`, both kept out of git). A project folder copied with its Library gets its own address. FlexLab checks the registration on every start and reload and puts it back when something changed it.
+- Your own Claude Code (or Claude Desktop, Cursor) connected to FlexLab gets what FlexLab AI's window gets: what changed in Unity and what's selected (`context`), Scene view pins (`pins`), the flight recorder's last 20 s as pictures with your Replay marks (`recorder`), and parcels you send it (`inbox`).
+- Connect in FlexLab's settings also gives the tools to Claude Desktop's chat, Cursor and Codex (whichever you have), one entry per project; Disconnect removes them. Any agent gets FlexLab's core rules with the tools.
+- **FlexLab → FlexLab MCP** (Cmd/Ctrl+Alt+S): a small window to hand your own agent what you mean — a message with scene objects, components, assets, files, pins, sketches or the flight recorder's last 20 s (the same + menu and Replay button as FlexLab AI); **Copy** puts it all on the clipboard to paste in any agent's chat (attachments also wait for its `inbox` tool). FlexLab AI's **↗** copies the same way.
+- Tool calls caught by a script reload are sent again more often instead of coming back "cut off": a call counts as begun only when its own work starts, calls that only read are always sent again, and calls under way get up to 3 s to finish first.
+- Many tool calls at once no longer stall typing in Unity: their main-thread work runs a few milliseconds per editor frame; a single step that holds the editor over 250 ms is named in the Console.
+- No agent's tool call fails during a compile or Play entry any more (Claude Code chats already open included): a small FlexLab process keeps the tools' address while Unity reloads and the call goes through when it is back.
+- The agent can mark spots for you in the Scene view (violet, numbered, with a caption) and clear them.
+- Your project's own tools: a static editor method with `[FlexLabTool("…")]` becomes a tool every agent can call, with a help page from a `.md` beside it.
+- A short tool list (two tools) for agents with a small context: FlexLab settings → "Tool lists…" per agent (Cursor, Codex).
+- An open Unity dialog no longer just stalls the agent (macOS and Windows): it reads it and presses a button you've told it to; other tools keep answering meanwhile.
+- UI checks: a screenshot with every clickable element numbered, and clicks, long presses and drags that go through the EventSystem like a real pointer.
+- Record your play in Play (+ → Record my input); the agent replays your exact keys and mouse at 0.25–4x to reproduce a bug or re-check a fix.
+- The agent can record an mp4 of the Game view (up to 5 minutes; needs ffmpeg).
+- What your own agent changed in its last turn can be rewound: FlexLab AI window menu → "Rewind outside agent's last turn…". One Ctrl+Z takes back all scene edits of one check.
 ## 0.6.75 — 2026-12-04
 - The agent's check screenshots show in the chat under each check.
 - The agent is told when it keeps several tasks in progress or closes tasks without checking each one.

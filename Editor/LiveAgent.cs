@@ -21,7 +21,7 @@ namespace FlexLab.Live
     /// script reloads. There are many chats (say, one per mechanic); each has its own Claude Code conversation (--resume) and
     /// lives in Library/FlexLabLive/agent/chats.
     [InitializeOnLoad]
-    public static class LiveAgent
+    public static partial class LiveAgent
     {
         public enum Kind { Me, Ai, Step, Error, Done, Plan, Check, Files }   // Check: a check in the game — what it measured and its picture; Files: what a request changed
         [Serializable] public class Line { public Kind kind; public string text; public string at; public List<string> files = new(); public bool queued; public string checkpoint; public long ticks; public bool midRun;
@@ -33,6 +33,7 @@ namespace FlexLab.Live
         [Serializable] public class Chat
         {
             public string id, title, session, facts; public long updated; public List<Line> lines = new(); public bool archived;   // facts: project facts sent last — a resumed chat gets only what changed
+            public long seen;         // how much of the conversation's transcript (bytes) this chat has taken in: more is what the Claude app or a terminal added (LiveAgentClaudeApp)
             public int ctx, ctxMax;   // how full the conversation's context is (tokens of the last turn / the model's window)
             public long doneAt;       // when its last request finished (ticks): a big chat idle past the prompt cache gets a "Compact" hint
             public bool fork;         // a fork of another chat: its first request goes on from that conversation as a new one (--fork-session)
@@ -305,6 +306,12 @@ namespace FlexLab.Live
         {
             foreach (var name in new[] { "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY" })
                 psi.EnvironmentVariables.Remove(name);
+            // Unity started from a Claude Code session (an agent opened it) carries that session's variables: FlexLab AI's runs
+            // would pass for it (the Claude app's entry point, its child session, its message socket). They start clean.
+            if (psi.EnvironmentVariables.ContainsKey("CLAUDECODE"))
+                foreach (var name in psi.EnvironmentVariables.Keys.Cast<string>().Where(k => k != "CLAUDE_CONFIG_DIR" &&
+                    (k == "CLAUDECODE" || k == "CLAUDE_PID" || k == "CLAUDE_EFFORT" || k.StartsWith("CLAUDE_CODE_") || k.StartsWith("CLAUDE_AGENT_SDK_") || k.StartsWith("CLAUDE_PREVIEW_"))).ToList())
+                    psi.EnvironmentVariables.Remove(name);
             // a shell command's output (project docs read with one cat) is cut to a short preview past ~30 KB, and the agent
             // goes on without the rest; a person's own setting wins
             if (string.IsNullOrEmpty(psi.EnvironmentVariables["BASH_MAX_OUTPUT_LENGTH"])) psi.EnvironmentVariables["BASH_MAX_OUTPUT_LENGTH"] = "100000";
@@ -569,6 +576,7 @@ namespace FlexLab.Live
             if (was != null && was != c && was.Empty && !LiveAgentWindow.Shows(was.id)) all?.Remove(was.id);   // don't keep empty chats
             if (c.archived) { c.archived = false; Save(c); }   // opening an archived chat brings it back
             if (c != current) { SetCurrent(c); Opened?.Invoke(c); }
+            TakeBack(c);   // what was said in the Claude app or a terminal since comes in
             Changed?.Invoke();
         }
         public static event Action<Chat> Opened;
@@ -860,7 +868,7 @@ namespace FlexLab.Live
             return list;
         }
 
-        public static void Rename(Chat c, string title) { if (c == null || string.IsNullOrWhiteSpace(title)) return; c.title = title.Trim(); Save(c); Changed?.Invoke(); }
+        public static void Rename(Chat c, string title) { if (c == null || string.IsNullOrWhiteSpace(title)) return; c.title = title.Trim(); Save(c); WriteTitle(c); Changed?.Invoke(); }
         public static void Delete(Chat c)
         {
             if (c == null || BusyIn(c)) return;
@@ -950,6 +958,7 @@ namespace FlexLab.Live
             chat ??= Current;
             if (Problem != null) { Add(chat, Kind.Error, Problem); return; }
             files = files.Select(f => IsObjectRef(f) || ScenePins.IsRef(f) ? f : Keep(f)).ToList();   // what you send stays in the chat (and the agent reads the kept copy)
+            if (!BusyIn(chat) && HoldIfBusy(chat, text, files)) return;   // the conversation is working in the Claude app now: it waits (LiveAgentClaudeApp)
             Add(chat, Kind.Me, text, files);
             AgentSuggest.NewTurn(chat.id);
             if (BusyIn(chat))
@@ -1303,6 +1312,7 @@ namespace FlexLab.Live
         static string PidsFile => Path.Combine(Dir, "pids.txt");
         static readonly int unityPid = Process.GetCurrentProcess().Id;
         static double nextSweep;
+        /// Claude Code processes FlexLab AI's own chats run (not the person's own sessions).
         static void NotePid(int pid) { try { File.AppendAllText(PidsFile, $"{pid} {unityPid}\n"); } catch { } }
         static bool Running(int pid, params string[] names)
         {
@@ -1451,6 +1461,7 @@ namespace FlexLab.Live
             if (run.pid == 0) Forget(run);
             SaveRuns();
             limitsAt = -999;   // a run used some of the limit — show the new numbers
+            if (chat != null && TranscriptOf(chat.session) is string tf) chat.seen = Length(tf);   // its own turns: not news when the chat is opened again
             if (chat != null) Save(chat);
             if (!UnityEditorInternal.InternalEditorUtility.isApplicationActive) EditorApplication.Beep();   // done while you were elsewhere
             // chats waiting for this one's files go on now; this chat, if it waited and its holder is done, goes on too (at once)
@@ -1465,6 +1476,7 @@ namespace FlexLab.Live
         {
             Sweep();
             ApplyInfo();
+            CheckHeld();
             if (Runs.Count == 0) return;
             var now = EditorApplication.timeSinceStartup;
             if (now < nextTick) return;
@@ -2081,9 +2093,32 @@ namespace FlexLab.Live
         /// Some open FlexLab AI window shows this chat.
         public static bool Shows(string id) => Resources.FindObjectsOfTypeAll<LiveAgentWindow>().Any(w => w && w.chatId == id);
         void Opened(LiveAgent.Chat c) { if (lastUsed == this || lastUsed == null && Resources.FindObjectsOfTypeAll<LiveAgentWindow>().Length == 1) { chatId = c.id; Repaint(); } }
-        void OnFocus() { lastUsed = this; LiveAgent.SetCurrent(Chat); }
+        void OnFocus() { lastUsed = this; LiveAgent.SetCurrent(Chat); if (LiveAgent.TakeBack(Chat) == null) Repaint(); }
 
-        public void AddItemsToMenu(GenericMenu menu) => menu.AddItem(new GUIContent("New window"), false, NewWindow);
+        public void AddItemsToMenu(GenericMenu menu)
+        {
+            menu.AddItem(new GUIContent("New window"), false, NewWindow);
+            menu.AddItem(new GUIContent("FlexLab MCP (copy for my agent)"), false, () => AgentSendWindow.Open());
+            // what Claude Code / Desktop / Cursor / Codex changed through FlexLab's tools in its last turn (AgentTurns)
+            menu.AddItem(new GUIContent("Rewind outside agent's last turn…"), false, AgentTurns.RewindAsk);
+            // conversations of this project started in the Claude app or a terminal: open one here as a chat
+            var outside = LiveAgent.OutsideConversations();
+            if (outside.Count == 0) menu.AddDisabledItem(new GUIContent("Open conversation from Claude app or terminal/None for this project"));
+            foreach (var o in outside)
+                menu.AddItem(new GUIContent("Open conversation from Claude app or terminal/" + When(o.at.Ticks) + " — " + o.title.Replace("/", "∕")), false, () => ShowChat(LiveAgent.OpenOutside(o)));
+        }
+        /// This chat's conversation goes on in the Claude desktop app; FlexLab's tools and rules there need FlexLab connected.
+        void OpenInClaudeApp(LiveAgent.Chat c)
+        {
+            if (!FlexConnect.Connected)
+            {
+                int a = EditorUtility.DisplayDialogComplex("Open in Claude app",
+                    "The Claude app has FlexLab's tools (Unity, checks in the game) and rules in this project only when FlexLab is connected to Claude Code.", "Connect and open", "Cancel", "Open without");
+                if (a == 1) return;
+                if (a == 0) FlexConnect.Connect();
+            }
+            if (LiveAgent.OpenInClaudeApp(c) is string why) ShowNotification(new GUIContent(why), 4);
+        }
         /// This chat in a FlexLab AI window of its own, beside this one (a window already showing it comes to the front).
         void OpenInNewWindow(LiveAgent.Chat c)
         {
@@ -2493,6 +2528,8 @@ namespace FlexLab.Live
             var m = new GenericMenu();
             m.AddItem(new GUIContent("Rename"), false, () => { renaming = c.id; renameText = c.Title; Repaint(); });
             m.AddItem(new GUIContent("Open in new window"), false, () => OpenInNewWindow(c));
+            if (string.IsNullOrEmpty(c.session) || LiveAgent.BusyIn(c)) m.AddDisabledItem(new GUIContent("Open in Claude app"));
+            else m.AddItem(new GUIContent("Open in Claude app"), false, () => OpenInClaudeApp(c));
             if (c.Empty) m.AddDisabledItem(new GUIContent("Fork"));
             else m.AddItem(new GUIContent("Fork"), false, () => LiveAgent.Fork(c));
             if (LiveAgent.BusyIn(c)) m.AddDisabledItem(new GUIContent("Archive"));
@@ -2560,8 +2597,16 @@ namespace FlexLab.Live
                 GUI.Label(new Rect(dot.xMax + 7, cr.y, cr.width - 26, cr.height), new GUIContent(label), cs);
                 if (playing) recBlink = true;
                 if (Event.current.type == EventType.MouseDown && Event.current.button == 0 && hv)
-                { if (live) FlightRecorder.Catch(); else ReplayWindow.Open(); Event.current.Use(); }
+                { ReplayWindow.ForMcp = false; if (live) FlightRecorder.Catch(); else ReplayWindow.Open(); Event.current.Use(); }
                 catchW += 8;
+            }
+            // ↗ the conversation goes on in the Claude desktop app (and comes back here when the chat is used again)
+            if (!string.IsNullOrEmpty(chat.session) && !LiveAgent.BusyIn(chat))
+            {
+                var app = new Rect(r.xMax - 42 - catchW - 28, 8, 26, 26);
+                if (IconButton(app, (ar, ac) => GUI.Label(new Rect(ar.x, ar.y - 1, ar.width, ar.height), "↗", new GUIStyle(sArrow) { normal = { textColor = ac } }),
+                        "Open in Claude app — go on there; what's said there shows here when you come back")) OpenInClaudeApp(chat);
+                catchW += 30;
             }
             GUI.Label(new Rect(tx, 0, r.xMax - 42 - catchW - tx, Header), Fit(chat.Title, sTitle, r.xMax - 42 - catchW - tx), sTitle);
             var commit = new Rect(r.xMax - 34, 8, 26, 26);   // no "+" here: the chat list has it
@@ -3823,7 +3868,8 @@ namespace FlexLab.Live
             // widths in the order they go when there's no room: model, effort, access, Play, context, attach
             var w = new[] { ChipW(modelT), ChipW(effT), ChipW(accT), EditorApplication.isPlaying ? 50f : 0, pctW, 30f };
             var keep = new bool[w.Length]; for (int k = 0; k < w.Length; k++) keep[k] = w[k] > 0;
-            float room = box.xMax - 8 - 30 - 34 - 8 - (box.x + 6), used = w.Sum();
+            bool hasAny = input.Trim().Length > 0 || attach.Count > 0;
+            float room = box.xMax - 8 - 30 - 34 - (hasAny ? 30 : 0) - 8 - (box.x + 6), used = w.Sum();
             for (int k = 0; k < w.Length && used > room; k++) if (keep[k]) { keep[k] = false; used -= w[k]; }
             float cx = box.x + 6;
             if (keep[5]) { var plus = new Rect(cx, rowY + 2, 26, 26); if (IconButton(plus, IconPlus, null)) AttachMenu(plus); cx += 30; }
@@ -3884,8 +3930,16 @@ namespace FlexLab.Live
             else if (IconButton(mic, IconMic, $"Dictate · {LanguageName()}"))
             { dictBase = input; dictWindow = this; FlexDictation.Start(); }
 
+            // ↗ the same message to the person's own agent outside Unity (Claude Code, Claude Desktop, Cursor): a parcel it takes with `inbox`
+            float right = mic.x;
+            if (has)
+            {
+                var ext = new Rect(mic.x - 30, rowY + 2, 26, 26); right = ext.x;
+                if (IconButton(ext, (r, c) => GUI.Label(new Rect(r.x, r.y - 1, r.width, r.height), "↗", new GUIStyle(sArrow) { normal = { textColor = c } }),
+                        "For my own agent: copy this message with its attachments to paste in its chat, or open it in FlexLab MCP")) ExternalMenu(ext);
+            }
             // subscription limits (or what dictation is doing), between the chips and the mic
-            var mid = new Rect(cx + 6, rowY, mic.x - 8 - cx - 6, 30);
+            var mid = new Rect(cx + 6, rowY, right - 8 - cx - 6, 30);
             if (FlexDictation.Active || FlexDictation.Status.Length > 0)
             {
                 var msg = FlexDictation.Active && FlexDictation.Note.Length > 0 ? FlexDictation.Note + (FlexDictation.Listening ? " · speak" : "…")
@@ -4477,7 +4531,10 @@ namespace FlexLab.Live
         }
         [InitializeOnLoadMethod] static void FreeThumbs() => AssemblyReloadEvents.beforeAssemblyReload += () => { foreach (var t in thumbs.Values) if (t) DestroyImmediate(t); thumbs.Clear(); };
 
-        void AttachMenu(Rect r)
+        void AttachMenu(Rect r) => AttachMenu(r, AddFiles);
+
+        /// FlexLab AI's + menu, for any window that collects attachments (FlexLab MCP's too).
+        internal static void AttachMenu(Rect r, Action<IEnumerable<string>> AddFiles)
         {
             var sel = SelectedObjects();
             bool pin = ScenePins.Now == ScenePins.Mode.Pin, sketch = ScenePins.Now == ScenePins.Mode.Sketch;
@@ -4493,6 +4550,10 @@ namespace FlexLab.Live
                 new("Sketch", "Draw a path or area in the Scene", true, sketch,
                     () => ScenePins.Begin(sketch ? ScenePins.Mode.None : ScenePins.Mode.Sketch)),
                 null,
+                // the person's play, for the agent to replay (Hot.Replay / the `input` tool); the file is attached when it stops
+                global::Hot.Recording()
+                    ? new("Stop recording my input", "Attach what was recorded", true, true, () => { var f = global::Hot.StopRecording(); if (File.Exists(f)) AddFiles(new[] { f }); })
+                    : new("Record my input", EditorApplication.isPlaying ? "Keys and mouse, while you play" : "In Play", EditorApplication.isPlaying, false, () => global::Hot.RecordInput()),
                 new("File…", "Picture, document, model", true, false, () => { var f = EditorUtility.OpenFilePanel("Attach a file", "", ""); if (!string.IsNullOrEmpty(f)) AddFiles(new[] { f }); }),
                 new("Folder…", "A whole folder", true, false, () => { var f = EditorUtility.OpenFolderPanel("Attach a folder", "", ""); if (!string.IsNullOrEmpty(f)) AddFiles(new[] { f }); }),
             }));
@@ -4543,6 +4604,29 @@ namespace FlexLab.Live
             LiveAgent.Ask(Chat, t, attach.Concat(ScenePins.Marks.Select(ScenePins.Ref)).ToList()); input = ""; attach.Clear(); stick = true;
             ScenePins.Clear();   // the marks went with this message (its tiles); the next pin goes on from their numbers
             GUI.FocusControl(null); focusInput = true;   // so the field picks up the empty text
+        }
+
+        /// The draft and its attachments as a parcel for the person's outside agent (AgentInbox); the line for its chat goes to the clipboard.
+        // ↗: the draft and its attachments copied for any agent's chat, or opened in FlexLab MCP
+        void ExternalMenu(Rect at)
+        {
+            var m = new GenericMenu();
+            m.AddItem(new GUIContent("Copy for my agent (paste in its chat)"), false, () => SendExternal(true));
+            m.AddItem(new GUIContent("Open in FlexLab MCP…"), false, () => SendExternal(false));
+            m.DropDown(at);
+        }
+
+        void SendExternal(bool now)
+        {
+            if (FlexDictation.Active) { dropDictation = true; FlexDictation.Stop(); }
+            var t = input.Trim(); if (t.Length == 0 && attach.Count == 0) return;
+            TypingHold.Release();
+            var items = attach.ToList();
+            input = ""; attach.Clear();
+            GUI.FocusControl(null); focusInput = true;
+            if (!now) { AgentSendWindow.Open(t, items); return; }
+            AgentInbox.Copy(t, items);
+            ShowNotification(new GUIContent("Copied — paste it in your agent's chat"), 4);
         }
 
         // ── no Claude Code ──

@@ -4,7 +4,7 @@ using System.Linq;
 using UnityEngine;
 
 /// Helper for agent checks (Library/FlexLabLive/run.cs): find objects, take a screenshot. Editor only.
-public static class Hot
+public static partial class Hot
 {
     /// First object of the type in the scene (inactive ones too).
     public static T Find<T>() where T : Object => Object.FindObjectsByType<T>(FindObjectsInactive.Include, FindObjectsSortMode.None).FirstOrDefault();

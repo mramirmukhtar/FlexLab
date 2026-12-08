@@ -87,6 +87,12 @@ works ("editing Health.cs", "checking in the game"), then the answer.
   guests see what the host saved. Setting: "Save to git after every Play".
 - Writing while it works is fine: the message waits ("queued") and goes right after, in the same conversation. A sound plays when
   it finishes while you're in another app.
+- **The same chat in the Claude app**: ↗ at the top of a chat (or "Open in Claude app" in its "…" menu) opens its conversation in
+  the Claude desktop app (Code tab), in this project's folder, under the chat's title. Go on there, then come back: what was said
+  there (messages, answers, steps in short) shows in the chat, and FlexLab AI remembers it. Take turns, not both at once: a message
+  written here while the conversation works in the app waits and goes when the app finishes. Conversations started in the Claude
+  app or a terminal for this project open here as chats too: window menu (⋮) → "Open conversation from Claude app or terminal".
+  The app has FlexLab's tools and rules only with FlexLab connected (Connect in FlexLab's settings; the button offers it).
 - New model versions show up on their own: the chips use Claude Code's aliases (always the newest of each family), the real
   version is checked for free on each Unity start and every 3 h; older versions stay under "More models".
 
@@ -220,6 +226,44 @@ away); new fields in a `struct`; `[Replicate]`/`[Reconcile]`; Unity/FishNet/.NET
 FlexLab AI passes [AGENT.md](AGENT.md) to Claude Code with every request by itself. For your own Claude Code, FlexLab writes it by itself into the project's `CLAUDE.local.md` (personal, kept out of git) and registers FlexLab's tools; for
 Codex copy it there by hand (the team's `CLAUDE.md`/`AGENTS.md` only if everyone uses FlexLab): the agent will know that in Play it's enough to save the file, how to change scene
 objects through the open editor (never the scene file as text), where to look for the result, and what applies only after Play.
+
+**Other agents.** FlexLab → Settings → "Use Unity from your other agents" → **Connect** registers FlexLab's tools with every agent installed
+on this computer: Claude Code (this project only), Claude Desktop's chat (`claude_desktop_config.json`), Cursor (`~/.cursor/mcp.json`) and Codex
+(`~/.codex/config.toml`). Each gets one entry named after the project (`flexlab-<project>-<n>`), so two Unity projects don't overwrite
+each other; nothing else in those files is touched, and each file is copied beside itself (`<file>.before-flexlab`, in your home folder) before FlexLab
+first writes it. Restart Claude Desktop (quit and open it) to see the tools. **Disconnect** removes all these entries. The address carries a secret
+token: it stays in your home folder and `Library/` (never in git or in logs). Any agent also gets the core rules with the tools themselves
+(the MCP server's instructions); `help {topic:"rules"}` gives all of them.
+
+Outside FlexLab AI's window (your own Claude Code, Claude Desktop, Cursor connected to FlexLab's address from `Library/FlexLabLive/mcp.json`)
+the agent also gets what the window hands FlexLab AI: `context` (what happened in Unity since its last call, the selection), `pins`
+(Scene view marks), `recorder` (the flight recorder's last 20 s: frames as pictures, movement, console, your Replay marks) and `inbox`
+(parcels from Unity). To hand it one: **FlexLab → FlexLab MCP** or **Cmd/Ctrl+Alt+S** (rebind in Edit → Shortcuts → FlexLab; also in
+FlexLab AI's window menu). A small window, docked beside FlexLab AI: write what to do, drop scene objects, components (by their Inspector
+header), assets or files on it, or press **+** (FlexLab AI's menu: selected objects, pins, a sketch, your recorded input, a file or
+folder); in Play **Replay** catches the last 20 s and its Send puts the clip in the message; **Copy**
+(Cmd/Ctrl+Enter) and paste it in your agent's chat. What is copied is your text plus a line per attachment and where to find it: files
+and pictures open by their path, the `inbox` tool gives the rest (pictures, components' fields). FlexLab AI's **↗** button next to the
+mic copies its draft the same way. (The earlier version that wrote straight into Claude Code chats and showed their talk is kept on the
+branch `mcp-chat-window`.) A small FlexLab process holds the tools' address while the editor
+runs, so every agent's tool calls wait through compiles and Play entry instead of failing (up to 10 minutes; read-only calls cut by a
+reload are sent again).
+
+More for every agent: `dialog` reads an open Unity dialog and presses a button only when told which (macOS and Windows; other tools keep answering
+while a dialog is open), `input` replays the play you recorded (FlexLab AI window → + → **Record my input**, in Play) at 0.25–4x,
+`video` records an mp4 of the Game view (up to 300 s, needs ffmpeg) into `Library/FlexLabLive/video`, `Hot.UiShot()` / `Hot.UiClick` /
+`Hot.UiDrag` see and use the game's uGUI like a pointer, and `pins` lets the agent place its own violet marks in the Scene view.
+An outside agent's turn (its calls less than 90 s apart, and the files it edits between them) is recorded: `changes` lists it, and
+FlexLab AI window menu → **Rewind outside agent's last turn…** takes it back after showing the files (edits you made during that turn are listed too).
+For an agent with a small context (Cursor, Codex) FlexLab settings → **Tool lists…** gives it two tools instead of all: `tools` (names, then one in full) and `call`.
+
+**Your project's own tools.** Mark a `public static` method in an editor script with `[FlexLabTool("what it does and returns")]`:
+it becomes a tool for FlexLab AI and every connected agent, its parameters the arguments (`[Description("…")]` explains one; a GameObject
+is passed as a hierarchy path), its scene edits one Undo step. A Markdown file with the script's name beside it is the tool's `help` page.
+```csharp
+[FlexLabTool("Spawns enemies around a point; returns their paths")]
+public static string SpawnEnemies([Description("how many")] int count, Vector3 at = default) { … }
+```
 
 ## Windows
 - The first time the host presses "Open a room (I'm the host)", Windows asks about the firewall — allow Unity (port 7810, private network).

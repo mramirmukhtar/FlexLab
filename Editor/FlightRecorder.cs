@@ -50,6 +50,11 @@ namespace FlexLab.Live
             }
         }
         static List<Frame> caught;
+        /// When the last clip was caught (its file's time), or MinValue.
+        public static DateTime ClipTime
+        {
+            get { try { var f = Path.Combine(ClipDir, "clip.json"); return SessionState.GetBool(ClipKey, false) && File.Exists(f) ? File.GetLastWriteTime(f) : DateTime.MinValue; } catch { return DateTime.MinValue; } }
+        }
         const string ClipKey = "FlexLab.Live.ReplayClip";
         static string ClipDir => Path.Combine("Library", "FlexLabLive", "replay-clip");
         /// On by default; off in FlexLab → Advanced (nothing is captured then, the Clip button doesn't show).
@@ -212,7 +217,7 @@ namespace FlexLab.Live
 
         static FieldInfo gameTex; static Type gameViewType; static UnityEngine.Object gameView;
         /// What the Game view shows (camera and UI), or null when there's no Game view to read.
-        static RenderTexture GameViewTexture()
+        internal static RenderTexture GameViewTexture()
         {
             gameViewType ??= typeof(EditorWindow).Assembly.GetType("UnityEditor.GameView");
             if (gameViewType == null) return null;

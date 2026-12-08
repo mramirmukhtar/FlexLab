@@ -100,7 +100,7 @@ namespace FlexLab.Live
 
         static AgentMcp()
         {
-            EditorApplication.update += () => { while (onMain.TryDequeue(out var a)) try { a(); } catch (Exception e) { Debug.LogException(e); } };
+            EditorApplication.update += Pump;
             // a `play` call waiting for Play keeps its request's socket over the reload (before the server closes it)
             AssemblyReloadEvents.beforeAssemblyReload += () =>
             {
@@ -130,38 +130,62 @@ namespace FlexLab.Live
             // one address per project, kept in Library/FlexLabLive (FlexConnect): the person's own Claude Code can keep it registered
             var (saved, ports) = FlexConnect.Address();
             token = saved;
-            foreach (var p in ports)
-            {
-                try { var h = new HttpListener(); h.Prefixes.Add($"http://127.0.0.1:{p}/"); h.Start(); http = h; port = p; SessionState.SetInt(PortKey, p); break; }
-                catch { }
-            }
-            if (http != null) { FlexConnect.Started(port, token); Listen(http); }
+            // FlexLab's front holds the public address over script reloads (every agent's calls wait through a compile); the server
+            // here listens behind it. Without one, the server takes the public address itself.
+            int front = McpRelay.Front(ports, Listen, Stop);
+            if (front > 0) port = front;
+            else foreach (var p in ports) if (Listen(p)) { port = p; break; }
+            if (http != null) { SessionState.SetInt(PortKey, port); FlexConnect.Started(port, token); Listen(http); }
+            else port = 0;
         }
+
+        static bool Listen(int p)
+        {
+            try { var h = new HttpListener(); h.Prefixes.Add($"http://127.0.0.1:{p}/"); h.Start(); http = h; return true; }
+            catch { return false; }
+        }
+
+        // tool calls' main-thread steps, a few milliseconds' worth per editor frame: many calls at once never stall typing in Unity
+        static readonly System.Diagnostics.Stopwatch frame = new();
+        static void Pump()
+        {
+            frame.Restart();
+            while (frame.ElapsedMilliseconds < 8 && onMain.TryDequeue(out var a))
+                try { a(); } catch (Exception e) { Debug.LogException(e); }
+        }
+        /// One step longer than this held Unity's editor (no typing, no redraw): it says so in the console, with the tool.
+        const int SlowMs = 250;
 
         static void Stop() { try { http?.Close(); } catch { } http = null; port = 0; }
 
         // tool calls not answered yet; whoever takes one out of here answers it (the call itself, or the script reload)
-        class Open { public JToken id; public string name; public volatile bool started; }
+        class Open { public JToken id; public string name; public volatile bool started, reads; }
         static readonly ConcurrentDictionary<HttpListenerContext, Open> open = new();
         static volatile bool closing;
         static readonly string Boot = Guid.NewGuid().ToString("N");   // a new one after every script reload
         /// Its socket goes over the reload (AgentPlay.Carried.Take): the reload must not answer it.
         internal static void Carried(HttpListenerContext c) => open.TryRemove(c, out _);
 
-        // before a script reload closes the server: a call that never began gets 503 (the relay sends it again after the reload,
-        // so it runs once); one cut part-way says so — never run twice. Quick calls whose work is done get a moment to answer.
+        // before a script reload closes the server: a call that never began, or only reads, gets 503 (the front or relay sends it
+        // again after the reload, so a change runs once); one cut part-way says so — never run twice. Calls already under way get
+        // up to 3 s to finish first: their next main-thread steps run here (calls not begun don't start now).
         static void AnswerOpen()
         {
             static bool Waits(string n) => n == "run" || n == "pausepoint" || n == AgentPermission.Tool;
-            var until = DateTime.UtcNow.AddSeconds(1.5);
-            while (open.Values.Any(o => o.started && !Waits(o.name)) && DateTime.UtcNow < until) System.Threading.Thread.Sleep(2);
+            var until = DateTime.UtcNow.AddSeconds(3);
+            while (open.Values.Any(o => o.started && !o.reads && !Waits(o.name)) && DateTime.UtcNow < until)
+            {
+                while (onMain.TryDequeue(out var a)) try { a(); } catch (Exception e) { Debug.LogException(e); }
+                System.Threading.Thread.Sleep(2);
+            }
             foreach (var kv in open.ToArray())
                 if (open.TryRemove(kv.Key, out var o))
                     try
                     {
                         var c = kv.Key;
                         var reply = new JObject { ["jsonrpc"] = "2.0", ["id"] = o.id };
-                        if (!o.started) { c.Response.StatusCode = 503; reply["error"] = new JObject { ["code"] = -32000, ["message"] = "Unity is reloading scripts — call again in a few seconds" }; }
+                        // not begun, or only reading (safe to run twice): 503, and the front or relay sends it again to the new server
+                        if (!o.started || o.reads || Array.IndexOf(ReadOnly, o.name) >= 0 || o.name is "pins" or "recorder") { c.Response.StatusCode = 503; reply["error"] = new JObject { ["code"] = -32000, ["message"] = "Unity is reloading scripts — call again in a few seconds" }; }
                         else reply["result"] = Text($"Unity reloaded scripts while `{o.name}` was running, so it was cut off. What it had already changed stays: look before calling it again.", true);
                         var b = Encoding.UTF8.GetBytes(reply.ToString(Newtonsoft.Json.Formatting.None));
                         c.Response.ContentType = "application/json"; c.Response.ContentLength64 = b.Length;
@@ -175,7 +199,7 @@ namespace FlexLab.Live
             while (h.IsListening)
             {
                 HttpListenerContext c;
-                try { c = await h.GetContextAsync(); } catch { return; }
+                try { c = await h.GetContextAsync().ConfigureAwait(false); } catch { return; }   // off the main thread: requests still come in while a modal dialog holds it
                 _ = Task.Run(() => Serve(c));
             }
         }
@@ -192,7 +216,11 @@ namespace FlexLab.Live
                 if (c.Request.HttpMethod != "POST") { c.Response.StatusCode = 405; c.Response.Close(); return; }   // no server-sent stream
                 string body;
                 using (var r = new StreamReader(c.Request.InputStream, Encoding.UTF8)) body = await r.ReadToEndAsync();
-                var req = JObject.Parse(body);
+                if (JToken.Parse(body) is not JObject req)
+                {   // a JSON-RPC batch: MCP's HTTP transport doesn't use them
+                    var no = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"batches aren't supported: one request per POST\"}}");
+                    c.Response.StatusCode = 400; c.Response.ContentType = "application/json"; await c.Response.OutputStream.WriteAsync(no, 0, no.Length); c.Response.Close(); return;
+                }
                 var id = req["id"];
                 if (id == null) { c.Response.StatusCode = 202; c.Response.Close(); return; }   // a notification
                 var method = (string)req["method"];
@@ -204,14 +232,9 @@ namespace FlexLab.Live
                 }
                 JToken result = method switch
                 {
-                    "initialize" => new JObject
-                    {
-                        ["protocolVersion"] = (string)req["params"]?["protocolVersion"] ?? "2025-03-26",
-                        ["capabilities"] = new JObject { ["tools"] = new JObject() },
-                        ["serverInfo"] = new JObject { ["name"] = "flexlab", ["version"] = "1" },
-                    },
-                    "tools/list" => new JObject { ["tools"] = Tools() },
-                    "tools/call" => await CountedSafe((string)req["params"]?["name"], req["params"]?["arguments"] as JObject ?? new JObject()),
+                    "initialize" => Initialize(req, External(c)),
+                    "tools/list" => new JObject { ["tools"] = Compact(c) ? CompactTools() : ToolsFor(External(c)) },
+                    "tools/call" => await CallCompactOr(c, (string)req["params"]?["name"], req["params"]?["arguments"] as JObject ?? new JObject()),
                     "ping" => new JObject(),
                     _ => null,
                 };
@@ -301,6 +324,18 @@ namespace FlexLab.Live
             System.Threading.Interlocked.Increment(ref calls);
             try
             {
+                // Unity's own modal dialog: read and answered from this thread (the main thread is the one waiting in it)
+                if (name == "dialog") { var (dt, de) = await Task.Run(() => AgentDialog.Call(a)); return Text(dt, de); }
+                if (name != AgentPermission.Tool && await Stuck() is string stuck) return Text(stuck, true);
+                // an outside agent's turn: what its calls and its own file edits change is recorded for Rewind (AgentTurns)
+                bool turn = External(request.Value.c) && name != "changes" && name != "video" && !(name == "input" && (string)a["action"] != "replay");
+                bool reads = name is "help" or "api" or "inspect" or "context" or "pins" or "recorder" or "inbox" or "pausepoint" || await Main(() => ProjectTools.IsReadOnly(name), mark: false);
+                if (reads && request.Value.c is HttpListenerContext rc0 && open.TryGetValue(rc0, out var oc)) oc.reads = true;   // safe to send again after a reload
+                // bookkeeping, not the call's work: a reload now still sends the call again
+                if (turn && reads) { await Main(() => { AgentTurns.Touch(); return true; }, mark: false); turn = false; }
+                if (turn) await Main(() => AgentTurns.Begin(), mark: false);
+                try
+                {
                 string note = null;
                 if (name == "run")
                 {
@@ -310,8 +345,27 @@ namespace FlexLab.Live
                 }
                 var res = await Call(name, a);
                 return note != null ? AgentCompile.WithNote(res, note) : res;
+                }
+                finally { if (turn) await Main(() => { AgentTurns.End(); return true; }); }
             }
             finally { System.Threading.Interlocked.Decrement(ref calls); }
+        }
+
+        /// Unity's main thread stuck (a modal dialog, a long import): say so instead of hanging. A dialog FlexLab can read is told
+        /// after 3 s, with its text and buttons; anything else after 20 s. Null when the main thread answers.
+        static async Task<string> Stuck()
+        {
+            var alive = Main(() => true, mark: false);
+            if (await Task.WhenAny(alive, Task.Delay(3000)) == alive) return null;
+            for (int waited = 3; waited < 20; waited++)
+            {
+                if (await Task.Run(AgentDialog.Peek) is string dialog)
+                    return dialog + "\n\nUnity waits in this dialog, so nothing else runs until it's answered. If you know the person's answer: " +
+                        "dialog {press:\"<button>\"}, then call again. Otherwise ask them to answer it in the Unity window.";
+                if (await Task.WhenAny(alive, Task.Delay(1000)) == alive) return null;
+            }
+            return "Unity's editor hasn't answered for 20 s — a dialog may be open in Unity" + (AgentDialog.Supported ? " that FlexLab can't read" : "") +
+                ", or a long import or compile is running. Ask the person to look at the Unity window (close the dialog), then call again.";
         }
 
         // run {patch:[{old,new}]}: text replacements on the last run's code (or the check kept as `name`), then that runs
@@ -602,6 +656,154 @@ namespace FlexLab.Live
             c.Response.Close();
         }
 
+        static JObject Initialize(JObject req, bool external)
+        {
+            var o = new JObject
+            {
+                ["protocolVersion"] = (string)req["params"]?["protocolVersion"] ?? "2025-03-26",
+                ["capabilities"] = new JObject { ["tools"] = new JObject() },
+                ["serverInfo"] = new JObject { ["name"] = "flexlab", ["version"] = "1" },
+            };
+            // an agent outside FlexLab AI gets the core rules here, whatever its client (FlexLab AI's chats get them in each request)
+            if (external) o["instructions"] = AgentHelp.Instructions();
+            return o;
+        }
+
+        /// A caller outside FlexLab AI: the person's own Claude Code, Claude Desktop, Cursor… — its address has no `?chat=` (FlexLab AI's
+        /// chats get one each, AgentPermission.Entry).
+        // ── compact mode (`?compact=1` in the address): two tools instead of the whole list, for agents with a small context ──
+        // (Cursor, Codex: each tool's description fills their context on every turn). `tools` lists the names, `call` runs one.
+        static bool Compact(HttpListenerContext c) => c?.Request.QueryString["compact"] == "1";
+
+        static JArray CompactTools() => new JArray
+        {
+            new JObject
+            {
+                ["name"] = "tools",
+                ["description"] = "FlexLab's tools for the open Unity project, in short: their names and what each does. `tools {name:\"run\"}` gives one tool's " +
+                    "whole description and its arguments. Start with `tools {name:\"help\"}`. Call a tool with `call`.",
+                ["inputSchema"] = new JObject { ["type"] = "object", ["properties"] = new JObject { ["name"] = new JObject { ["type"] = "string", ["description"] = "one tool, in full" } } },
+                ["annotations"] = new JObject { ["readOnlyHint"] = true },
+            },
+            new JObject
+            {
+                ["name"] = "call",
+                ["description"] = "Call one of FlexLab's tools (the list: `tools`): {name:\"run\", arguments:{code:\"...\"}}.",
+                ["inputSchema"] = new JObject
+                {
+                    ["type"] = "object", ["required"] = new JArray("name"),
+                    ["properties"] = new JObject { ["name"] = new JObject { ["type"] = "string" }, ["arguments"] = new JObject { ["type"] = "object" } },
+                },
+            },
+        };
+
+        static async Task<JToken> CallCompactOr(HttpListenerContext c, string name, JObject a)
+        {
+            if (!Compact(c) || (name != "tools" && name != "call")) return Hidden(External(c), name) ? NoTool(name) : await CountedSafe(name, a);
+            if (name == "call") { var inner = (string)a["name"]; return Hidden(External(c), inner) ? NoTool(inner) : await CountedSafe(inner, a["arguments"] as JObject ?? new JObject()); }
+            var all = ToolsFor(External(c));
+            if ((string)a["name"] is string one && one.Length > 0)
+                return all.FirstOrDefault(t => (string)t["name"] == one) is JToken t
+                    ? Text($"{one}: {t["description"]}\narguments: {t["inputSchema"].ToString(Newtonsoft.Json.Formatting.None)}", false)
+                    : Text($"no tool {one} — `tools` lists them", true);
+            return Text(string.Join("\n", all.Select(t => $"{t["name"]} — {Short((string)t["description"])}"))
+                + "\n\nOne in full: tools {name}. Run one: call {name, arguments}.", false);
+        }
+
+        /// A description's first sentence (a ". " or ": " outside brackets), at most ~160 characters.
+        static string Short(string d)
+        {
+            d = System.Text.RegularExpressions.Regex.Replace(d, @"^\(this project's own tool, [^)]*\) ", "(project's own) ");
+            d = System.Text.RegularExpressions.Regex.Replace(d, @"\s*More: help \{.*$", "");
+            int depth = 0;
+            for (int i = 0; i < d.Length - 1 && i < 160; i++)
+            {
+                if (d[i] == '(' || d[i] == '[') depth++; else if (d[i] == ')' || d[i] == ']') depth--;
+                else if (depth == 0 && i > 15 && (d[i] == '.' || d[i] == ':') && d[i + 1] == ' ') return d.Substring(0, i);
+            }
+            return d.Length > 160 ? d.Substring(0, 160) + "…" : d.TrimEnd('.');
+        }
+
+        /// Tools a caller doesn't have (ToolsFor leaves them out of its list): FlexLab AI's own for an outside agent, the outside turn's `changes` for a chat.
+        static bool Hidden(bool external, string name) => external ? name is "tasks" or "chats" or "message" || name == AgentPermission.Tool : name == "changes";
+        static JObject NoTool(string name) => Text($"no tool {name} here", true);
+
+        static bool External(HttpListenerContext c) => c?.Request.QueryString.AllKeys.Contains("chat") != true;
+
+        /// FlexLab AI's chats: their own tools (task list, sub-chats, the permission card). An outside agent: without those, with what the
+        /// chats get in each request by themselves (context, pins) and what the window hands them (recorder, inbox).
+        static JArray ToolsFor(bool external)
+        {
+            var all = Tools();
+            all.Add(Tool("dialog", AgentDialog.Description, AgentDialog.Props));
+            all.Add(Tool("video", "An mp4 video of the Game view (with UI) — when the person wants to see or share how something moves, or a bug that a few " +
+                "screenshots don't show. `start` (seconds: up to 300, default 300), do the check (`run`, `input` replay) or let the person play, `stop` → the file " +
+                "in Library/FlexLabLive/video (give the person its path). Needs ffmpeg on the machine; it says so if there's none. Not for your own checks: " +
+                "screenshots and `recorder` frames are cheaper to look at.",
+                new JObject
+                {
+                    ["action"] = new JObject { ["type"] = "string", ["enum"] = new JArray("start", "stop", "status") },
+                    ["seconds"] = new JObject { ["type"] = "number", ["description"] = "start: stop by itself after this many seconds (max 300)" },
+                }));
+            all.Add(Tool("input", "The person's recorded play — keys held, mouse movement and buttons, frame by frame (they record it in Play: FlexLab AI window → + → " +
+                "Record my input). `list` (default): the recordings with length, scene and keys used. `replay` plays one back in the game (enters Play if needed) at " +
+                "`speed` 0.25–4 and answers like `run` with the state after it and its screenshots — to reproduce what they did (\"I jumped here and fell through\") " +
+                "or to re-check a fix with their exact input. In a `run` check: yield return Hot.Replay(\"name\", 2); then check what you need.",
+                new JObject
+                {
+                    ["action"] = new JObject { ["type"] = "string", ["enum"] = new JArray("list", "replay"), ["description"] = "list (default) or replay" },
+                    ["name"] = new JObject { ["type"] = "string", ["description"] = "the recording (replay)" },
+                    ["speed"] = new JObject { ["type"] = "number", ["description"] = "0.25–4, default 1" },
+                    ["then"] = new JObject { ["type"] = "string", ["description"] = "C# lines run right after the replay ends, in the same check (e.g. return Hot.Find(\"Player\").transform.position;)" },
+                }));
+            try { foreach (var t in ProjectTools.List()) all.Add(t); }   // the project's own [FlexLabTool] methods, for every agent
+            catch (Exception e) { Debug.LogWarning("[flexlab] project tools: " + e.Message); }
+            if (!external) return all;
+            foreach (var t in all.Where(t => (string)t["name"] is "tasks" or "chats" or "message" || (string)t["name"] == AgentPermission.Tool).ToList()) t.Remove();
+            foreach (var t in ExternalTools()) all.Add(t);
+            return all;
+        }
+
+        static JObject[] ExternalTools() => new[]
+        {
+            Tool("changes", "What your last turn changed in the project, file by file (your `run` calls, the project's tools, and the files you edited yourself " +
+                "between calls — a turn ends after 90 s without calls): to check what you touched, or to tell the person. `rewind: true` puts them all back " +
+                "(files merged when the person edited them since) — only when the person asks you to undo your work, and after showing them the list: files " +
+                "the person edited during your turn are in it too (FlexLab can't tell their edits from yours there). The person can do it too: FlexLab AI " +
+                "window menu → Rewind outside agent's last turn.",
+                new JObject { ["rewind"] = new JObject { ["type"] = "boolean", ["description"] = "put the files back (only when the person asked)" } }),
+            Tool("context", "What happened in Unity since your last `context` call: new Console errors from the project's scripts, the person entering or " +
+                "leaving Play, objects they added, moved, deleted or edited in the scene (not by your runs), with paths and positions — and what is selected " +
+                "now (\"this\", \"these\" in their words) with its components and values, or the prefab open in Prefab Mode; whether Unity is in Play, the " +
+                "scene, waiting Scene marks, parcels and a caught Replay clip. Call it at the start of each request the person makes about the game.",
+                new JObject()),
+            Tool("pins", "The marks the person placed in the Scene view (\"put it HERE\", \"a path like THIS\", \"fill THIS area\"): each with its number, kind " +
+                "(pin, path, area), its name if they gave one, world coordinates (a path or area: up to 12 points along it and its length) and the object it sits on. " +
+                "`action:\"clear\"` removes all, or one with `n`. Your own marks for the person (\"here\", \"this way\"): `action:\"add\"` puts a numbered violet " +
+                "mark (A1, A2…) with a caption in the Scene view and turns the view to it; the list shows them too.",
+                new JObject
+                {
+                    ["action"] = new JObject { ["type"] = "string", ["enum"] = new JArray("list", "add", "clear"), ["description"] = "list (default), add (your mark) or clear" },
+                    ["n"] = new JObject { ["type"] = new JArray("integer", "string"), ["description"] = "with clear: the person's mark number (\"pin 2\" → 2) or yours (\"A2\"); all the person's when left out" },
+                    ["mine"] = new JObject { ["type"] = "boolean", ["description"] = "with clear: all your marks (the person's stay)" },
+                    ["at"] = new JObject { ["type"] = "array", ["items"] = new JObject { ["type"] = "number" }, ["description"] = "with add: [x,y,z] world point" },
+                    ["points"] = new JObject { ["type"] = "array", ["items"] = new JObject { ["type"] = "array", ["items"] = new JObject { ["type"] = "number" } }, ["description"] = "with add: [[x,y,z],…] — a line (a route, an edge)" },
+                    ["object"] = new JObject { ["type"] = "string", ["description"] = "with add: a hierarchy path — the mark goes on top of it" },
+                    ["label"] = new JObject { ["type"] = "string", ["description"] = "with add: the caption the person reads beside it, short" },
+                    ["look"] = new JObject { ["type"] = "boolean", ["description"] = "with add: turn the Scene view to it (default true)" },
+                }),
+            Tool("recorder", "The flight recorder (always on in Play: the last 20 s of the Game view, 10 frames a second, with the state of the moving things). " +
+                "Without arguments: the last caught clip — its frames as sheets (images, in order: left to right, top to bottom), how the fastest things on screen " +
+                "(or the ones under the person's paint) moved, the console, and the person's Replay marks if they made any (time ranges, \"what\'s wrong\", red paint, " +
+                "a crop of the paint). `action:\"clip\"`: catch the last 20 s right now (like the Clip button: the game pauses, Replay opens), then the same answer.",
+                new JObject { ["action"] = new JObject { ["type"] = "string", ["enum"] = new JArray("clip"), ["description"] = "clip: catch the last 20 s now" } }),
+            Tool("inbox", "Parcels the person sent you from Unity (FlexLab → FlexLab MCP, or the FlexLab AI window's ↗): what to do in their words, and what they " +
+                "attached — scene objects with their components and values, components with their fields, assets with their real setup, Scene marks, files, " +
+                "pictures and screenshots (as images), Replay clips. Gives the new ones and marks them taken; `again:true` — the last one again. When the person " +
+                "says \"pick up my FlexLab parcel\", call it.",
+                new JObject { ["again"] = new JObject { ["type"] = "boolean", ["description"] = "the last parcel again, even if taken" } }),
+        };
+
         static JArray Tools() => new JArray
         {
             new JObject
@@ -750,7 +952,7 @@ namespace FlexLab.Live
             return null;
         }
 
-        static readonly string[] ReadOnly = { "api", "inspect", "help" };
+        static readonly string[] ReadOnly = { "api", "inspect", "help" };   // `dialog` may press a button: not read-only
         static JObject Tool(string name, string description, JObject properties) => new JObject
         {
             ["name"] = name,
@@ -763,11 +965,6 @@ namespace FlexLab.Live
         static async Task<JObject> Call(string name, JObject a)
         {
             if (name == AgentPermission.Tool) { var (pc, pid) = request.Value; return await AgentPermission.Request(a, pc, pid); }
-            // Unity's main thread stuck (a modal dialog, a long import): say so instead of hanging
-            var alive = Main(() => true, mark: false);
-            if (await Task.WhenAny(alive, Task.Delay(20000)) != alive)
-                return Text("Unity's editor hasn't answered for 20 s — a dialog may be open in Unity, or a long import or compile is running. " +
-                    "Ask the person to look at the Unity window (close the dialog), then call again.", true);
             if (name == "pausepoint") { var (ppText, ppError) = await AgentProbePoint.Run(a); return Text(ppText, ppError); }
             if (name == "api" && a["usages"] is JArray uq && uq.Count > 0)
             {
@@ -775,11 +972,28 @@ namespace FlexLab.Live
                 if (a["types"] == null) return Text(found, false);
                 return Text(found + "\n\n" + await Main(() => AgentApi.Run(a)), false);
             }
+            if (Array.IndexOf(AgentExternal.Names, name) >= 0) return await Main(() => AgentExternal.Call(name, a));
+            if (await Main(() => ProjectTools.Has(name), mark: false)) { var (pt, pe) = await Main(() => ProjectTools.Call(name, a)); return Text(pt, pe); }
             if (Query(name) is Func<JObject, string> query) return Text(await Main(() => { try { return query(a); } catch (Exception e) { return $"{name} failed: {e.GetType().Name}: {e.Message}"; } }), false);
             if (name == "chats" || name == "message")
             {   // they need the caller's chat
                 var from = request.Value.c?.Request.QueryString["chat"];
                 return Text(await Main(() => name == "chats" ? LiveAgent.OpenChats(from, (string)a["plan"], a["chats"] as JArray) : LiveAgent.Message(from, (string)a["to"], (string)a["text"])), false);
+            }
+            if (name == "changes") { var (ct, ce) = await Main(() => AgentTurns.Changes((bool?)a["rewind"] == true)); return Text(ct, ce); }
+            if (name == "video")
+            {
+                var va = new AgentVideo.JObjectArgs { action = (string)a["action"], seconds = (float?)a["seconds"] ?? 0 };
+                var (vt, ve) = await Main(() => AgentVideo.Call(va));
+                return Text(vt, ve);
+            }
+            if (name == "input")
+            {
+                if ((string)a["action"] != "replay") return Text(await Main(() => { try { return global::Hot.Recordings(); } catch (Exception e) { return e.Message; } }), false);
+                var rn = ((string)a["name"] ?? "").Replace("\\", "").Replace("\"", "");
+                if (rn.Length == 0) return Text("replay needs `name` — `input` lists the recordings", true);
+                var speed = Mathf.Clamp((float?)a["speed"] ?? 1, 0.25f, 4f);
+                return await Call("run", new JObject { ["play"] = true, ["code"] = $"yield return Hot.Replay(\"{rn}\", {speed.ToString(System.Globalization.CultureInfo.InvariantCulture)}f);\nHot.Shot(\"after-replay\");\n{(string)a["then"]}" });
             }
             if (name != "run") return Text("no tool " + name, true);
             if ((bool?)a["recheck"] == true) return await Recheck((a["names"] as JArray)?.Select(x => (string)x).ToArray());
@@ -813,6 +1027,9 @@ namespace FlexLab.Live
                     "and say in your answer exactly what was removed or replaced; otherwise do it without deleting.", true);
             // outside Play: scripts just saved are compiled first (over a script reload, if one comes)
             var (c0, id0) = request.Value;
+            // who asked rides with the args: a run carried over a script reload (into Play, after a compile) has no request left
+            if (c0 != null) a["_outside"] = External(c0);
+            bool outside = (bool?)a["_outside"] == true;
             var (early, note) = await AgentCompile.BeforeRun(c0, id0, a);
             if (early != null) return early;
             // play:"restart" in Play: a fresh Play, then the check
@@ -835,13 +1052,17 @@ namespace FlexLab.Live
             await oneCheck.WaitAsync();
             // what the run changes in files and open scenes belongs to its request (RequestChanges, for Rewind)
             var chatId = c0?.Request.QueryString["chat"];
-            var scope = await Main(() => { var (rc, rq, rt) = LiveAgent.RequestOf(null, chatId); return RequestChanges.BeginRun(rq, rc, rt); });
+            var scope = await Main(() => { var (rc, rq, rt) = outside ? AgentTurns.Now : LiveAgent.RequestOf(null, chatId); return RequestChanges.BeginRun(rq, rc, rt); });
+            // one Ctrl+Z takes back all the scene edits of this call
+            // (a long check isn't collapsed: the person may have edited meanwhile, and one Ctrl+Z would take theirs too)
+            int undoGroup = await Main(() => { Undo.IncrementCurrentGroup(); Undo.SetCurrentGroupName("FlexLab: run"); return Undo.GetCurrentGroup(); });
+            var undoFrom = DateTime.UtcNow;
             JObject res = null; string busy = null;
             // a check (Hot.Expect rows) in Play starts from the savepoint by default: what earlier runs left (a moved player, a broken engine,
             // a crate on the car) doesn't fail it; fresh:false keeps that state on purpose
             bool fresh = (bool?)a["fresh"] ?? (code != null && System.Text.RegularExpressions.Regex.IsMatch(code, @"\bHot\.Expect\(") && await Main(() => EditorApplication.isPlaying));
             try { res = AgentCompile.WithNote(AgentCompile.WithNote(await RunCheck(code, fresh, (string)a["name"]), note), postponed); }
-            finally { if (scope != null) busy = await Main(() => RequestChanges.EndRun(scope)); oneCheck.Release(); }
+            finally { if ((DateTime.UtcNow - undoFrom).TotalSeconds < 10) await Main(() => { Undo.CollapseUndoOperations(undoGroup); return true; }); if (scope != null) busy = await Main(() => RequestChanges.EndRun(scope)); oneCheck.Release(); }
             return busy == null ? res : AgentCompile.WithNote(res, busy);
         }
 
@@ -861,7 +1082,7 @@ namespace FlexLab.Live
         }
 
         /// A tool call from the editor itself (a `run` carried over a script reload is run again here).
-        internal static Task<JObject> CallTool(string name, JObject args) => Call(name, args);
+        internal static async Task<JObject> CallTool(string name, JObject args) => await Stuck() is string stuck ? Text(stuck, true) : await Call(name, args);
         internal static Task<T> OnMain<T>(Func<T> f) => Main(f);
 
         // the HTTP request a tool call came in (`run {play}` answers it itself when scripts reload in between)
@@ -1061,23 +1282,27 @@ namespace FlexLab.Live
             var lines = text.Split('\n').Select(l => l.Trim()).ToList();
             var sheet = lines.Where(l => l.StartsWith("sheet: ")).Select(l => l.Substring(7).Split(" (")[0]).FirstOrDefault();
             var files = sheet != null ? new[] { sheet } : lines.Where(l => l.StartsWith("shot: ")).Select(l => l.Substring(6)).Take(3).ToArray();
-            return files.Where(File.Exists).Select(f =>
+            return files.Where(File.Exists).Select(f => Jpg64(f)).Where(x => x != null).ToArray();
+        }
+
+        /// A picture file as base64 JPG for an image block (main thread); smaller for the model: at most `max` wide. Null when unreadable.
+        internal static string Jpg64(string f, int max = 1280)
+        {
+            var t = new Texture2D(2, 2);
+            try
             {
-                var t = new Texture2D(2, 2);
-                try
+                if (!t.LoadImage(File.ReadAllBytes(f))) return null;
+                if (t.width > max)
                 {
-                    if (!t.LoadImage(File.ReadAllBytes(f))) return null;
-                    if (t.width > 1280)
-                    {   // smaller for the model: the same picture at most 1280 wide
-                        int w = 1280, h = Mathf.RoundToInt(t.height * 1280f / t.width);
-                        var rt = RenderTexture.GetTemporary(w, h); Graphics.Blit(t, rt); var was = RenderTexture.active; RenderTexture.active = rt;
-                        var s = new Texture2D(w, h, TextureFormat.RGB24, false); s.ReadPixels(new Rect(0, 0, w, h), 0, 0); s.Apply();
-                        RenderTexture.active = was; RenderTexture.ReleaseTemporary(rt); UnityEngine.Object.DestroyImmediate(t); t = s;
-                    }
-                    return Convert.ToBase64String(t.EncodeToJPG(85));
+                    int w = max, h = Mathf.RoundToInt(t.height * (float)max / t.width);
+                    var rt = RenderTexture.GetTemporary(w, h); Graphics.Blit(t, rt); var was = RenderTexture.active; RenderTexture.active = rt;
+                    var s = new Texture2D(w, h, TextureFormat.RGB24, false); s.ReadPixels(new Rect(0, 0, w, h), 0, 0); s.Apply();
+                    RenderTexture.active = was; RenderTexture.ReleaseTemporary(rt); UnityEngine.Object.DestroyImmediate(t); t = s;
                 }
-                finally { UnityEngine.Object.DestroyImmediate(t); }
-            }).Where(x => x != null).ToArray();
+                return Convert.ToBase64String(t.EncodeToJPG(85));
+            }
+            catch { return null; }
+            finally { UnityEngine.Object.DestroyImmediate(t); }
         }
 
         // saved code still being applied (in Play) or compiled (outside it): wait until it is, up to `seconds`; null on timeout
@@ -1117,8 +1342,16 @@ namespace FlexLab.Live
         {
             var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
             // the call's work begins with its first main-thread job: from then on a reload says "cut off" instead of sending it again
-            var o = mark && request.Value.c is HttpListenerContext rc && open.TryGetValue(rc, out var x) ? x : null;
-            onMain.Enqueue(() => { if (o != null) o.started = true; try { tcs.SetResult(f()); } catch (Exception e) { tcs.SetException(e); } });
+            var o = request.Value.c is HttpListenerContext rc && open.TryGetValue(rc, out var x) ? x : null;
+            onMain.Enqueue(() =>
+            {
+                if (closing && mark && o != null && !o.started) return;   // a reload is under way: a call not begun waits for its 503 and is sent again
+                if (mark && o != null) o.started = true;
+                var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                try { tcs.SetResult(f()); } catch (Exception e) { tcs.SetException(e); }
+                var ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000 / System.Diagnostics.Stopwatch.Frequency;
+                if (ms > SlowMs && o != null) Debug.Log($"[flexlab] the `{o.name}` call held Unity for {ms} ms");
+            });
             return tcs.Task;
         }
     }

@@ -291,7 +291,7 @@ namespace FlexLab.Live
         {
             int n = marks.Count;
             var send = new Rect(r.xMax - 160, r.y, 160, r.height);
-            if (Pill(send, n > 1 ? $"Send {n} to chat" : "Send to chat", true, null)) Send();
+            if (Pill(send, ForMcp ? "Add to FlexLab MCP" : n > 1 ? $"Send {n} to chat" : "Send to chat", true, null)) Send();
             var box = new Rect(r.x, r.y, send.x - 8 - r.x, r.height);
             if (Sel is not Mark m)
             {
@@ -505,8 +505,34 @@ namespace FlexLab.Live
             return cols;
         }
 
+        /// Opened from FlexLab MCP's window: its Send goes there (into the message to copy), not into FlexLab AI.
+        public static bool ForMcp;
         void Send()
         {
+            var (files, draft, _) = Pack();
+            if (ForMcp) { ForMcp = false; AgentSendWindow.Open(draft, files); return; }
+            LiveAgentWindow.Hand(files, draft);
+        }
+
+        /// The last caught clip as Send would make it — for an outside agent (`recorder`): the open Replay window's marks if it shows
+        /// that clip, else the whole clip unmarked. Files (replay.md first, then the pictures), the person's words, whether they marked anything.
+        public static (List<string> files, string draft, bool marked) Latest()
+        {
+            var caught = FlightRecorder.Caught;
+            if (caught == null || caught.Count == 0) return (null, null, false);
+            var open = Resources.FindObjectsOfTypeAll<ReplayWindow>().FirstOrDefault(w => w && w.frames == caught);
+            var w = open != null ? open : CreateInstance<ReplayWindow>();
+            try
+            {
+                if (open == null) { w.hideFlags = HideFlags.HideAndDontSave; w.Load(caught); }
+                return w.Pack();
+            }
+            finally { if (open == null) DestroyImmediate(w); }
+        }
+
+        (List<string> files, string draft, bool marked) Pack()
+        {
+            bool marked = marks.Any(m => m.strokes.Count > 0 || m.text.Trim().Length > 0 || m.a != 0 || m.b != frames.Count - 1);
             if (marks.Count == 0) marks.Add(new Mark { a = 0, b = frames.Count - 1 });   // nothing marked: the whole clip (say what's wrong in the chat)
             playing = false;
             var dir = Path.GetFullPath(Path.Combine("Library", "FlexLabLive", "replay", DateTime.Now.ToString("yyyyMMdd-HHmmss")));
@@ -578,7 +604,7 @@ namespace FlexLab.Live
             string When(Mark m) => m.a == 0 && m.b == frames.Count - 1 ? "" : $"({(m.a == m.b ? Ago(m.a) : Ago(m.a) + "–" + Ago(m.b))} s before the end) ";
             var draft = marks.Count == 1 ? marks[0].text.Trim()
                 : string.Join("\n", marks.Select((m, k) => $"{k + 1}. {When(m)}{m.text.Trim()}".TrimEnd()));
-            LiveAgentWindow.Hand(files, draft);
+            return (files, draft, marked);
         }
 
         // only the last few sends stay on disk (each holds its frames)

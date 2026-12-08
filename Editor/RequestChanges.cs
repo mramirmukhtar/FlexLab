@@ -174,7 +174,7 @@ namespace FlexLab.Live
         }
 
         // ── `run` calls ──
-        public sealed class RunScope { public long req; public string chat, before; public DateTime at; public Dictionary<string, string> scenes, scenesPre; }
+        public sealed class RunScope { public long req; public string chat, before; public DateTime at; public Dictionary<string, string> scenes, scenesPre; public bool acts = true; }
         const string RunRef = "refs/flexlab/agent-run";
 
         /// Before a `run` call of a request (main thread): a snapshot of the project and copies of the open scenes.
@@ -193,13 +193,22 @@ namespace FlexLab.Live
             catch (Exception e) { Debug.LogWarning("[flexlab] request changes: " + e.Message); return null; }
         }
 
+        /// Files on disk only, without counting what changes meanwhile as the agent's (the person may work too): an outside agent's
+        /// own edits between its calls (AgentTurns). `before` a snapshot taken now, or one kept over a script reload.
+        public static RunScope BeginFiles(long req, string chat, string title, string before = null, DateTime? at = null)
+        {
+            if (req == 0) return null;
+            try { Open(req, chat, title); return new RunScope { req = req, chat = chat, at = at ?? DateTime.UtcNow, acts = false, before = before ?? Autosave.Checkpoint(RunRef, "before an outside agent's step", scenes: false) }; }
+            catch (Exception e) { Debug.LogWarning("[flexlab] request changes: " + e.Message); return null; }
+        }
+
         /// After the call: what it changed — files on disk (snapshot against snapshot) and the open scenes in memory.
         /// Returns a note for the agent when it changed scene objects another working chat is editing (its scene changes are undone then).
         public static string EndRun(RunScope s)
         {
             if (s == null) return null;
             // Unity publishes scene changes a frame later: the run's own still count as the agent's then
-            EditorApplication.delayCall += () => EditorApplication.delayCall += () => AgentContext.AgentActs = Math.Max(0, AgentContext.AgentActs - 1);
+            if (s.acts) EditorApplication.delayCall += () => EditorApplication.delayCall += () => AgentContext.AgentActs = Math.Max(0, AgentContext.AgentActs - 1);
             if (Of(s.req) is not Log l) return null;
             string busy = null;
             try

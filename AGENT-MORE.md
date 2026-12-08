@@ -46,10 +46,18 @@ FlexLab AI gives one topic with the tool `mcp__flexlab__help {topic:"<name>"}`; 
   `Hot.Mouse(200, 0)` (turn the view), `yield return Hot.Click();` (`Hot.Click(1)` — right button); `Hot.LockCursor();` if the game needs a locked cursor. Then look at what the game did.
 - `Hot.Press`/`Hold`/`Release` take `LeftMouse`, `RightMouse`, `MiddleMouse`.
 - A `run` result in Play lists the input the game got and, per key FlexLab sent, which input actions it fired or that nothing visibly followed.
+- **The person's own play, replayed**: they record it in Play (FlexLab AI window → + → Record my input). `input` lists the recordings;
+  `input {action:"replay", name, speed}` (or `yield return Hot.Replay("name", 2);` in a check, speed 0.25–4) plays their exact keys and
+  mouse back — to reproduce what they did, or to re-check a fix with the same input.
 
 ## ui — the game's UI in checks
 - **The game's UI**: `Hot.UI()` lists the buttons/toggles shown now with their text and screen points; `Hot.ClickUI("Play")` clicks one
   by its text or name (runs what the click does).
+- `Hot.UiShot()` — the game view with every clickable uGUI element outlined and numbered, plus the list (path, text, type, screen rect):
+  to see which button is which before clicking, or a layout problem.
+- Like a pointer, through the EventSystem (the element's own handlers and the project's IPointer… scripts run): `yield return Hot.UiClick("Play");`,
+  `yield return Hot.UiLongPress("Fire", 1.5f);`, `yield return Hot.UiDrag("Volume", new Vector2(150, 0));` (by pixels) or
+  `Hot.UiDrag("Items/Sword", "Slots/Hand")` (onto another element: drop). An element under a cover isn't pressed — the cover is, as for a player.
 
 ## materials-assets — materials, shared assets, data, shaders
 - Material: `r.sharedMaterial` (never `r.material`). A material, ScriptableObject or prefab other scenes/prefabs use too (the scene
@@ -116,6 +124,14 @@ FlexLab AI gives one topic with the tool `mcp__flexlab__help {topic:"<name>"}`; 
 - Saving: in a room only the host can commit.
 
 ## tools — FlexLab AI's own MCP tools in detail
+- `dialog` — a Unity modal dialog that holds the editor ("Save changes?"): `{}` reads its title, text and buttons; `{press:"Don't Save"}`
+  presses one — only when you know the person's answer. A call made while one is open says so after 3 s with its text. macOS only for now.
+- `video {action:"start"|"stop", seconds?}` — an mp4 of the Game view (with UI, up to 300 s) for the person: start it in Play, stop → the file's path.
+  Needs ffmpeg. For your own checks screenshots and `recorder` are cheaper.
+- **This project's own tools**: a `public static` method in the project's editor code with `[FlexLabTool("what it does and returns")]` is a
+  tool for every agent (arguments from its parameters: numbers, bool, string, enums, Vector2/3, string[], GameObject as a hierarchy path;
+  `[Description]` on a parameter explains it). `SpawnTools.md` beside `SpawnTools.cs` is its `help {topic:"<tool>"}`. Its scene edits are
+  one Undo step. Make one when the person repeats the same multi-step action.
 - `mcp__flexlab__api` — a project class before using or extending it: `{types:["GunTool"]}` gives its base, members with signatures,
   docs and file:line, derived types and the scene objects that carry it (also classes changed or added in Play).
 - `mcp__flexlab__inspect` — how an object or asset is really set up: `{target:"Player/CameraPivot"}` or `{target:"Assets/…/X.mat"}`

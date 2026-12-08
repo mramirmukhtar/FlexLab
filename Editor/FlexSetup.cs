@@ -220,12 +220,31 @@ namespace FlexLab.Live
             li.busy = pollWhat == "login";
             yield return li;
 
-            var mc = R("connect"); mc.title = "Use Unity from your other Claude Code"; mc.required = false; mc.known = true;
-            mc.what = "Not needed for FlexLab AI. Lets Claude Code in VS Code, a terminal or the Claude app run checks in this project's Unity too.";
+            var mc = R("connect"); mc.title = "Use Unity from your other agents"; mc.required = false; mc.known = true;
+            mc.what = "Not needed for FlexLab AI. Lets Claude Code (VS Code, a terminal), Claude Desktop's chat, Cursor or Codex run checks in this project's Unity too.";
             mc.ok = FlexConnect.Connected; mc.busy = FlexConnect.Busy;
-            mc.detail = FlexConnect.Note.Length > 0 ? FlexConnect.Note : mc.ok ? "on: start Claude Code in this project's folder" : "off";
-            mc.button = !cc.ok ? null : mc.ok ? "Disconnect" : "Connect";
+            var clients = FlexClients.All();
+            var agents = "Claude Code " + (mc.ok && cc.ok ? "✓" : cc.ok ? "off" : "—") + " · " + FlexClients.Summary();
+            mc.detail = (FlexConnect.Note.Length > 0 ? FlexConnect.Note + "\n" : "") + agents;
+            mc.button = !cc.ok && !clients.Any(c => c.Installed) ? null : mc.ok ? "Disconnect" : "Connect";
             mc.click = mc.ok ? FlexConnect.Disconnect : FlexConnect.Connect;
+            // connected by itself (Claude Code only): the other installed agents join with one more button
+            var missing = clients.Where(c => c.Installed && !c.Has).Select(c => c.title).ToList();
+            if (mc.ok && missing.Count > 0) { mc.button2 = "Add " + string.Join(", ", missing); mc.click2 = () => FlexConnect.Connect(true); }
+            else if (mc.ok && clients.Any(c => c.Has))
+            {   // a short tool list per agent: two tools instead of all of them, for agents with a small context
+                mc.button2 = "Tool lists…";
+                mc.click2 = () =>
+                {
+                    var menu = new GenericMenu();
+                    foreach (var c in FlexClients.All().Where(c => c.Has))
+                    {
+                        var id = c.id; bool on = FlexClients.IsCompact(id);
+                        menu.AddItem(new GUIContent(c.title + ": short list (2 tools, for a small context)"), on, () => { FlexClients.SetCompact(id, !on); Refresh(); });
+                    }
+                    menu.ShowAsContext();
+                };
+            }
             yield return mc;
 
             var uc = R("unity"); uc.title = "Unity CLI + com.unity.pipeline"; uc.required = false; uc.known = true;

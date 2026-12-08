@@ -114,10 +114,23 @@ namespace FlexLab.Live
         // for both game and editor frames: "pressed this frame" (Esc, click) and mouse movement work like a real player's.
         static int keysVer, mouseVer, keysDyn = -1, keysEd = -1, mouseDyn = -1, mouseEd = -1;
         static Vector2 pendingDelta, position = new Vector2(400, 300);
+        /// A recording playing back (HotRecord): advanced at the start of each game frame's input update.
+        internal static Action ReplayStep;
+        /// The whole state at once (a replayed frame): keys held, mouse movement this frame, position (null: as it is), buttons (bits).
+        internal static void SetState(string[] held, Vector2 delta, Vector2? pos, int mouseButtons)
+        {
+            Prepare();
+            keys.Clear(); foreach (var k in held) if (Enum.TryParse<Key>(k, out var key)) keys.Add(key);
+            keysVer++;
+            pendingDelta += delta; if (pos is Vector2 p) position = p; else position += delta;
+            buttons = (byte)mouseButtons; mouseVer++; used = true;
+        }
+
         static void BeforeUpdate()
         {
             var t = InputState.currentUpdateType;
             if (t != InputUpdateType.Dynamic && t != InputUpdateType.Editor) return;
+            if (t == InputUpdateType.Dynamic) ReplayStep?.Invoke();
             var kb = Keyboard.current ?? InputSystem.GetDevice<Keyboard>();
             var m = Mouse.current ?? InputSystem.GetDevice<Mouse>();
             ref int kv = ref (t == InputUpdateType.Dynamic ? ref keysDyn : ref keysEd);

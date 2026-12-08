@@ -20,6 +20,31 @@ namespace FlexLab.Live
         public static event System.Action Changed;
         static Mark drawing; static bool ateRight;
 
+        // ── the agent's marks for the person ("here"): A1, A2…, violet, each with its caption; kept over script reloads ──
+        [System.Serializable] public class AgentMark { public int n; public List<Vector3> pts = new(); public string label, on; }
+        [System.Serializable] class AgentMarks { public List<AgentMark> list = new(); }
+        const string AgentKey = "FlexLab.Live.AgentMarks";
+        static List<AgentMark> agent;
+        public static List<AgentMark> Agent
+        {
+            get
+            {
+                if (agent != null) return agent;
+                try { agent = JsonUtility.FromJson<AgentMarks>(SessionState.GetString(AgentKey, "")).list; } catch { }
+                return agent ??= new List<AgentMark>();
+            }
+        }
+        static void SaveAgent() { SessionState.SetString(AgentKey, JsonUtility.ToJson(new AgentMarks { list = Agent })); SceneView.RepaintAll(); Changed?.Invoke(); }
+        public static AgentMark AddAgent(List<Vector3> pts, string label, string on)
+        {
+            var m = new AgentMark { n = Agent.Count == 0 ? 1 : Agent.Max(x => x.n) + 1, pts = pts, label = label, on = on };
+            Agent.Add(m); SaveAgent();
+            return m;
+        }
+        public static bool RemoveAgent(int n) { int k = Agent.RemoveAll(x => x.n == n); if (k > 0) SaveAgent(); return k > 0; }
+        public static void ClearAgent() { Agent.Clear(); SaveAgent(); }
+        public static readonly Color AgentTint = new(0.66f, 0.44f, 1f);   // violet: not the person's orange, blue or green
+
         static ScenePins()
         {
             SceneView.duringSceneGui += OnScene;
@@ -168,8 +193,43 @@ namespace FlexLab.Live
             Handles.EndGUI();
         }
 
+        static GUIStyle caption;
+        static void DrawAgent()
+        {
+            if (Agent.Count == 0) return;
+            label ??= new GUIStyle(EditorStyles.boldLabel) { normal = { textColor = Color.white }, fontSize = 12, alignment = TextAnchor.MiddleCenter };
+            caption ??= new GUIStyle(EditorStyles.label) { normal = { textColor = Color.white }, fontSize = 11, alignment = TextAnchor.MiddleLeft, padding = new RectOffset(6, 6, 0, 0) };
+            foreach (var k in Agent)
+            {
+                if (k.pts.Count == 0) continue;
+                Handles.color = AgentTint;
+                var p0 = k.pts[0]; var s = HandleUtility.GetHandleSize(p0);
+                if (k.pts.Count > 1) Handles.DrawAAPolyLine(5, k.pts.ToArray());
+                else
+                {
+                    Handles.CubeHandleCap(0, p0, Quaternion.Euler(45, 45, 0), s * 0.09f, EventType.Repaint);   // a diamond, not the person's ball
+                    Handles.DrawDottedLine(p0, p0 + Vector3.up * s * 0.5f, 3);
+                }
+                Handles.BeginGUI();
+                var gp = HandleUtility.WorldToGUIPoint(k.pts.Count > 1 ? p0 : p0 + Vector3.up * s * 0.5f);
+                var tag = "A" + k.n;
+                var r = new Rect(gp.x - 14, gp.y - 11, 28, 22);
+                GUI.DrawTexture(r, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0, AgentTint, 0, 6);
+                GUI.Label(r, tag, label);
+                if (!string.IsNullOrEmpty(k.label))
+                {
+                    var w = caption.CalcSize(new GUIContent(k.label)).x;
+                    var cr = new Rect(r.xMax + 4, r.y, w, 22);
+                    GUI.DrawTexture(cr, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0, new Color(0.1f, 0.08f, 0.16f, 0.85f), 0, 6);
+                    GUI.Label(cr, k.label, caption);
+                }
+                Handles.EndGUI();
+            }
+        }
+
         static void Draw()
         {
+            DrawAgent();
             if (Marks.Count == 0 && drawing == null) return;
             label ??= new GUIStyle(EditorStyles.boldLabel) { normal = { textColor = Color.white }, fontSize = 12, alignment = TextAnchor.MiddleCenter };
             foreach (var k in drawing == null ? Marks : Marks.Append(drawing))
