@@ -47,6 +47,7 @@ namespace FlexLab.Live
         }
 
         /// Open the tunnel to this room's port (host only). The code shows up in a few seconds.
+        static string Sq(string a) => "'" + a.Replace("'", "'\\''") + "'";   // for sh: a path with an apostrophe ("Amir's Game") too
         public static void Start(int port)
         {
             if (Running) return;
@@ -57,7 +58,7 @@ namespace FlexLab.Live
             try { File.Delete(LogFile); } catch { }
             // no pipes at all: on macOS its console output goes to /dev/null (exec keeps the same pid, so Stop still kills it)
             var psi = win ? new ProcessStartInfo(exe, $"tunnel --no-autoupdate --logfile \"{LogFile}\" --url http://127.0.0.1:{port}")
-                          : new ProcessStartInfo("/bin/sh", $"-c \"exec '{exe}' tunnel --no-autoupdate --logfile '{LogFile}' --url http://127.0.0.1:{port} >/dev/null 2>&1\"");
+                          : new ProcessStartInfo("/bin/sh", $"-c \"exec {Sq(exe)} tunnel --no-autoupdate --logfile {Sq(LogFile)} --url http://127.0.0.1:{port} >/dev/null 2>&1\"");
             psi.UseShellExecute = false; psi.CreateNoWindow = true;
             try
             {

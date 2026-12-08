@@ -937,7 +937,12 @@ namespace FlexLab.Live.Hot
             if (undoStack.Count == 0) { Report("OK", "nothing to undo", new string[0]); return; }
             var step = undoStack.Pop();
             undoing = true;
-            foreach (var kv in step.Where(kv => kv.Value != null)) { File.WriteAllText(kv.Key, kv.Value); queue.Enqueue(Path.GetFullPath(kv.Key)); }
+            foreach (var kv in step.Where(kv => kv.Value != null))
+            {   // a file saved with a BOM (Visual Studio's default) keeps it: otherwise git shows the undone file as changed
+                bool bom = false;
+                try { using var f = File.OpenRead(kv.Key); var b = new byte[3]; bom = f.Read(b, 0, 3) == 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF; } catch { }
+                File.WriteAllText(kv.Key, kv.Value, new System.Text.UTF8Encoding(bom)); queue.Enqueue(Path.GetFullPath(kv.Key));
+            }
             Debug.Log("[hot] undid the last edit: " + string.Join(", ", step.Keys.Select(Path.GetFileName)));
         }
 

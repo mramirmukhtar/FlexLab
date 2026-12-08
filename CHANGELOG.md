@@ -1,5 +1,14 @@
 # What's new in FlexLab
 
+## 0.6.84 — 2026-12-09
+- Restore (FlexLab → Restore) never deletes a file git couldn't read (Git LFS, a slow read): before, such a file was deleted as if it wasn't in the snapshot. Nothing is restored unless your project was saved first, and files that couldn't be read are named.
+- After a reboot FlexLab no longer takes a terminal shell that got an old chat's process number for that chat (it could end it and what ran in it).
+- Rooms: a teammate's delete keeps your unsent edits (Backups) and moves the file to the system trash; a teammate whose laptop sleeps or loses Wi-Fi no longer freezes the host's editor; importing a huge file no longer reads it into memory whole.
+- Save with a non-ASCII file name (Cyrillic, CJK) works on Windows.
+- Pasting a picture into the feedback field no longer freezes Unity; a port another program holds no longer delays every script reload by seconds.
+- The room tunnel works from a folder with an apostrophe in its path; Linux: the setup terminal and dictation's browser are found.
+- Play changes' journal can't be left half-written by a crash; Hot undo keeps a script's BOM.
+
 ## 0.6.83 — 2026-12-08
 - Windows: nothing to check by hand after updating. Once per Unity session FlexLab ends what earlier FlexLab AI chats left running and what still holds the game's ports ("port in use"): a chat's feed, Claude Code or tools relay that no live Unity stands above, and a dictation browser started before. Your own Claude app and terminal are left alone.
 - A frozen Unity (a debugger break, a deadlock) no longer holds your Claude Code messages in the project: after 10 s without any answer from Unity the message goes.

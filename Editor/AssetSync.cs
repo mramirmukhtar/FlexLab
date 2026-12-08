@@ -38,7 +38,7 @@ namespace FlexLab.Live
             }
             foreach (var path in files)
             {
-                var hash = Hash(File.ReadAllBytes(path));
+                var hash = HashFile(path);   // streamed: a big model or video isn't read into memory whole
                 if (echo.TryGetValue(path, out var e) && e == hash) { echo.Remove(path); continue; }
                 if (synced.TryGetValue(path, out var s) && s == hash) continue;
                 // Code goes to teammates only when it compiles (and, in "local first" mode, after a check or the button).
@@ -148,7 +148,8 @@ namespace FlexLab.Live
             if (next < parts) outbox.Enqueue((path, hash, size, parts, next));
         }
 
-        static string Incoming(string hash) => Path.Combine("Library", "FlexLabLive", "incoming", hash.Replace('/', '_').Replace('+', '-') + ".part");
+        // by content and path: two same big files at different paths in one batch each get their own
+        static string Incoming(string hash, string path) => Path.Combine("Library", "FlexLabLive", "incoming", hash.Replace('/', '_').Replace('+', '-') + "." + Hash(System.Text.Encoding.UTF8.GetBytes(path)).Substring(0, 8).Replace('/', '_').Replace('+', '-') + ".part");
 
         // Receive state is on disk next to the chunk (.info: which file, .got: which chunks arrived): survives script reloads.
         // Watchdog: a big file receive stalled for more than 5 s (dropped, joined later, chunk lost): ask for what is missing.
@@ -167,13 +168,13 @@ namespace FlexLab.Live
             lastPartAt = EditorApplication.timeSinceStartup;
             var path = (string)m["path"]; var hash = (string)m["hash"];
             if (!Safe(path)) return;
-            var tmp = Incoming(hash);
+            var tmp = Incoming(hash, path);
             if ((string)m["op"] == "file.begin")
             {
                 if (File.Exists(path) && new FileInfo(path).Length == (long)m["size"] && HashFile(path) == hash) { synced[path] = hash; return; }   // already the same
                 Directory.CreateDirectory(Path.GetDirectoryName(tmp));
                 using (var fs = new FileStream(tmp, FileMode.OpenOrCreate)) fs.SetLength((long)m["size"]);
-                File.WriteAllText(tmp + ".info", new JObject { ["path"] = path, ["size"] = m["size"], ["parts"] = m["parts"], ["meta"] = m["meta"] }.ToString());
+                File.WriteAllText(tmp + ".info", new JObject { ["path"] = path, ["hash"] = hash, ["size"] = m["size"], ["parts"] = m["parts"], ["meta"] = m["meta"] }.ToString());
                 File.WriteAllText(tmp + ".got", "");
                 LiveSession.Note($"← {path} ({(long)m["size"] / (1024 * 1024)} MB) receiving…");
                 return;
@@ -215,7 +216,7 @@ namespace FlexLab.Live
                     var j = JObject.Parse(File.ReadAllText(info)); var tmp = info.Substring(0, info.Length - 5);
                     var got = new HashSet<int>(File.ReadAllLines(tmp + ".got").Where(l => l.Length > 0).Select(int.Parse));
                     var missing = Enumerable.Range(0, (int)j["parts"]).Where(x => !got.Contains(x)).ToArray();
-                    var hash = Path.GetFileNameWithoutExtension(tmp).Replace('_', '/').Replace('-', '+');
+                    var hash = (string)j["hash"] ?? Path.GetFileNameWithoutExtension(tmp).Split('.')[0].Replace('_', '/').Replace('-', '+');
                     if (missing.Length > 0) LiveSession.Net.Send(new JObject { ["op"] = "file.need", ["path"] = j["path"], ["hash"] = hash, ["parts"] = new JArray(missing) });
                 }
                 catch { }
@@ -285,7 +286,13 @@ namespace FlexLab.Live
                 var path = (string)m["path"];
                 if (!Safe(path) || !File.Exists(path) && !Directory.Exists(path)) return;
                 echo["del:" + path] = "1";
-                AssetDatabase.DeleteAsset(path);
+                // our own edits not yet sent to the room (a script the code gate holds, say) are kept, as when a teammate's version comes
+                var files = Directory.Exists(path) ? Directory.GetFiles(path, "*", SearchOption.AllDirectories).Where(f => !f.EndsWith(".meta")) : new[] { path };
+                foreach (var f in files.Select(f => f.Replace('\\', '/')))
+                    try { var local = File.ReadAllBytes(f); if ((!synced.TryGetValue(f, out var s) || s != Hash(local)) && File.GetLastWriteTimeUtc(f) > LiveSession.Since) Backup(f, local); }
+                    catch { }
+                // to the system trash (it can be taken back from there); deleted where there is no trash
+                if (!AssetDatabase.MoveAssetToTrash(path)) AssetDatabase.DeleteAsset(path);
                 Received++;
             }
             else if (op == "file.move")

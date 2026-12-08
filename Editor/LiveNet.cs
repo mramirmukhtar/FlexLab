@@ -91,7 +91,9 @@ namespace FlexLab.Live
             }
             listener = new TcpListener(IPAddress.Any, port);
             // After a host crash old connections hold the port; without this the room can't be reopened for another minute.
-            listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+            // Not on Windows: there it lets a second program take the same port silently (and TIME_WAIT doesn't block a listener).
+            if (Application.platform != RuntimePlatform.WindowsEditor)
+                listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
             listener.Start();
             new Thread(AcceptLoop) { IsBackground = true, Name = "FlexLab.Live accept" }.Start();
             Status = $"host · port {port}";
@@ -148,7 +150,7 @@ namespace FlexLab.Live
                         }
                         else
                         {
-                            var tcp = new TcpClient { NoDelay = true };
+                            var tcp = new TcpClient { NoDelay = true, SendTimeout = SendLimitMs };
                             tcp.Connect(address, port);
                             self = new Peer { tcp = tcp, stream = tcp.GetStream() };
                         }
@@ -181,7 +183,7 @@ namespace FlexLab.Live
             {
                 TcpClient tcp;
                 try { tcp = listener.AcceptTcpClient(); } catch { return; }
-                tcp.NoDelay = true;
+                tcp.NoDelay = true; tcp.SendTimeout = SendLimitMs;
                 new Thread(() =>
                 {
                     Stream st = tcp.GetStream();
@@ -311,9 +313,16 @@ namespace FlexLab.Live
             }
             Frame(p, bytes);
         }
+        // a member that takes nothing for this long (asleep, Wi-Fi gone) is let go — sends run on the main thread and would freeze it;
+        // it reconnects and catches up from the journal
+        const int SendLimitMs = 10000;
         static void Frame(Peer p, byte[] bytes)
         {
-            lock (p.w) { try { p.stream.Write(BitConverter.GetBytes(bytes.Length), 0, 4); p.stream.Write(bytes, 0, bytes.Length); p.stream.Flush(); } catch { } }
+            lock (p.w)
+            {
+                try { p.stream.Write(BitConverter.GetBytes(bytes.Length), 0, 4); p.stream.Write(bytes, 0, bytes.Length); p.stream.Flush(); }
+                catch { try { p.tcp.Close(); } catch { } }   // half a frame may be out: this connection can't go on
+            }
         }
 
         /// A piece of a big message; the whole message once all pieces are here (null until then).

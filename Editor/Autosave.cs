@@ -24,7 +24,7 @@ namespace FlexLab.Live
         public static string Ref => "refs/flexlab/autosave/" + Safe(LiveSession.Name);
         static string Safe(string s) => new string((s ?? "me").Select(c => char.IsLetterOrDigit(c) || c == '-' || c == '_' ? c : '-').ToArray()).Trim('-').ToLowerInvariant() is var r && r.Length > 0 ? r : "me";
 
-        static double nextAt; static Task running; static string root, gitDir;
+        static double nextAt; static Task<bool> running; static string root, gitDir;
 
         static Autosave()
         {
@@ -92,18 +92,20 @@ namespace FlexLab.Live
         /// Snapshot now (in the background), e.g. before a risky action or on connection loss.
         public static void Request(string reason) { if (Enabled) Later.Run(() => Snapshot(reason)); }
 
-        public static void Snapshot(string reason, bool wait = false)
+        /// With `wait`: true only when the project is saved (or had nothing new) within 30 s — a restore must not go on without it.
+        public static bool Snapshot(string reason, bool wait = false)
         {
-            if (running != null && !running.IsCompleted) { if (!wait) return; running.Wait(30000); }
-            if (!FindRepo()) return;
+            if (running != null && !running.IsCompleted) { if (!wait || !running.Wait(30000)) return false; }
+            if (!FindRepo()) return false;
             var copies = reason != "closing Unity" ? SceneCopies() : new List<(string, string)>();
             var who = LiveSession.Name; var reff = Ref;
-            running = Task.Run(() =>
+            var task = Task.Run(() =>
             {
-                try { var r = Make(reason, who, reff, copies); if (r != null) Last = r; }
-                catch (Exception e) { Last = "error: " + e.Message; }
+                try { var r = Make(reason, who, reff, copies); if (r != null) Last = r; return r == null || !r.Contains("error"); }
+                catch (Exception e) { Last = "error: " + e.Message; return false; }
             });
-            if (wait) running.Wait(30000);
+            running = task;
+            return wait && task.Wait(30000) && task.Result;
         }
 
         static bool FindRepo()
@@ -143,7 +145,7 @@ namespace FlexLab.Live
             var now = Checkpoint("refs/flexlab/agent-now", "before revert");   // the current state, to see what differs
             if (now == null) return "the project isn't in git — nothing to revert to";
             var changed = new List<string>(); var added = new List<string>();
-            foreach (var l in Git(root, null, $"-c core.quotePath=false diff --name-status --no-renames {commit} {now}").outp.Split('\n'))
+            foreach (var l in Git(root, null, $"diff --name-status --no-renames {commit} {now}").outp.Split('\n'))
             {
                 var t = l.Split('\t'); if (t.Length < 2) continue;
                 (t[0].StartsWith("A") ? added : changed).Add(t[1]);
@@ -204,7 +206,8 @@ namespace FlexLab.Live
         // ── git ──
         public static (int code, string outp, string err) Git(string dir, Dictionary<string, string> env, string args, byte[] stdoutBytes = null)
         {
-            var psi = new ProcessStartInfo(FlexSetup.Git, args) { WorkingDirectory = dir, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true, StandardOutputEncoding = Encoding.UTF8 };
+            // core.quotePath=false everywhere: file lists name non-ASCII files as they are, not as "Assets/\320\242.cs" (quotes break Path.* on Windows)
+            var psi = new ProcessStartInfo(FlexSetup.Git, "-c core.quotePath=false " + args) { WorkingDirectory = dir, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true, StandardOutputEncoding = Encoding.UTF8 };
             if (env != null) foreach (var kv in env) psi.EnvironmentVariables[kv.Key] = kv.Value;
             AddPath(psi);
             using var p = Process.Start(psi);
@@ -244,7 +247,7 @@ namespace FlexLab.Live
         {
             var list = new List<Moment>();
             if (!FindRepo()) return list;
-            var o = Git(root, null, $"-c core.quotePath=false log -n {max} --no-renames --name-status --format=%x01%H%x09%ci%x09%s {reff} --").outp;
+            var o = Git(root, null, $"log -n {max} --no-renames --name-status --format=%x01%H%x09%ci%x09%s {reff} --").outp;
             foreach (var block in o.Split('\x01'))
             {
                 var lines = block.Split('\n');
@@ -265,8 +268,7 @@ namespace FlexLab.Live
             if (!File.Exists(Index)) Git(root, env, "read-tree HEAD");
             Git(root, env, "add -A -- .");
             var now = Git(root, env, "write-tree").outp.Trim();
-            // core.quotePath=false: a non-ASCII name comes as it is, not as "Assets/\320\242.cs" (the quotes break Path.* on Windows)
-            var o = Git(root, null, "-c core.quotePath=false diff --name-status --no-renames " + commit + " " + now + " --").outp;
+            var o = Git(root, null, "diff --name-status --no-renames " + commit + " " + now + " --").outp;
             return o.Split('\n').Where(l => l.Contains('\t')).Select(l => l.Split('\t')).Select(a => (a[0], a[1])).ToList();
         }
 
@@ -275,7 +277,14 @@ namespace FlexLab.Live
         {
             var bytes = GitBytes("cat-file --filters " + commit + ":\"" + path + "\"");
             var full = Path.Combine(root, path);
-            if (bytes == null) { if (File.Exists(full)) { File.Delete(full); return true; } return false; }   // the file was not in the snapshot
+            if (bytes == null)
+            {
+                // deleted only when the snapshot really has no such file: a failed read (Git LFS, a timeout) leaves it as it is
+                var ls = Git(root, null, "ls-tree --name-only " + commit + " -- \"" + path + "\"");
+                if (ls.code != 0 || ls.outp.Trim().Length > 0) return false;
+                if (File.Exists(full)) { File.Delete(full); return true; }
+                return false;
+            }
             Directory.CreateDirectory(Path.GetDirectoryName(full));
             File.WriteAllBytes(full, bytes);
             return true;
@@ -287,6 +296,7 @@ namespace FlexLab.Live
     /// saved before any restore, so a restore can be undone from the same list.
     public class RestorePanel
     {
+        const string NotSaved = "Nothing was restored: saving your project as it is now didn't finish (see the line at the top) — try again in a moment.";
         EditorWindow host; Task<List<Autosave.Moment>> loading; List<Autosave.Moment> moments;
         int shown = 10; string open, done = ""; float height = 160; bool allFiles;
 
@@ -405,11 +415,14 @@ namespace FlexLab.Live
                 GUI.Label(new Rect(nx, r.y, nmw, r.height), new GUIContent(FlexUI.Fit(name, ns, nmw), path), ns);
                 if (FlexUI.Pill(new Rect(r.xMax - ow, r.y + 3, ow, 22), one, false, $"Put {name} back as it was {When(m.when)} (your version now is saved first)"))
                 {
-                    Autosave.Snapshot("before restoring a file", wait: true);
-                    Autosave.RestoreFile(m.commit, path);
-                    if (m.files.Any(f => f.path == path + ".meta")) Autosave.RestoreFile(m.commit, path + ".meta");
+                    if (!Autosave.Snapshot("before restoring a file", wait: true)) done = NotSaved;
+                    else if (!Autosave.RestoreFile(m.commit, path)) done = $"Couldn't read {name} from that moment (git: {Autosave.Last}) — nothing was changed.";
+                    else
+                    {
+                        if (m.files.Any(f => f.path == path + ".meta")) Autosave.RestoreFile(m.commit, path + ".meta");
+                        done = $"{name} is back as it was {When(m.when)}. Your version from before is saved too (the newest moment).";
+                    }
                     AssetDatabase.Refresh();
-                    done = $"{name} is back as it was {When(m.when)}. Your version from before is saved too (the newest moment).";
                     Load(); open = null;
                     GUIUtility.ExitGUI();
                 }
@@ -428,10 +441,14 @@ namespace FlexLab.Live
                 if (diff.Count == 0) done = $"The project is already the same as {When(m.when)}.";
                 else if (EditorUtility.DisplayDialog("Restore everything?", $"Every file goes back to how it was {When(m.when)}: {diff.Count(d => !d.path.EndsWith(".meta"))} file(s) change.\n\nYour project as it is now is saved first, so you can undo this from the same list.", "Restore everything", "Cancel"))
                 {
-                    Autosave.Snapshot("before restoring everything", wait: true);
-                    foreach (var (_, path) in diff) Autosave.RestoreFile(m.commit, path);
+                    if (!Autosave.Snapshot("before restoring everything", wait: true)) done = NotSaved;
+                    else
+                    {
+                        var failed = diff.Where(d => !Autosave.RestoreFile(m.commit, d.path) && !(d.status == "A" && !File.Exists(Path.Combine(Autosave.Root, d.path)))).Select(d => d.path).ToList();
+                        done = failed.Count == 0 ? $"Everything is back as it was {When(m.when)}. Your project from before is saved too (the newest moment)."
+                            : $"Back as it was {When(m.when)}, except {failed.Count} file(s) git couldn't read (left as they are): {string.Join(", ", failed.Take(5).Select(FlexSystem.FileName))}{(failed.Count > 5 ? ", …" : "")}. Your project from before is saved too.";
+                    }
                     AssetDatabase.Refresh();
-                    done = $"Everything is back as it was {When(m.when)}. Your project from before is saved too (the newest moment).";
                     Load(); open = null;
                 }
                 GUIUtility.ExitGUI();

@@ -461,7 +461,13 @@ namespace FlexLab.Live
                     var f = Path.Combine(dir, "setup-" + name + ".command");
                     File.WriteAllText(f, "#!/bin/bash\ncd " + Q(proj) + "\nexport PATH=" + Q(ShellPath()) + "\nunset " + string.Join(" ", NotPassed) + "\n" + mac + "\n");
                     Exec("/bin/chmod", new[] { "755", f }, 5000);
-                    Process.Start(new ProcessStartInfo("/usr/bin/open", "-a Terminal " + Q(f)) { UseShellExecute = false });
+                    if (Application.platform == RuntimePlatform.LinuxEditor)
+                    {   // the desktop's own terminal (Debian/Ubuntu's alternative first), else the common ones
+                        var term = new[] { "x-terminal-emulator", "gnome-terminal", "konsole", "xfce4-terminal", "xterm" }
+                            .Select(n => WhereOnPath(n)).FirstOrDefault(p => p != null) ?? throw new Exception("no terminal program found (x-terminal-emulator, gnome-terminal, konsole, xterm)");
+                        Process.Start(new ProcessStartInfo(term, (Path.GetFileName(term) == "gnome-terminal" ? "-- " : "-e ") + "/bin/bash " + Q(f)) { UseShellExecute = false });
+                    }
+                    else Process.Start(new ProcessStartInfo("/usr/bin/open", "-a Terminal " + Q(f)) { UseShellExecute = false });
                 }
             }
             catch (Exception e) { Debug.LogWarning("[flexlab] couldn't open a terminal: " + e.Message); }

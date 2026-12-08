@@ -174,6 +174,7 @@ namespace FlexLab.Live
         {
             public string chat, inFile, outFile, now, setup, lastRaw;
             public int pid, readPos;
+            public long pidStart;   // the process's start time (UTC ticks): a pid alone may be another program's after a reboot
             public float startedAt, idleSince;
             public bool working, gotResult, answeredEarly;
             public bool clean;   // started without Unity's handles (0.6.81 on): Windows replaces one that isn't (see LoadRuns)
@@ -213,7 +214,7 @@ namespace FlexLab.Live
                     if (!fresh && !old) continue;
                     if (fresh) { r.startedAt = r.idleSince = now; r.stopping = 0; }
                     // from an earlier Unity: the chat's own shell, not a stranger that got its number after a reboot (it'd be killed later)
-                    if (fresh ? r.pid != 0 && Running(r.pid, "cmd", "sh") : Alive(r)) continue;
+                    if (fresh ? r.pid != 0 && Ours(r.pid, r.pidStart, "cmd", "sh") : Alive(r)) continue;
                     d.Remove(r.chat); dropped = true;
                     var why = old ? "FlexLab was updated and restarted your process while you worked on this."
                                   : "Unity stopped and was opened again while you worked on this.";
@@ -1183,7 +1184,7 @@ namespace FlexLab.Live
             try
             {
                 var pid = windows ? StartNoInherit(psi) : Process.Start(psi).Id;
-                run.pid = pid; Runs[chat.id] = run; SaveRuns(); NotePid(pid);
+                run.pid = pid; run.pidStart = StartOf(pid); Runs[chat.id] = run; SaveRuns(); NotePid(pid, run.pidStart);
                 Hot.HotReload.KeepAwakeForAgent();
                 CleanOldRuns();
                 Changed?.Invoke();
@@ -1388,7 +1389,15 @@ namespace FlexLab.Live
         static readonly int unityPid = Process.GetCurrentProcess().Id;
         static double nextSweep;
         /// Claude Code processes FlexLab AI's own chats run (not the person's own sessions).
-        static void NotePid(int pid) { try { File.AppendAllText(PidsFile, $"{pid} {unityPid}\n"); } catch { } }
+        static void NotePid(int pid, long start) { try { File.AppendAllText(PidsFile, $"{pid} {unityPid} {start}\n"); } catch { } }
+        static long StartOf(int pid) { try { return Process.GetProcessById(pid).StartTime.ToUniversalTime().Ticks; } catch { return 0; } }
+        /// The process FlexLab started under this pid, still running: same start time (to 2 s) when it was noted, else (noted by an
+        /// older FlexLab) a process of one of these names.
+        static bool Ours(int pid, long start, params string[] names)
+        {
+            if (!Running(pid, start != 0 ? new string[0] : names)) return false;
+            return start == 0 || Math.Abs(StartOf(pid) - start) < TimeSpan.TicksPerSecond * 2;
+        }
         static bool Running(int pid, params string[] names)
         {
             try { var p = Process.GetProcessById(pid); return !p.HasExited && (names.Length == 0 || names.Any(n => p.ProcessName.IndexOf(n, StringComparison.OrdinalIgnoreCase) >= 0)); }
@@ -1407,8 +1416,10 @@ namespace FlexLab.Live
                 {
                     var f = line.Split(' ');
                     if (f.Length < 2 || !int.TryParse(f[0], out var pid) || !int.TryParse(f[1], out var owner)) continue;
-                    if (!Running(pid, "sh", "cmd", "claude")) continue;   // gone (or the number went to another program)
+                    long start = f.Length > 2 && long.TryParse(f[2], out var st) ? st : 0;
+                    if (!Ours(pid, start, "sh", "cmd", "claude")) continue;   // gone (or the number went to another program)
                     bool ownerAlive = owner == unityPid || Running(owner, "Unity");
+                    if (start == 0 && !ownerAlive) continue;   // noted by an older FlexLab whose Unity is gone: maybe a stranger now (a reboot) — left alone
                     if (held.Contains(pid) || owner != unityPid && ownerAlive) { keep.Add(line); continue; }   // a chat's, or another live Unity's
                     KillTree(pid);
                 }

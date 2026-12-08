@@ -394,6 +394,9 @@ namespace FlexLab.Live
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             if (Application.platform == RuntimePlatform.OSXEditor)
                 return new[] { "/Applications/Google Chrome.app", Path.Combine(home, "Applications/Google Chrome.app"), "/Applications/Microsoft Edge.app" }.FirstOrDefault(Directory.Exists);
+            if (Application.platform == RuntimePlatform.LinuxEditor)
+                return new[] { "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge" }
+                    .SelectMany(n => (Environment.GetEnvironmentVariable("PATH") ?? "/usr/bin").Split(':').Select(d => Path.Combine(d, n))).FirstOrDefault(File.Exists);
             string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
                    local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             return new[] { Path.Combine(pf, @"Google\Chrome\Application\chrome.exe"), Path.Combine(pf86, @"Google\Chrome\Application\chrome.exe"),
@@ -417,6 +420,7 @@ namespace FlexLab.Live
             {
                 if (Application.platform == RuntimePlatform.OSXEditor)
                     Process.Start(new ProcessStartInfo("/usr/bin/open", $"-g -j -n -a \"{b}\" --args {args}") { UseShellExecute = false });   // -g: Unity keeps the focus, -j: launched hidden
+                else if (Application.platform == RuntimePlatform.LinuxEditor) browser = Process.Start(new ProcessStartInfo(b, args) { UseShellExecute = false });
                 else browser = Process.GetProcessById(LiveAgent.StartNoInherit(new ProcessStartInfo(b, args)));   // not holding Unity's handles (the game's ports)
                 return true;
             }

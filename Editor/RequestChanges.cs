@@ -492,7 +492,9 @@ namespace FlexLab.Live
         /// made, reload the open scenes that changed, refresh. A summary for the chat.
         public static string Apply(Log l, List<Plan> plan, bool overwrite)
         {
-            Autosave.Snapshot("before taking back a FlexLab AI request", wait: true);   // a way back from the undo too (FlexLab → Restore)
+            // a way back from the undo too (FlexLab → Restore); with autosave on, nothing is taken back without it
+            if (!Autosave.Snapshot("before taking back a FlexLab AI request", wait: true) && Autosave.Root.Length > 0)
+                return "Nothing was taken back: saving the project as it is now didn't finish (" + Autosave.Last + ") — try again in a moment.";
             var reload = new List<string>(); var done = new List<Plan>(); var kept = new List<Plan>();
             foreach (var p in plan)
             {

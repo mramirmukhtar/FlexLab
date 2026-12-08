@@ -53,6 +53,9 @@ namespace FlexLab.Live
             if (inner == 0 || !listen(inner)) return 0;
             foreach (var p in ports.Take(5))
             {
+                // a port another program holds is passed over at once (the front would try it for 4 s while Unity waits); only the
+                // port of the front just ended here gets that time to be let go
+                if (p != pub && !PortFree(p)) continue;
                 try
                 {
                     var psi = new ProcessStartInfo(mono, $"\"{exe}\" --front {p} {inner} {Process.GetCurrentProcess().Id}") { UseShellExecute = false, CreateNoWindow = true };
@@ -74,6 +77,17 @@ namespace FlexLab.Live
         }
 
         static bool Alive(int pid) { try { using var p = Process.GetProcessById(pid); return !p.HasExited; } catch { return false; } }
+
+        static bool PortFree(int port)
+        {
+            try
+            {   // with ReuseAddress off Windows: connections of an earlier run still closing (TIME_WAIT) don't count as taken
+                var l = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, port);
+                if (Application.platform != RuntimePlatform.WindowsEditor) l.Server.SetSocketOption(System.Net.Sockets.SocketOptionLevel.Socket, System.Net.Sockets.SocketOptionName.ReuseAddress, true);
+                l.Start(); l.Stop(); return true;
+            }
+            catch { return false; }
+        }
 
         static int FreePort()
         {

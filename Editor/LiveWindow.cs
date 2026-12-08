@@ -62,8 +62,13 @@ namespace FlexLab.Live
                 {
                     if (ev.type != EventType.ValidateCommand)
                     {
-                        var got = FlexSystem.ClipboardFiles(FeedbackDir);
-                        foreach (var f in got) if (!fbFiles.Contains(f)) fbFiles.Add(f);
+                        // read off the main thread: on Windows a cold PowerShell takes seconds, and Unity would stand still
+                        var dir = FeedbackDir;
+                        System.Threading.Tasks.Task.Run(() => FlexSystem.ClipboardFiles(dir)).ContinueWith(t =>
+                        {
+                            var got = t.IsFaulted ? null : t.Result;
+                            EditorApplication.delayCall += () => { if (this == null || got == null) return; foreach (var f in got) if (!fbFiles.Contains(f)) fbFiles.Add(f); Repaint(); };
+                        });
                     }
                     ev.Use();
                 }

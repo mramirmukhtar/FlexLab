@@ -235,7 +235,9 @@ namespace FlexLab.Live.Hot
                 if (prev.Length > 0) st.items.InsertRange(0, Store.Unpack(prev).items);
                 if (st.items.Count == 0) return;
                 Directory.CreateDirectory(Path.GetDirectoryName(Journal));
-                File.WriteAllText(Journal + ".tmp", st.Pack()); File.Copy(Journal + ".tmp", Journal, true); File.Delete(Journal + ".tmp");
+                File.WriteAllText(Journal + ".tmp", st.Pack());
+                // swapped in whole (a crash mid-write leaves the previous journal, not half a file)
+                if (File.Exists(Journal)) File.Replace(Journal + ".tmp", Journal, null); else File.Move(Journal + ".tmp", Journal);
             }
             catch { }
         }
