@@ -1268,7 +1268,7 @@ namespace FlexLab.Live
             prepNote = $"facts {tFacts:0.0} s, around {sw.Elapsed.TotalSeconds - tFacts:0.0} s";
             var request = RequestChanges.TakeNote(chat?.id) + StillOpen(chat) + Speak(text) + "Request: " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : SkillAsk(text) is var ask && ask != text ? ask : "the person's message above.") +
                 (files.Count == 0 ? "" : "\n\nAttached (files: look with Read; pictures are screenshots or references; scene objects are what the person selected in Unity):\n" +
-                    string.Join("\n", files.Select(f => "- " + AttachInfo(f))));
+                    string.Join("\n", files.Select(f => "- " + AttachInfo(f) + (InMessage(f) ? "  (the picture is in the message)" : ""))));
             bool resumed = chat != null && !string.IsNullOrEmpty(chat.session) && chat.facts != null;
             var before = chat?.facts; if (chat != null) chat.facts = facts;
             if (resumed)
@@ -1525,11 +1525,11 @@ foreach ($p in $all) {
         static void SendAsk(Run run, string text, List<string> files, Chat chat, bool raw)
         {
             if (raw) { Send(run, text); return; }
-            if (AgentMcp.HookCommand() == null) { Send(run, Prompt(text, files, chat)); return; }   // no hooks for this run: as one message, as before
+            if (AgentMcp.HookCommand() == null) { Send(run, Prompt(text, files, chat), files); return; }   // no hooks for this run: as one message, as before
             var ctx = "(FlexLab AI's context for the person's message above: from the Unity editor, the person doesn't see it.)\n" + Prompt(text, files, chat);
             try { File.WriteAllText(CtxFile(Path.GetFileNameWithoutExtension(run.inFile).Substring(3)), ctx, new UTF8Encoding(false)); }
-            catch (Exception e) { Debug.LogWarning("[live] FlexLab AI: the context goes with the message: " + e.Message); Send(run, ctx); return; }
-            Send(run, string.IsNullOrWhiteSpace(text) ? "look at the attached files" : text);
+            catch (Exception e) { Debug.LogWarning("[live] FlexLab AI: the context goes with the message: " + e.Message); Send(run, ctx, files); return; }
+            Send(run, string.IsNullOrWhiteSpace(text) ? "look at the attached files" : text, files);
         }
         /// For the hook (AgentMcp): part `i` of run `run`'s context for its latest message; null when there's no such part.
         static readonly Dictionary<string, (DateTime wt, DateTime first)> ctxServed = new();
@@ -1566,6 +1566,28 @@ foreach ($p in $all) {
 
         // one message into a chat's process: a line of stream-json appended to the file it follows
         static void Send(Run run, string text) { SentOwn(text); SendJson(run, new JObject { ["type"] = "user", ["message"] = new JObject { ["role"] = "user", ["content"] = text } }); }
+        /// The attached pictures go in the message itself, before its text, as in the Claude app: the conversation shows them there
+        /// too (Open in Claude), and the model sees them without reading the files. Other attachments stay in the context.
+        static void Send(Run run, string text, List<string> files)
+        {
+            var pics = (files ?? new List<string>()).Where(InMessage).Take(20).ToList();
+            if (pics.Count == 0) { Send(run, text); return; }
+            var content = new JArray();
+            foreach (var f in pics)
+                try { content.Add(new JObject { ["type"] = "image", ["source"] = new JObject { ["type"] = "base64", ["media_type"] = Mime(f), ["data"] = Convert.ToBase64String(File.ReadAllBytes(f)) } }); }
+                catch (Exception e) { Debug.LogWarning("[live] FlexLab AI: a picture stays out of the message: " + e.Message); }
+            content.Add(new JObject { ["type"] = "text", ["text"] = text });
+            SentOwn(text);   // the check before a message sees its text only
+            SendJson(run, new JObject { ["type"] = "user", ["message"] = new JObject { ["role"] = "user", ["content"] = content } });
+        }
+        static readonly Dictionary<string, string> PicTypes = new(StringComparer.OrdinalIgnoreCase) { [".png"] = "image/png", [".jpg"] = "image/jpeg", [".jpeg"] = "image/jpeg", [".gif"] = "image/gif", [".webp"] = "image/webp" };
+        static string Mime(string f) => PicTypes[Path.GetExtension(f)];
+        /// A picture the model takes in a message: a kind it reads, under its size limit (bigger ones are read from the file)
+        internal static bool InMessage(string f)
+        {
+            try { return !IsObjectRef(f) && !ScenePins.IsRef(f) && PicTypes.ContainsKey(Path.GetExtension(f)) && File.Exists(f) && new FileInfo(f).Length <= 3_500_000; }
+            catch { return false; }
+        }
         static void SendJson(Run run, JObject msg)
         {
             // plain ASCII (\uXXXX for the rest): PowerShell's pipe on Windows re-encodes text, Russian and "—" would arrive garbled

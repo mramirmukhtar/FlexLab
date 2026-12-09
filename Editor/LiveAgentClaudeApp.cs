@@ -196,8 +196,10 @@ namespace FlexLab.Live
                 var content = o["message"]?["content"];
                 if (type == "user")
                 {
+                    // the Claude app puts its own <system-reminder> block before the person's words: only the words count
                     var said = content?.Type == JTokenType.String ? (string)content
-                        : string.Join("\n", (content as JArray ?? new JArray()).Where(b => (string)b["type"] == "text").Select(b => (string)b["text"]));
+                        : string.Join("\n", (content as JArray ?? new JArray()).Where(b => (string)b["type"] == "text"
+                            && !((string)b["text"] ?? "").TrimStart().StartsWith("<system-reminder>")).Select(b => (string)b["text"]));
                     if ((bool?)o["isMeta"] == true)
                     {   // a message another Claude session sent: its text; anything else meta (reminders, caveats) isn't the person's
                         var m = Regex.Match(said ?? "", @"<cross-session-message[^>]*>\s*([\s\S]*?)\s*</cross-session-message>");

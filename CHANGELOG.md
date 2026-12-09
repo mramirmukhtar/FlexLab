@@ -1,5 +1,9 @@
 # What's new in FlexLab
 
+## 0.6.101 — 2026-12-09
+- A message typed in the Claude app now shows in the FlexLab AI chat. The Claude app puts its own reminder block before the person's words, and FlexLab skipped the whole message as Claude Code's own text. Now it reads past the reminder.
+- The pictures attached in FlexLab AI go in the message itself, before its text. The conversation opened in the Claude app shows them on the message, and the model sees them right away instead of reading each file. Other attachments (documents, scene objects, pins) stay in the context. Pictures over 3.5 MB, or of kinds the model doesn't take (TGA, BMP), are still read from the file.
+
 ## 0.6.100 — 2026-12-09
 - The unlabeled ↗ buttons in FlexLab AI are gone. In the chat header, the chat now has an "Open in Claude" button that continues it in the Claude app. In the composer, handing the message to your own agent outside Unity moved into the + menu: "Copy for another agent" and "Send via FlexLab MCP…". Both items are greyed out until there is a message. In a narrow window the header button hides, and "Open in Claude" stays in the chat's menu.
 
