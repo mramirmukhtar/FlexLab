@@ -189,6 +189,29 @@ namespace FlexLab.Live
 
         static float Seg(Vector2 p, Vector2 a, Vector2 b) { var ab = b - a; float t = Mathf.Clamp01(Vector2.Dot(p - a, ab) / ab.sqrMagnitude); return (p - (a + ab * t)).magnitude; }
         /// A white texture from a distance function (−1…1 square, y up): inside where it is below 0, with soft edges.
+        /// A progress ring, drawn smooth from textures (not lines, which blur when thick): `used` 0..1 from 12 o'clock, clockwise.
+        static Texture2D ringTrack; static readonly Dictionary<int, Texture2D> ringArcs = new();
+        public static void Ring(Rect r, float used, Color track, Color fill)
+        {
+            if (!Paint) return;
+            const float R = 0.72f, W = 0.17f;   // in an 18-pt square: radius 6.5 pt, stroke 3 pt
+            ringTrack ??= Shape(72, p => Mathf.Abs(p.magnitude - R) - W);
+            var box = Center(r, 18, 18);
+            GUI.DrawTexture(box, ringTrack, ScaleMode.StretchToFill, true, 0, track, 0, 0);
+            int pct = Mathf.RoundToInt(Mathf.Clamp01(used) * 100); if (pct == 0) return;
+            if (!ringArcs.TryGetValue(pct, out var arc))
+            {
+                float u = pct / 100f, end = u * Mathf.PI * 2;
+                var p0 = new Vector2(0, R); var p1 = new Vector2(R * Mathf.Sin(end), R * Mathf.Cos(end));
+                ringArcs[pct] = arc = Shape(72, p =>
+                {
+                    float a = Mathf.Atan2(p.x, p.y); if (a < 0) a += Mathf.PI * 2;
+                    return a <= end ? Mathf.Abs(p.magnitude - R) - W : Mathf.Min((p - p0).magnitude, (p - p1).magnitude) - W;   // round ends
+                });
+            }
+            GUI.DrawTexture(box, arc, ScaleMode.StretchToFill, true, 0, fill, 0, 0);
+        }
+
         static Texture2D Shape(int size, Func<Vector2, float> sdf, Color? tint = null)
         {
             var t = new Texture2D(size, size, TextureFormat.RGBA32, false) { hideFlags = HideFlags.HideAndDontSave, filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };

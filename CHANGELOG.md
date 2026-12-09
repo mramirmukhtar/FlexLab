@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.95 — 2026-12-09
+- The limits ring is sharp. It's drawn from smooth textures with rounded ends instead of lines, which blurred when thick.
+
 ## 0.6.94 — 2026-12-09
 - The limits ring is back to its earlier size, with a thicker stroke.
 
