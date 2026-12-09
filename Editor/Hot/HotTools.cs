@@ -572,6 +572,9 @@ public static partial class Hot
         In("Down", key); World.simKeys.Add(key);
     }
     public static void Release(string key) { int b = MouseButton(key); if (b >= 0) In("Button", b, false); else In("Up", key); }
+    /// Hold a gamepad stick (each axis -1..1) until set back to 0 or the check ends: Hot.Stick("left", 0, 1); yield return 1f; Hot.Stick("left", 0, 0);
+    /// Pad buttons go through Press/Hold/Release: Hot.Press("PadA"), Hot.Hold("PadRT") (A/B/X/Y, LB/RB/LT/RT, Start, Select, Up/Down/Left/Right, L3/R3).
+    public static void Stick(string side, float x, float y) { In("Stick", side, new Vector2(x, y)); if (x != 0 || y != 0) World.simKeys.Add((side ?? "").Trim().ToLowerInvariant().StartsWith("r") ? "pad right stick moved" : "pad left stick moved"); }
     /// Move the mouse (turn the camera): Hot.Mouse(200, 0) — to the right.
     public static void Mouse(float dx, float dy) => In("Move", new Vector2(dx, dy));
     /// Cursor is "locked" as far as game code can tell (real locking doesn't work in batchmode or without focus): Hot.LockCursor(); …
@@ -725,19 +728,102 @@ public static partial class Hot
         internal static void Begin()
         {
             objs.Clear(); cands.Clear(); simKeys.Clear(); jumps.Clear(); made.Clear(); gone.Clear(); events.Clear(); fell.Clear(); down.Clear(); presses.Clear();
+            media.Clear(); played.Clear(); Cost(true);
             mouseSum = Vector2.zero; mouseA = -1;
             on = UnityEditor.EditorApplication.isPlaying;
             if (!on) return;
             t0 = last = Time.time; f0 = lastFrame = Time.frameCount; floor = Floor();
             var s = SelName().Split('|'); sel = s[0]; tool = s[1];
             Watch();
-            Scan(false);
+            Scan(false); Media(false);
         }
 
         /// A game frame: what changed since the last reading is the game's doing.
-        internal static void Frame() { if (!on || Time.frameCount == lastFrame) return; lastFrame = Time.frameCount; Scan(true); Input(); Selection(); last = Time.time; }
+        internal static void Frame() { if (!on || Time.frameCount == lastFrame) return; lastFrame = Time.frameCount; Scan(true); Media(true); Input(); Selection(); Cost(false); last = Time.time; }
         /// Right after the check's own lines ran: what they changed is taken as the new state, not logged.
-        internal static void Absorb() { if (!on) return; int n = objs.Count; Scan(false); if (objs.Count > n) { Physics.SyncTransforms(); floor = Floor(); } }   // a floor the check just made counts
+        /// (A sound, animation or effect they started is logged all the same: a check calling gun.Fire() wants to know it made its sound.)
+        internal static void Absorb() { if (!on) return; int n = objs.Count; Scan(false); Media(true); if (objs.Count > n) { Physics.SyncTransforms(); floor = Floor(); } }   // a floor the check just made counts
+
+        // ── what a frame cost while the check ran: frame time, the scripts' Update, GC allocated — against the previous check of this Play ──
+        static Unity.Profiling.ProfilerRecorder gc, scripts;
+        static int costN; static double costMs, costMax, costScripts, costGc;
+        static (double ms, double scripts, double gc)? lastCost;
+        static void Cost(bool begin)
+        {
+            try
+            {
+                if (begin)
+                {
+                    if (!gc.Valid) gc = Unity.Profiling.ProfilerRecorder.StartNew(Unity.Profiling.ProfilerCategory.Memory, "GC Allocated In Frame");
+                    if (!scripts.Valid) scripts = Unity.Profiling.ProfilerRecorder.StartNew(Unity.Profiling.ProfilerCategory.Scripts, "BehaviourUpdate");
+                    costN = 0; costMs = costMax = costScripts = costGc = 0;
+                    return;
+                }
+                if (Time.timeScale <= 0) return;
+                double ms = Time.unscaledDeltaTime * 1000;
+                costN++; costMs += ms; costMax = System.Math.Max(costMax, ms);
+                if (scripts.Valid) costScripts += scripts.LastValue / 1e6;   // ns
+                if (gc.Valid) costGc += gc.LastValue;
+            }
+            catch { }
+        }
+        static string CostLine()
+        {
+            if (costN < 5) return null;
+            double ms = costMs / costN, sc = costScripts / costN, g = costGc / costN;
+            string Kb(double b) => b < 1024 ? $"{b:0} B" : $"{b / 1024:0.#} KB";
+            var line = $"frame cost: {ms:0.0} ms (max {costMax:0.0}), scripts' Update {sc:0.00} ms, GC {Kb(g)}/frame (the editor's share included)";
+            if (lastCost is var (pms, psc, pg))
+            {
+                var more = new List<string>();
+                if (sc > psc * 1.5 && sc - psc > 0.3) more.Add($"scripts' Update {psc:0.00} → {sc:0.00} ms");
+                if (g > pg * 2 && g - pg > 1024) more.Add($"GC {Kb(pg)} → {Kb(g)}/frame");
+                line += more.Count > 0 ? $" — up since the previous check: {string.Join(", ", more)} (what you changed in between is the first suspect)" : "";
+            }
+            lastCost = (ms, sc, g);
+            return line;
+        }
+
+        // ── sounds, animations and effects the game started: what a check otherwise can't hear or see as numbers ──
+        static readonly Dictionary<int, string> played = new();   // per AudioSource / Animator / root ParticleSystem: what it was doing at the last reading
+        static readonly Dictionary<string, (int n, float a, float b, int fa, int fb)> media = new();
+        static void Media(bool log)
+        {
+            float now = Time.time - t0; int f = Time.frameCount;
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            try
+            {
+                foreach (var a in Object.FindObjectsByType<AudioSource>(FindObjectsSortMode.None).Take(300))
+                {
+                    // state "clip@time": a new clip, or the same clip back at its start, is a new sound; a one-shot has no clip of its own
+                    int id = a.GetInstanceID(); played.TryGetValue(id, out var was);
+                    if (!(a.isActiveAndEnabled && a.isPlaying)) { played[id] = null; continue; }
+                    var clip = a.clip ? a.clip.name : "(a one-shot)";
+                    played[id] = clip + "@" + a.time.ToString(inv);
+                    int at = was?.LastIndexOf('@') ?? -1;
+                    bool started = at < 0 || was.Substring(0, at) != clip || a.time + 0.05f < float.Parse(was.Substring(at + 1), inv);
+                    if (log && started) Count(media, $"sound {clip} on {PathOf(a.gameObject)}{(a.spatialBlend > 0.5f ? "" : " (2D)")}", now, f);
+                }
+                foreach (var an in Object.FindObjectsByType<Animator>(FindObjectsSortMode.None).Take(300))
+                {
+                    if (!an.isActiveAndEnabled || !an.runtimeAnimatorController) continue;
+                    var clips = an.GetCurrentAnimatorClipInfo(0);
+                    var top = clips.Length == 0 ? null : clips.OrderByDescending(c => c.weight).First().clip;
+                    var name = top ? top.name : "(no clip)";
+                    int id = an.GetInstanceID(); bool had = played.TryGetValue(id, out var was);
+                    played[id] = name;
+                    if (log && had && was != name) Count(media, $"animation {PathOf(an.gameObject)}: {was} → {name}", now, f);
+                }
+                foreach (var ps in Object.FindObjectsByType<ParticleSystem>(FindObjectsSortMode.None).Take(300))
+                {
+                    if (ps.transform.parent && ps.transform.parent.GetComponentInParent<ParticleSystem>()) continue;   // a sub-emitter goes with its root
+                    int id = ps.GetInstanceID(); played.TryGetValue(id, out var was);
+                    var state = ps.isEmitting ? "on" : "off"; played[id] = state;
+                    if (log && state == "on" && was != "on") Count(media, $"particles {PathOf(ps.gameObject)} started", now, f);
+                }
+            }
+            catch { }
+        }
 
         static void Scan(bool log)
         {
@@ -848,17 +934,20 @@ public static partial class Hot
             }
             foreach (var kv in made) lines.Add((kv.Value.a, $"{Span(kv.Value)} +{kv.Value.n} {kv.Key}"));
             foreach (var kv in gone) lines.Add((kv.Value.a, $"{Span(kv.Value)} −{kv.Value.n} {kv.Key} (destroyed)"));
+            foreach (var kv in media) lines.Add((kv.Value.a, $"{Span(kv.Value)} {kv.Key}{(kv.Value.n > 1 ? $" ×{kv.Value.n}" : "")}"));
             var sim = new HashSet<string>(HeldBySim());
             var ins = presses.OrderBy(p => p.a).Select(p => $"{p.key}{(sim.Contains(p.key) ? "*" : "")} {p.a:0.00}–{(p.b < 0 ? "end" : p.b.ToString("0.00") + "s")}").ToList();
             if (mouseA >= 0) ins.Add($"mouse moved Δ({mouseSum.x:0}, {mouseSum.y:0}) {mouseA:0.00}–{mouseB:0.00}s");
             if (ins.Count > 0) lines.Add((presses.Count > 0 ? presses.Min(p => p.a) : mouseA, "input the game got: " + string.Join(", ", ins.Take(8)) + (ins.Count > 8 ? $", +{ins.Count - 8} more" : "") + (sim.Count > 0 ? " (* also sent by FlexLab)" : "")));
             if (usualN > 0) lines.Add((0, $"{usualN} object{(usualN == 1 ? "" : "s")} jumped as in earlier checks (left out)"));
-            if (lines.Count == 0) return $"world during the check ({frames} frames): nothing made or destroyed, no jumps, no falls, no input\n";
+            if (lines.Count == 0) return $"world during the check ({frames} frames): nothing made or destroyed, no jumps, no falls, no input, no sound, animation or particles started\n"
+                                        + (CostLine() is string c0 ? "  " + c0 + "\n" : "");
             var sorted = lines.OrderBy(l => l.t).Select(l => l.s).ToList();
             var sb = new System.Text.StringBuilder($"world during the check ({frames} frames; changes the check's own lines made are left out; s/f from its start):\n");
             foreach (var l in sorted.Take(10)) sb.AppendLine("  " + l);
             if (sorted.Count > 10) sb.AppendLine($"  +{sorted.Count - 10} more");
             foreach (var h in InputHints()) sb.AppendLine("  " + h);
+            if (CostLine() is string cost) sb.AppendLine("  " + cost);
             return sb.ToString();
         }
 
@@ -891,7 +980,7 @@ public static partial class Hot
         }
         // keys FlexLab itself pressed during the check (they're released by now; the key names it used)
         internal static readonly HashSet<string> simKeys = new();
-        static IEnumerable<string> HeldBySim() => simKeys.Select(k => { if (k.StartsWith("mouse ")) return k; try { var t = System.Type.GetType("UnityEngine.InputSystem.Key, Unity.InputSystem"); return t != null ? System.Enum.Parse(t, k.Length == 1 && char.IsDigit(k[0]) ? "Digit" + k : k, true).ToString() : k; } catch { return k; } });
+        static IEnumerable<string> HeldBySim() => simKeys.Select(k => { if (k.StartsWith("mouse ") || k.StartsWith("pad", System.StringComparison.OrdinalIgnoreCase)) return k; try { var t = System.Type.GetType("UnityEngine.InputSystem.Key, Unity.InputSystem"); return t != null ? System.Enum.Parse(t, k.Length == 1 && char.IsDigit(k[0]) ? "Digit" + k : k, true).ToString() : k; } catch { return k; } });
     }
 
     // ── savepoint: put the scene back to a saved moment (positions, parents, active flags, Rigidbody velocities, which objects exist) ──

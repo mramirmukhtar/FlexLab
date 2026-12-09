@@ -10,8 +10,12 @@ namespace FlexLab.Live
     /// index of topics; each topic is a `## <name> — <what>` section of AGENT-MORE.md.
     static class AgentHelp
     {
-        static string unity, project;   // read on the main thread: Instructions() is asked on the server's threads
-        [UnityEditor.InitializeOnLoadMethod] static void Remember() { unity = UnityEngine.Application.unityVersion; project = Path.GetFullPath("."); }
+        static string unity, project, names = "";   // read on the main thread: Instructions() and the tool list are asked on the server's threads
+        [UnityEditor.InitializeOnLoadMethod] static void Remember()
+        {
+            unity = UnityEngine.Application.unityVersion; project = Path.GetFullPath(".");
+            try { names = string.Join(", ", Topics().Select(t => t.name)); } catch { }
+        }
 
         public static string Run(JObject a)
         {
@@ -33,6 +37,9 @@ namespace FlexLab.Live
             if (parts.Any(p => p.StartsWith("no topic"))) parts.Add(index);
             return string.Join("\n\n", parts);
         }
+
+        /// The topic names, for the help tool's description: a guessed topic costs a call.
+        public static string TopicNames() => names;
 
         static string PackageFile(string name)
         {
@@ -66,7 +73,7 @@ namespace FlexLab.Live
                 "- A request with more than one step: write your task list first (TodoWrite / TaskCreate — the person watches it in Unity too), " +
                 "keep exactly one item in progress, tick each as soon as it is done and checked.\n" +
                 "- Never commit or push unless the person asks.\n" +
-                "Read `help {topic:\"rules\"}` once before your first change in this project (all the rules); `help` lists the other topics.";
+                "Read `help {topic:\"rules\"}` once before your first change in this project (all the rules) and `help {topic:\"outside\"}` for your own tools (pins, recorder, inbox, changes); `help` lists the other topics.";
         }
 
         sealed class Topic { public string name, title, body; }

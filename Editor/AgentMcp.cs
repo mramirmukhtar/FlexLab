@@ -1129,16 +1129,18 @@ namespace FlexLab.Live
                         ["code"] = new JObject { ["type"] = "string", ["description"] = "C# lines, like a method body" },
                         ["file"] = new JObject { ["type"] = "string", ["description"] = "or a path to a file with these lines" },
                         ["fresh"] = new JObject { ["type"] = "boolean", ["description"] = "put the scene back to the savepoint (Hot.Save) before running; the first fresh run takes the savepoint. Default: on for a check with Hot.Expect in Play, off otherwise" },
-                        ["name"] = new JObject { ["type"] = "string", ["description"] = "keep this check under a name for this Play, so `run {recheck:true}` can rerun it" },
+                        ["name"] = new JObject { ["type"] = "string", ["description"] = "keep this check under a name, so `run {recheck:true}` can rerun it; once it fully passes in Play it is saved to FlexLabChecks/<name>.check for later Plays and teammates" },
                         ["patch"] = new JObject { ["type"] = "array", ["items"] = new JObject { ["type"] = "object", ["properties"] = new JObject { ["old"] = new JObject { ["type"] = "string" }, ["new"] = new JObject { ["type"] = "string" } } },
                             ["description"] = "instead of code: [{old, new}] exact text replacements applied to the last run's code (or to the check kept as `name`), then it runs — fix a small error without sending the whole check again; `old` must be found once" },
                         ["play"] = new JObject { ["type"] = new JArray("boolean", "string"), ["description"] = "true (with code, outside Play): enter Play and run the check there; the game stays on (paused between checks) so the .cs edits you save next apply in it in about half a second; FlexLab leaves this Play when your request ends — no need to turn it off. " +
                             "\"on\" | \"off\" | \"restart\" without code: enter, leave or restart Play; answers once the first frames have run (or the editor is back, scripts recompiled), with the console errors on the way; restart is a fresh start, the game's state is not kept. \"restart\" with code: restart, then run the check on the fresh game" },
                         ["recheck"] = new JObject { ["type"] = "boolean", ["description"] = "rerun the checks kept by name (all, or `names`) against the current code, each as it was run; one table of their Hot.Expect rows, marking rows that changed since the previous run" },
-                        ["names"] = new JObject { ["type"] = "array", ["items"] = new JObject { ["type"] = "string" }, ["description"] = "with recheck: check names; all when left out" },
+                        ["names"] = new JObject { ["type"] = "array", ["items"] = new JObject { ["type"] = "string" }, ["description"] = "with recheck: check names (kept in this Play or saved); all kept when left out" },
+                        ["saved"] = new JObject { ["type"] = "boolean", ["description"] = "with recheck: every saved check (FlexLabChecks/*.check — a named check that fully passed in Play is saved there): the mechanics' regression suite, in Play" },
                         ["confirm"] = new JObject { ["type"] = "boolean", ["description"] = "required for code that deletes or overwrites project data (assets, files, a new scene) — only when the person asked for it" },
                         ["tests"] = new JObject { ["type"] = "string", ["enum"] = new JArray("editmode", "playmode"), ["description"] = "instead of code: run the project's Unity tests (Test Runner) and get passed/failed/skipped, each failure's message and first stack line; `filter`: a namespace, class or test (\"MyGame.Tests.InventoryTests\")" },
                         ["filter"] = new JObject { ["type"] = "string", ["description"] = "with tests: only tests whose full name starts with this" },
+                        ["everywhere"] = new JObject { ["type"] = "boolean", ["description"] = "with code, in a FlexLab room: run the same lines for everyone (host and guests) and get each one's result by name — \"did the door open for the guest too?\"" },
                     },
                 },
             },
@@ -1213,7 +1215,7 @@ namespace FlexLab.Live
                 }),
             Tool("help", "FlexLab's rules on one topic, on demand (the core rules list the topics). Read a topic before the work it covers. " +
                 "Without `topic`: the list of topics.",
-                new JObject { ["topic"] = new JObject { ["type"] = "string", ["description"] = "a topic from the core rules' list (several: comma-separated)" } }),
+                new JObject { ["topic"] = new JObject { ["type"] = "string", ["description"] = "one of: rules, " + AgentHelp.TopicNames() + " (several: comma-separated; this project's own tools too)" } }),
             Tool("pausepoint", "A breakpoint that reads without editing (Play only): puts a probe before the statement at file:line — in memory, the file on disk " +
                 "is never changed — and answers when the game reaches it, with the parameters, locals assigned there, the fields of `this`, the watch values, " +
                 "the call path and the frame. The probe goes after `hits` hits (default 1) or `timeout` s of game time (default 20; then it says the line " +
@@ -1308,7 +1310,7 @@ namespace FlexLab.Live
                 using var rt = await AgentTraffic.Take(Guid.NewGuid().ToString("N"), await Who(tc), a["tests"] != null ? "Unity tests" : "recheck", WaitFor(tc));
                 if (rt == null) return Text(AgentTraffic.Waiting(WaitFor(tc)), false);
                 if (a["tests"] != null) return await AgentTests.Run(a, tc, tid);   // the project's Unity tests (AgentTests)
-                return await Recheck((a["names"] as JArray)?.Select(x => (string)x).ToArray());
+                return await Recheck((a["names"] as JArray)?.Select(x => (string)x).ToArray(), (bool?)a["saved"] == true);
             }
             var code = (string)a["code"];
             if (string.IsNullOrWhiteSpace(code) && !string.IsNullOrEmpty((string)a["file"])) code = File.ReadAllText(Path.GetFullPath((string)a["file"]));
@@ -1396,6 +1398,12 @@ namespace FlexLab.Live
                 return await await Main(() => AgentPlay.StartRun(a, c0, id0, "FlexLab restarted Play first — the last edit can't apply to the running game: " + why, state: "restart"));
             }
             AgentTraffic.Doing(turnToken, "check");
+            // everywhere: the same lines for everyone in the FlexLab room (host and guests), answers by name — what the CLI's --everywhere does
+            if ((bool?)a["everywhere"] == true)
+            {
+                var all = await await Main(() => RemoteRun.Everywhere(code));
+                return AgentCompile.WithNote(Text(all, all.Contains(" ERROR ") || all.Contains("did not answer")), note);
+            }
             // what the run changes in files and open scenes belongs to its request (RequestChanges, for Rewind)
             var chatId = c0?.Request.QueryString["chat"];
             var scope = await Main(() => { var (rc, rq, rt) = outside ? AgentTurns.Now : LiveAgent.RequestOf(null, chatId); return RequestChanges.BeginRun(rq, rc, rt); });
@@ -1440,12 +1448,12 @@ namespace FlexLab.Live
         internal static double WaitTest;   // self-tests: a short wait
 
         // run {recheck:true}: the kept checks again, resumed and paused like a run
-        static async Task<JObject> Recheck(string[] names)
+        static async Task<JObject> Recheck(string[] names, bool saved = false)
         {
             {
                 await Settle(30);
                 await Main(() => { if (EditorApplication.isPlaying && EditorApplication.isPaused && SessionState.GetBool(PausedKey, false)) { EditorApplication.isPaused = false; SessionState.SetBool(PausedKey, false); } return true; });
-                var all = await Main(() => HotReload.RecheckAsync(names)); var text = await all;
+                var all = await Main(() => HotReload.RecheckAsync(names, saved)); var text = await all;
                 await Main(() => { if (EditorApplication.isPlaying && !EditorApplication.isPaused && PauseAfterCheck) { EditorApplication.isPaused = true; SessionState.SetBool(PausedKey, true); } return true; });
                 return Text(text, false);
             }
@@ -1635,9 +1643,17 @@ namespace FlexLab.Live
                 var l = lines[i];
                 if (l.StartsWith("world during the check (") && l.TrimEnd().EndsWith(":"))
                 {
-                    int n = 0; while (i + 1 < lines.Length && lines[i + 1].StartsWith("  ")) { i++; n++; }
+                    // sounds, animations, effects and the frame's cost stay: they are evidence a passing check is read for
+                    int n = 0; var keep = new System.Collections.Generic.List<string>();
+                    while (i + 1 < lines.Length && lines[i + 1].StartsWith("  "))
+                    {
+                        i++;
+                        if (System.Text.RegularExpressions.Regex.IsMatch(lines[i], @"^  (frame cost: |\S+ \S+ (sound|animation|particles) )")) keep.Add(lines[i]); else n++;
+                    }
                     var frames = System.Text.RegularExpressions.Regex.Match(l, @"\((\d+) frames").Groups[1].Value;
-                    res.Add($"world during the check ({frames} frames): {n} line(s) of events — given in full when a row fails");
+                    res.Add(n > 0 ? $"world during the check ({frames} frames): {n} more line(s) of events — given in full when a row fails" + (keep.Count > 0 ? ";" : "")
+                                  : $"world during the check ({frames} frames):");
+                    res.AddRange(keep);
                     continue;
                 }
                 if (l.StartsWith("say: "))

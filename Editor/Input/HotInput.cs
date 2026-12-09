@@ -1,4 +1,4 @@
-// Key and mouse presses in the game for agent checks (Hot.Press, Hot.Hold, Hot.Mouse, Hot.Click), through the Input System.
+// Key, mouse and gamepad presses in the game for agent checks (Hot.Press, Hot.Hold, Hot.Mouse, Hot.Click, Hot.Stick), through the Input System.
 // Only present when the project has com.unity.inputsystem. Works without focus and in batchmode (virtual devices).
 using System;
 using System.Collections.Generic;
@@ -50,6 +50,10 @@ namespace FlexLab.Live
             if (m != null && (n is "mouseleft" or "leftmouse" or "mouse0")) return m.leftButton;
             if (m != null && (n is "mouseright" or "rightmouse" or "mouse1")) return m.rightButton;
             if (m != null && (n is "mousemiddle" or "middlemouse" or "mouse2")) return m.middleButton;
+            var g = Gamepad.current ?? InputSystem.GetDevice<Gamepad>();
+            if (n == "padleftstickmoved") return g?.leftStick;
+            if (n == "padrightstickmoved") return g?.rightStick;
+            try { if (PadButton(name) is GamepadButton pb) return g?[pb]; } catch { return null; }
             var kb = Keyboard.current;
             try { return kb?[Parse(name)]; } catch { return null; }
         }
@@ -75,6 +79,7 @@ namespace FlexLab.Live
             InputSystem.onBeforeUpdate -= BeforeUpdate;
             InputSystem.onActionChange -= OnAction; fired.Clear();
             keys.Clear(); buttons = 0; pendingDelta = lastDelta = Vector2.zero;
+            pad.Clear(); leftStick = rightStick = Vector2.zero;
             if (!prepared) return;
             var st = InputSystem.settings;
             st.editorInputBehaviorInPlayMode = prevEditor; st.backgroundBehavior = prevBackground;
@@ -94,10 +99,61 @@ namespace FlexLab.Live
             throw new ArgumentException($"no key \"{name}\". Mouse buttons: LeftMouse, RightMouse, MiddleMouse (or Mouse0/1/2). Keys: {string.Join(", ", all)}");
         }
 
-        public static void Down(string key) { Prepare(); keys.Add(Parse(key)); keysVer++; used = true; }
-        public static void Up(string key) { Prepare(); keys.Remove(Parse(key)); keysVer++; }
-        public static void UpAll() { keys.Clear(); keysVer++; }
-        public static string HeldNames() => string.Join(", ", keys);
+        public static void Down(string key)
+        {
+            Prepare();
+            if (PadButton(key) is GamepadButton b) { PadReady(); pad.Add(b); padVer++; used = true; return; }
+            keys.Add(Parse(key)); keysVer++; used = true;
+        }
+        public static void Up(string key)
+        {
+            Prepare();
+            if (PadButton(key) is GamepadButton b) { pad.Remove(b); padVer++; return; }
+            keys.Remove(Parse(key)); keysVer++;
+        }
+        public static void UpAll() { keys.Clear(); keysVer++; if (pad.Count > 0 || leftStick != Vector2.zero || rightStick != Vector2.zero) { pad.Clear(); leftStick = rightStick = Vector2.zero; padVer++; } }
+        public static string HeldNames() => string.Join(", ", keys.Select(k => k.ToString()).Concat(pad.Select(b => "Pad" + b))
+            .Concat(leftStick != Vector2.zero ? new[] { "left stick" } : new string[0]).Concat(rightStick != Vector2.zero ? new[] { "right stick" } : new string[0]));
+
+        // ── a virtual gamepad, added only when a check first uses one (a pad present can change what a game shows) ──
+        static readonly HashSet<GamepadButton> pad = new();
+        static Vector2 leftStick, rightStick;
+        static int padVer, padDyn = -1, padEd = -1;
+        static void PadReady() { if (Gamepad.current == null && InputSystem.GetDevice<Gamepad>() == null) InputSystem.AddDevice<Gamepad>(); }
+        /// A gamepad button by name: "PadA" / "PadSouth", PadB/East, PadX/West, PadY/North, PadStart, PadSelect, PadLB / PadLeftShoulder,
+        /// PadRB, PadLT / PadLeftTrigger, PadRT, PadL3 / PadLeftStick, PadR3, PadUp / PadDpadUp, PadDown, PadLeft, PadRight. null: not a pad name.
+        public static GamepadButton? PadButton(string name)
+        {
+            var n = (name ?? "").Replace(" ", "").ToLowerInvariant();
+            if (n.StartsWith("gamepad")) n = n.Substring(7); else if (n.StartsWith("pad")) n = n.Substring(3); else return null;
+            n = n.TrimStart('.', '/', '_');
+            switch (n)
+            {
+                case "a": return GamepadButton.South; case "b": return GamepadButton.East; case "x": return GamepadButton.West; case "y": return GamepadButton.North;
+                case "lb": return GamepadButton.LeftShoulder; case "rb": return GamepadButton.RightShoulder;
+                case "lt": return GamepadButton.LeftTrigger; case "rt": return GamepadButton.RightTrigger;
+                case "l3": return GamepadButton.LeftStick; case "r3": return GamepadButton.RightStick;
+                case "up": return GamepadButton.DpadUp; case "down": return GamepadButton.DpadDown; case "left": return GamepadButton.DpadLeft; case "right": return GamepadButton.DpadRight;
+                case "back": return GamepadButton.Select;
+            }
+            if (Enum.TryParse<GamepadButton>(n, true, out var b)) return b;
+            throw new ArgumentException($"no gamepad button \"{name}\". Pad buttons: PadA, PadB, PadX, PadY (or PadSouth/East/West/North), PadStart, PadSelect, PadLB, PadRB, PadLT, PadRT, PadL3, PadR3, PadUp, PadDown, PadLeft, PadRight");
+        }
+        /// A stick held at (x, y), each -1..1, until set back to (0, 0) or the check ends: side "left" or "right".
+        public static void Stick(string side, Vector2 value)
+        {
+            Prepare(); PadReady();
+            var v = Vector2.ClampMagnitude(value, 1);
+            if ((side ?? "").Trim().ToLowerInvariant().StartsWith("r")) rightStick = v; else leftStick = v;
+            padVer++; used = true;
+        }
+        static GamepadState PadState()
+        {
+            var st = new GamepadState { leftStick = leftStick, rightStick = rightStick };
+            foreach (var b in pad)
+                if (b == GamepadButton.LeftTrigger) st.leftTrigger = 1; else if (b == GamepadButton.RightTrigger) st.rightTrigger = 1; else st = st.WithButton(b);
+            return st;
+        }
         public static void Move(Vector2 delta) { Prepare(); pendingDelta += delta; position += delta; mouseVer++; used = true; }
         static bool used;
         /// Whether simulated input was sent since the last call (a check's result notes an unlocked cursor then).
@@ -135,6 +191,8 @@ namespace FlexLab.Live
             var m = Mouse.current ?? InputSystem.GetDevice<Mouse>();
             ref int kv = ref (t == InputUpdateType.Dynamic ? ref keysDyn : ref keysEd);
             if (kb != null && kv != keysVer) { InputState.Change(kb, new KeyboardState(keys.ToArray()), t); kv = keysVer; }
+            ref int pv = ref (t == InputUpdateType.Dynamic ? ref padDyn : ref padEd);
+            if (pv != padVer && (Gamepad.current ?? InputSystem.GetDevice<Gamepad>()) is Gamepad g) { InputState.Change(g, PadState(), t); pv = padVer; }
             if (m == null) return;
             if (t == InputUpdateType.Dynamic)
             {

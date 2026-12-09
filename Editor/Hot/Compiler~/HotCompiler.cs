@@ -815,7 +815,10 @@ namespace FlexLab.Live.HotCompiler
             public HashSet<string> Ifaces = new HashSet<string>();
             public readonly Dictionary<string, string> Adapters = new Dictionary<string, string>();
 
-            /// New interfaces of a class (not on the running type): your own ones — adapter; Unity/FishNet/.NET ones — restart.
+            static bool IsMono(INamedTypeSymbol t) { for (var b = t?.BaseType; b != null; b = b.BaseType) if (b.ToDisplayString() == "UnityEngine.MonoBehaviour") return true; return false; }
+
+            /// New interfaces of a class (not on the running type): your own ones — adapter; UI event ones (IPointerClickHandler…) — a relay
+            /// component; other Unity/FishNet/.NET ones — restart.
             void NewInterfaces(TypeDeclarationSyntax node, INamedTypeSymbol orig, string hotCs)
             {
                 if (node.BaseList == null || Pre == null) return;
@@ -827,6 +830,14 @@ namespace FlexLab.Live.HotCompiler
                     var it = model.GetTypeInfo(bt.Type).Type as INamedTypeSymbol;
                     if (it == null || it.TypeKind != TypeKind.Interface || have.Contains(Meta(it))) continue;
                     var asm = it.ContainingAssembly?.Name ?? "";
+                    // a UI event interface (IPointerClickHandler…) on a MonoBehaviour: a hidden relay component per interface on its objects
+                    if (!it.IsGenericType && it.ContainingNamespace?.ToDisplayString() == "UnityEngine.EventSystems" && it.AllInterfaces.Any(x => x.Name == "IEventSystemHandler")
+                        && IsMono(orig) && it.GetMembers().OfType<IMethodSymbol>().All(m => m.MethodKind == MethodKind.Ordinary && m.Parameters.Length == 1))
+                    {
+                        map.Add("uievent|" + Meta(orig) + "|" + it.Name + "|" + string.Join(",", it.GetMembers().OfType<IMethodSymbol>().Select(m => m.Name)));
+                        notes.Add(file + ": " + orig.Name + " — new UI event interface " + it.Name + " (for existing objects — via a hidden relay component)");
+                        continue;
+                    }
                     if (it.IsGenericType || asm.StartsWith("Unity") || asm.StartsWith("FishNet") || asm.StartsWith("System") || asm == "mscorlib" || asm == "netstandard")
                     {
                         notes.Add("RESTART: " + file + ": " + orig.Name + " — new interface " + it.Name + " (Unity/FishNet/.NET or generic) — for existing objects after restarting Play");

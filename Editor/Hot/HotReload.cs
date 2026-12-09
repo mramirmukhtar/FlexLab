@@ -568,6 +568,39 @@ namespace FlexLab.Live.Hot
                    + (parts.Count > 8 ? $"; +{parts.Count - 8} more" : "");
         }
 
+        // ── saved checks: a named check that passed, in FlexLabChecks/<name>.check (project root, for git): the mechanics' regression suite ──
+        public const string ChecksDir = "FlexLabChecks";
+        static string CheckFile(string name) => Path.Combine(ChecksDir, string.Concat(name.Select(ch => Path.GetInvalidFileNameChars().Contains(ch) || ch == ' ' ? '-' : ch)) + ".check");
+        static string SaveCheck(string name, NamedCheck c)
+        {
+            try
+            {
+                var f = CheckFile(name);
+                Directory.CreateDirectory(ChecksDir);
+                File.WriteAllText(f, $"// FlexLab check \"{name}\" — passed {c.Last.Count} rows on {DateTime.Now:yyyy-MM-dd HH:mm}; fresh: {(c.Fresh ? "true" : "false")}\n" + c.Code.TrimEnd() + "\n");
+                return f.Replace('\\', '/');
+            }
+            catch { return null; }
+        }
+        /// The saved checks' names (FlexLabChecks/*.check).
+        public static List<string> SavedChecks()
+        {
+            try { return Directory.Exists(ChecksDir) ? Directory.GetFiles(ChecksDir, "*.check").Select(f => LoadCheck(f).name).Where(n => n != null).OrderBy(n => n).ToList() : new List<string>(); }
+            catch { return new List<string>(); }
+        }
+        static (string name, NamedCheck check) LoadCheck(string file)
+        {
+            try
+            {
+                var text = File.ReadAllText(file).Replace("\r", "");
+                var first = text.Split('\n')[0];
+                var m = System.Text.RegularExpressions.Regex.Match(first, @"^// FlexLab check ""(.+?)"".*fresh: (true|false)");
+                if (!m.Success) return (Path.GetFileNameWithoutExtension(file), new NamedCheck { Code = text, Fresh = true });
+                return (m.Groups[1].Value, new NamedCheck { Code = text.Substring(first.Length + 1), Fresh = m.Groups[2].Value == "true" });
+            }
+            catch { return (null, null); }
+        }
+
         // ── named checks: kept for this Play, rerun together against the current code ──
         sealed class NamedCheck { public string Code, Kind; public bool Fresh; public int Runs; public List<(string name, bool ok, string detail)> Last, Prev; }
         static readonly Dictionary<string, NamedCheck> named = new();
@@ -576,11 +609,21 @@ namespace FlexLab.Live.Hot
 
         /// Rerun the checks kept by name (all, or those named) one after another, each as it was run (fresh or not), and give one table:
         /// per check its Hot.Expect rows, marking rows that differ from that check's previous run.
-        public static async System.Threading.Tasks.Task<string> RecheckAsync(IEnumerable<string> names = null)
+        public static async System.Threading.Tasks.Task<string> RecheckAsync(IEnumerable<string> names = null, bool saved = false)
         {
             var want = names?.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim()).ToList();
-            var list = want == null || want.Count == 0 ? namedOrder.ToList() : want;
-            if (list.Count == 0) return "recheck: no named checks in this Play yet (run with a name keeps one)";
+            var onDisk = SavedChecks();
+            var list = want != null && want.Count > 0 ? want : saved ? onDisk : namedOrder.ToList();
+            if (list.Count == 0) return saved ? $"recheck: no saved checks ({ChecksDir}/ is empty: a named check that fully passes in Play is saved there)"
+                                              : "recheck: no named checks in this Play yet (run with a name keeps one)" + (onDisk.Count > 0 ? $"; {onDisk.Count} saved: `saved:true` reruns them" : "");
+            // a saved check not kept in this Play is taken from its file
+            foreach (var n in list.Where(n => !named.ContainsKey(n)).ToList())
+            {
+                var f = Directory.Exists(ChecksDir) ? Directory.GetFiles(ChecksDir, "*.check").FirstOrDefault(x => LoadCheck(x).name == n) : null;
+                if (f == null) continue;
+                named[n] = LoadCheck(f).check; namedOrder.Add(n);
+            }
+            if (list.Any(n => named.ContainsKey(n)) && !EditorApplication.isPlaying && saved) return "recheck: saved checks run in the game — enter Play first (run {play:\"on\"}), then recheck";
             var blocks = new List<string>(); int rows = 0, pass = 0, changed = 0, notPassing = 0;
             foreach (var n in list)
             {
@@ -894,7 +937,13 @@ namespace FlexLab.Live.Hot
             if (text.Length > 0) sb.AppendLine(text);
             sb.Append(ConsoleWatch.Take());
             sb.AppendLine(CodeFooter());
-            if (runName != null && named.TryGetValue(runName, out var nc)) { nc.Prev = nc.Last; nc.Last = global::Hot.Checks.ToList(); nc.Kind = kind; nc.Runs++; }
+            if (runName != null && named.TryGetValue(runName, out var nc))
+            {
+                nc.Prev = nc.Last; nc.Last = global::Hot.Checks.ToList(); nc.Kind = kind; nc.Runs++;
+                // a named check that fully passes in Play is saved beside the project: the mechanic keeps its proof after this Play
+                if (kind == "OK" && EditorApplication.isPlaying && nc.Last.Count > 0 && nc.Last.All(r => r.ok) && SaveCheck(runName, nc) is string saved)
+                    sb.AppendLine($"saved as {saved} — `run {{recheck:true, saved:true}}` reruns every saved check (commit it with the mechanic)");
+            }
             runName = null;
             try { File.WriteAllText(RunResult, sb.ToString()); } catch { }
             var tcs = runTcs; runTcs = null; tcs?.TrySetResult(sb.ToString());
@@ -1077,7 +1126,7 @@ namespace FlexLab.Live.Hot
                 {
                     var parts = line.Split('|');
                     bool twinOnly = parts[0] == "twin";
-                    if (parts[0] is "copy" or "rpc" or "keep" or "override" or "iface" or "generic") continue;
+                    if (parts[0] is "copy" or "rpc" or "keep" or "override" or "iface" or "generic" or "uievent") continue;
                     var on = twinOnly ? parts[1] : parts[0];
                     var hn = twinOnly ? parts[2] : parts[1];
                     var orig = FindType(on, asm);
@@ -1109,6 +1158,23 @@ namespace FlexLab.Live.Hot
                     if (orig == null || ctor == null) continue;
                     HotFields.adapters[(orig, q[2])] = o => ctor.Invoke(new[] { o });
                     if (ifaceNames.Add(q[2])) Dependents(q[2], files);
+                }
+                // New UI event interface (IPointerClickHandler…) on a MonoBehaviour already in the game: its methods go through a hidden relay
+                foreach (var line in map.Where(l => l.StartsWith("uievent|")))
+                {
+                    var q = line.Split('|');   // uievent|old type|interface|methods
+                    var orig = FindType(q[1], asm);
+                    if (orig == null || !latest.TryGetValue(orig, out var hot)) continue;
+                    var relay = EventRelay(q[2]);
+                    if (relay == null) { bad.Add($"RESTART: {orig.Name}: new {q[2]} — the UI event relay isn't available, it works after restarting Play"); continue; }
+                    if (!messages.TryGetValue(orig, out var reg)) messages[orig] = reg = new Dictionary<string, Action<object, object>>();
+                    foreach (var mn in q[3].Split(','))
+                    {
+                        var hm = hot.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic).FirstOrDefault(x => x.Name == mn && x.GetParameters().Length == 1);
+                        if (hm != null) { reg[mn] = Invoker2(hm); methods++; }
+                    }
+                    if (!uiRelays.TryGetValue(orig, out var rs)) uiRelays[orig] = rs = new HashSet<Type>();
+                    rs.Add(relay);
                 }
                 var restart = bad.Where(b => b.StartsWith("RESTART")).Concat(notes.Where(n => n.StartsWith("RESTART"))).Select(r => r.Replace("RESTART: ", "")).ToList();
                 memoryResult = restart.Count > 0 ? string.Join("; ", restart) : null;
@@ -1649,11 +1715,56 @@ namespace FlexLab.Live.Hot
             catch (Exception e) { if (EditorApplication.timeSinceStartup - lastError > 1) { lastError = EditorApplication.timeSinceStartup; Debug.LogException(e, target as Object); } }
         }
 
+        // ── UI event relays (Compiler~/HotEvents.cs): one hidden component per EventSystems interface a class got in Play ──
+        static readonly Dictionary<Type, HashSet<Type>> uiRelays = new();
+        static readonly HashSet<(Component, Type)> uiAttached = new();
+        static Assembly eventsAsm; static bool eventsTried;
+        static Type EventRelay(string iface)
+        {
+            if (eventsAsm == null && !eventsTried)
+            {
+                eventsTried = true;
+                try
+                {
+                    if (!AppDomain.CurrentDomain.GetAssemblies().Any(a => a.GetName().Name == "UnityEngine.UI")) return null;
+                    var src = File.ReadAllText(Path.Combine(PackageDir(), "Editor", "Hot", "Compiler~", "HotEvents.cs"));
+                    var dll = Path.Combine("Library", "FlexLabLive", "HotEvents-" + Hash(src + Application.unityVersion) + ".dll");
+                    if (!File.Exists(dll))
+                    {
+                        Roslyn.Load();
+                        var err = Roslyn.Build(src, Roslyn.With(References()), dll, "FlexLabHotEvents");
+                        if (err != null) { Debug.LogWarning("[hot] UI event relay did not compile: " + err); return null; }
+                    }
+                    eventsAsm = Assembly.Load(File.ReadAllBytes(dll));
+                }
+                catch (Exception e) { Debug.LogWarning("[hot] UI event relay: " + e.Message); }
+            }
+            return eventsAsm?.GetType("FlexLab.Live.HotRuntime.HotEvt_" + iface);
+        }
+        static void AttachUiRelays()
+        {
+            foreach (var kv in uiRelays.ToArray())
+                foreach (var o in Object.FindObjectsByType(kv.Key, FindObjectsInactive.Include, FindObjectsSortMode.None))
+                {
+                    var c = (Component)o;
+                    if (!c) continue;
+                    foreach (var rt in kv.Value)
+                    {
+                        if (!uiAttached.Add((c, rt))) continue;
+                        var p = (MonoBehaviour)c.GetComponent(rt);
+                        if (!p) { p = (MonoBehaviour)c.gameObject.AddComponent(rt); p.hideFlags = HideFlags.HideInInspector | HideFlags.DontSave; }
+                        if (!proxyTargets.TryGetValue(p, out var list)) proxyTargets[p] = list = new List<Component>();
+                        if (!list.Contains(c)) list.Add(c);
+                    }
+                }
+        }
+
         // Objects with new messages (and ones created later) get the relay; new Awake/OnEnable run right away, Start comes from the relay.
         static void AttachProxies()
         {
             if (messages.Count == 0 || EditorApplication.timeSinceStartup - proxyAt < 0.1) return;
             proxyAt = EditorApplication.timeSinceStartup;
+            if (uiRelays.Count > 0) AttachUiRelays();
             foreach (var kv in messages.ToArray())
                 foreach (var o in Object.FindObjectsByType(kv.Key, FindObjectsInactive.Include, FindObjectsSortMode.None))
                 {

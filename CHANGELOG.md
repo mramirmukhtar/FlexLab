@@ -1,5 +1,13 @@
 # What's new in FlexLab
 
+## 0.6.85 — 2026-12-09
+- Saved checks: a named check that fully passes in Play is saved to `FlexLabChecks/<name>.check`, so a mechanic keeps its proof after Play and for teammates. `run {recheck:true, saved:true}` reruns them all as the project's regression suite.
+- A check's report names the sounds the game started, each animation clip change and the particle effects that started, so "did it make its sound" is answered by a row instead of a question to you. It also says what a frame cost (frame time, scripts, garbage per frame) and flags a jump since the previous check.
+- UI event interfaces (`IPointerClickHandler`, `IDragHandler`, `ISubmitHandler`…) added in Play to a class already in the game work at once, with no Play restart.
+- Checks can press a gamepad: `Hot.Press("PadA")`, `Hot.Hold("PadRT")`, `Hot.Stick("left", 0, 1)`.
+- FlexLab MCP's `run` takes `everywhere`, so Claude Desktop and Cursor can check a mechanic for everyone in the room, not only the CLI.
+- FlexLab AI's rules sent with every request are a third shorter. The details moved into help topics the agent reads when it needs them.
+
 ## 0.6.84 — 2026-12-09
 - Restore (FlexLab → Restore) never deletes a file git couldn't read (Git LFS, a slow read): before, such a file was deleted as if it wasn't in the snapshot. Nothing is restored unless your project was saved first, and files that couldn't be read are named.
 - After a reboot FlexLab no longer takes a terminal shell that got an old chat's process number for that chat (it could end it and what ran in it).
