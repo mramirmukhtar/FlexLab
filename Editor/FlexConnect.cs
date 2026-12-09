@@ -365,7 +365,7 @@ namespace FlexLab.Live
         static bool DropAppGuard(JObject s)
         {
             bool had = false;
-            foreach (var ev in new[] { "UserPromptSubmit", "PreToolUse" })
+            foreach (var ev in new[] { "UserPromptSubmit", "PreToolUse", "Stop" })
             {
                 if (s["hooks"]?[ev] is not JArray ups) continue;
                 foreach (var g in ups.OfType<JObject>().ToList())
@@ -398,6 +398,10 @@ namespace FlexLab.Live
             // (answered at once; Unity closed or busy: the call goes ahead)
             if (hooks["PreToolUse"] is not JArray pre) hooks["PreToolUse"] = pre = new JArray();
             pre.Add(new JObject { ["matcher"] = "Edit|Write|MultiEdit|NotebookEdit|Bash", ["hooks"] = new JArray { new JObject { ["type"] = "command",
+                ["command"] = $"curl -s -m 5 -X POST -H \"Content-Type: application/json\" --data-binary @- http://127.0.0.1:{Port}/hook/{Token}/app || exit 0", ["timeout"] = 10 } } });
+            // the end of its turn: the Play FlexLab entered for its checks is left (it can't tell FlexLab otherwise)
+            if (hooks["Stop"] is not JArray stop) hooks["Stop"] = stop = new JArray();
+            stop.Add(new JObject { ["hooks"] = new JArray { new JObject { ["type"] = "command",
                 ["command"] = $"curl -s -m 5 -X POST -H \"Content-Type: application/json\" --data-binary @- http://127.0.0.1:{Port}/hook/{Token}/app || exit 0", ["timeout"] = 10 } } });
             if (s.ToString() == before) return;
             Directory.CreateDirectory(Path.GetDirectoryName(SettingsLocal));

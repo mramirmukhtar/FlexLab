@@ -63,6 +63,29 @@ namespace FlexLab.Live
             var m = Users(); m[who] = DateTime.UtcNow; SaveUsers(m);
         }
 
+        /// An outside Claude Code session that checked through FlexLab ended its turn (its Stop hook): the Play an agent entered is left — unless another agent (FlexLab AI working, or an outside check
+        /// after this moment) uses it. Never the person's own running game.
+        public static void OutsideDone()
+        {
+            Drop("outside");
+            if (!EditorApplication.isPlaying) return;
+            var at = DateTime.UtcNow; var until = EditorApplication.timeSinceStartup + 60; var from = EditorApplication.timeSinceStartup + 2;
+            EditorApplication.CallbackFunction tick = null;
+            tick = () =>
+            {
+                if (!EditorApplication.isPlaying || EditorApplication.timeSinceStartup > until) { EditorApplication.update -= tick; return; }
+                if (EditorApplication.timeSinceStartup < from || AgentMcp.CheckBusy || Busy) return;
+                EditorApplication.update -= tick;
+                if (!SessionState.GetBool(AgentPlayKey, false) || AgentMcp.LastOutsideCheck > at || OthersIn("outside") != null) return;
+                SessionState.SetBool(AgentMcp.PausedKey, false); EditorApplication.isPaused = false; EditorApplication.ExitPlaymode();
+                Debug.Log("[flexlab] left Play: the outside agent that checked in it finished its turn");
+            };
+            EditorApplication.update += tick;
+        }
+
+        /// When an agent last called into this Play (any of them), or MinValue.
+        public static DateTime LastUse { get { var m = Users(); return m.Count > 0 ? m.Values.Max() : DateTime.MinValue; } }
+
         /// The agent is done with Play (its `play:"off"`).
         public static void Drop(string who) { var m = Users(); if (m.Remove(who ?? "")) SaveUsers(m); }
 

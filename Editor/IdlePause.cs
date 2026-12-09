@@ -37,6 +37,14 @@ namespace FlexLab.Live
             if (EditorApplication.isPaused)
             {   // ours, and the person came back to the game: go on
                 if (Ours && playing) { EditorApplication.isPaused = false; Ours = false; }
+                // a Play an agent entered, paused by FlexLab, that no agent has called into for 10 minutes (an app without a turn-end
+                // signal, an agent that forgot play:"off"): left, so a forgotten game doesn't hold the editor
+                else if (Ours && SessionState.GetBool(AgentPlay.AgentPlayKey, false) && !working && !LiveAgent.Busy
+                         && (System.DateTime.UtcNow - AgentPlay.LastUse).TotalMinutes > 10 && (System.DateTime.UtcNow - AgentMcp.LastOutsideCheck).TotalMinutes > 10)
+                {
+                    Ours = false; SessionState.SetBool(AgentMcp.PausedKey, false); EditorApplication.isPaused = false; EditorApplication.ExitPlaymode();
+                    UnityEngine.Debug.Log("[flexlab] left Play: no agent used it for 10 minutes");
+                }
                 return;
             }
             // FlexLab AI at work in the Play it entered: paused soon; the person's own Play: only when Unity is in the background

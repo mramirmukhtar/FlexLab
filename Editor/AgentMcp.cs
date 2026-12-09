@@ -792,8 +792,14 @@ namespace FlexLab.Live
         /// its own files are leased so FlexLab AI's chats leave them alone, and broad git commands wait while others work.
         static async Task<string> AppHook(JObject ev)
         {
-            if ((string)ev["hook_event_name"] != "PreToolUse") return "";
             var session = (string)ev["session_id"] ?? "";
+            if ((string)ev["hook_event_name"] == "Stop")
+            {   // an outside Claude Code session ended its turn: if it checked in Play through FlexLab, that Play is left
+                if (await Main(() => LiveAgent.Owners(session, "").me) != null) return "";
+                if (UsedFlexLabThisTurn((string)ev["transcript_path"])) await Main(() => { AgentPlay.OutsideDone(); return true; });
+                return "";
+            }
+            if ((string)ev["hook_event_name"] != "PreToolUse") return "";
             // FlexLab AI's own processes read this project's settings too: their own hooks do all of this
             if (await Main(() => LiveAgent.Owners(session, "").me) != null) return "";
             var key = "cc:" + session; outsideSeen[key] = DateTime.UtcNow;
@@ -813,6 +819,28 @@ namespace FlexLab.Live
                     "then read the file again (in a few seconds) and make your change on top of theirs.");
             }
             return "";
+        }
+
+        /// Whether the turn that just ended called FlexLab's MCP tools: the transcript's tail after its last prompt.
+        static bool UsedFlexLabThisTurn(string transcript)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(transcript) || !File.Exists(transcript)) return false;
+                using var f = new FileStream(transcript, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                long take = Math.Min(f.Length, 4 << 20); f.Seek(-take, SeekOrigin.End);
+                var buf = new byte[take]; int n = 0; while (n < take) { int r = f.Read(buf, n, (int)take - n); if (r <= 0) break; n += r; }
+                var lines = Encoding.UTF8.GetString(buf, 0, n).Split('\n');
+                // from the end back to the person's last message (a user line whose content is text, not a tool result)
+                for (int i = lines.Length - 1; i >= 0; i--)
+                {
+                    var l = lines[i];
+                    if (l.Contains("\"name\":\"mcp__flexlab__") || l.Contains("unity command flexlab")) return true;
+                    if (l.Contains("\"type\":\"user\"") && !l.Contains("\"tool_result\"") && l.Contains("\"content\":\"")) return false;
+                }
+                return false;
+            }
+            catch { return false; }
         }
 
         // git commands that take or undo everyone's files, not just the caller's
@@ -1118,8 +1146,8 @@ namespace FlexLab.Live
                 ["_meta"] = new JObject { ["anthropic/alwaysLoad"] = true },
                 ["description"] = "Run C# lines in the open Unity game (in Play) or editor, like `unity command flexlab run`: code just saved is applied first " +
                     "(outside Play it waits for Unity to compile the saved scripts and says how it went; no separate wait needed); " +
-                    "`yield return` waits (seconds of game time, Hot.Until, Hot.Step; a wait over ~3 s: Hot.Until(..., fast: true) / Hot.Wait(s, fast: true) runs 4x); Hot.* helpers. Returns the result text and the screenshots the check took, as images. " +
-                    "Without code: `recheck:true` reruns the kept checks, `play:\"on\"|\"restart\"` enters or restarts Play (FlexLab leaves it by itself when your request ends), nothing else gives the last code edit's outcome (OK / ERROR with the compile errors / RESTART) and whether the game is in Play. " +
+                    "`yield return` waits (seconds of game time, Hot.Until, Hot.Step; a wait of 5 s or more runs stepped by itself when that's safe); Hot.* helpers. Returns the result text and the screenshots the check took, as images. " +
+                    "Without code: `recheck:true` reruns the kept checks, `play:\"on\"|\"restart\"` enters or restarts Play (FlexLab leaves it by itself when your request ends in Claude Code or FlexLab AI; from another app leave it with `play:\"off\"` when you're done), nothing else gives the last code edit's outcome (OK / ERROR with the compile errors / RESTART) and whether the game is in Play. " +
                     "Aim for 1–2 runs per task: read everything needed in one run, setup in Hot.Require rows (SETUP = fix the test), then Hot.Expect rows; a check with Hot.Expect in Play starts from the savepoint by itself (fresh:false to go on from the last run).",
                 ["inputSchema"] = new JObject
                 {
@@ -1130,9 +1158,10 @@ namespace FlexLab.Live
                         ["file"] = new JObject { ["type"] = "string", ["description"] = "or a path to a file with these lines" },
                         ["fresh"] = new JObject { ["type"] = "boolean", ["description"] = "put the scene back to the savepoint (Hot.Save) before running; the first fresh run takes the savepoint. Default: on for a check with Hot.Expect in Play, off otherwise" },
                         ["name"] = new JObject { ["type"] = "string", ["description"] = "keep this check under a name, so `run {recheck:true}` can rerun it; once it fully passes in Play it is saved to FlexLabChecks/<name>.check for later Plays and teammates" },
+                        ["stage"] = new JObject { ["type"] = "string", ["description"] = "save `code` as a stage — a named state checks start from (`yield return Hot.Stage(\"name\");`): run fresh; saved when it ends OK with a Hot.Require that held. Its first // line describes the state" },
                         ["patch"] = new JObject { ["type"] = "array", ["items"] = new JObject { ["type"] = "object", ["properties"] = new JObject { ["old"] = new JObject { ["type"] = "string" }, ["new"] = new JObject { ["type"] = "string" } } },
                             ["description"] = "instead of code: [{old, new}] exact text replacements applied to the last run's code (or to the check kept as `name`), then it runs — fix a small error without sending the whole check again; `old` must be found once" },
-                        ["play"] = new JObject { ["type"] = new JArray("boolean", "string"), ["description"] = "true (with code, outside Play): enter Play and run the check there; the game stays on (paused between checks) so the .cs edits you save next apply in it in about half a second; FlexLab leaves this Play when your request ends — no need to turn it off. " +
+                        ["play"] = new JObject { ["type"] = new JArray("boolean", "string"), ["description"] = "true (with code, outside Play): enter Play and run the check there; the game stays on (paused between checks) so the .cs edits you save next apply in it in about half a second; FlexLab leaves this Play when your request ends in Claude Code or FlexLab AI — no need to turn it off; from another app (Claude Desktop, Cursor) leave it with play:\"off\" when you're done (a Play no agent used for 10 minutes is left). " +
                             "\"on\" | \"off\" | \"restart\" without code: enter, leave or restart Play; answers once the first frames have run (or the editor is back, scripts recompiled), with the console errors on the way; restart is a fresh start, the game's state is not kept. \"restart\" with code: restart, then run the check on the fresh game" },
                         ["recheck"] = new JObject { ["type"] = "boolean", ["description"] = "rerun the checks kept by name (all, or `names`) against the current code, each as it was run; one table of their Hot.Expect rows, marking rows that changed since the previous run" },
                         ["names"] = new JObject { ["type"] = "array", ["items"] = new JObject { ["type"] = "string" }, ["description"] = "with recheck: check names (kept in this Play or saved); all kept when left out" },
@@ -1414,11 +1443,11 @@ namespace FlexLab.Live
             JObject res = null; string busy = null;
             // a check (Hot.Expect rows) in Play starts from the savepoint by default: what earlier runs left (a moved player, a broken engine,
             // a crate on the car) doesn't fail it; fresh:false keeps that state on purpose
-            bool fresh = (bool?)a["fresh"] ?? (code != null && System.Text.RegularExpressions.Regex.IsMatch(code, @"\bHot\.Expect\(") && await Main(() => EditorApplication.isPlaying));
+            bool fresh = a["stage"] != null || ((bool?)a["fresh"] ?? (code != null && System.Text.RegularExpressions.Regex.IsMatch(code, @"\bHot\.Expect\(") && await Main(() => EditorApplication.isPlaying)));
             // a fresh check in a Play another agent uses: their game is put back afterwards as it was before this check
             var shared = fresh ? await Main(() => AgentPlay.OthersIn(playKey)) : null;
             var aside = shared != null ? await Main(() => global::Hot.SaveAside()) : null;
-            try { res = AgentCompile.WithNote(AgentCompile.WithNote(await RunCheck(code, fresh, (string)a["name"]), note), postponed); }
+            try { res = AgentCompile.WithNote(AgentCompile.WithNote(await RunCheck(code, fresh, (string)a["name"], (string)a["stage"]), note), postponed); }
             finally
             {
                 if (aside != null)
@@ -1478,26 +1507,28 @@ namespace FlexLab.Live
 
         // no script reload in the middle of a check (another agent's saved script, Unity refreshing when the person clicks into it):
         // it waits until the check is done. Not for code that compiles or reloads on purpose (it would wait for itself).
-        static async Task<JObject> RunCheck(string code, bool fresh = false, string checkName = null)
+        static async Task<JObject> RunCheck(string code, bool fresh = false, string checkName = null, string stage = null)
         {
             bool hold = code == null || !System.Text.RegularExpressions.Regex.IsMatch(code, @"AssetDatabase\.(Refresh|ImportAsset)|RequestScriptReload|RequestScriptCompilation");
             if (hold) await Main(() => { EditorApplication.LockReloadAssemblies(); return true; });
-            try { return await CheckNow(code, fresh, checkName); }
+            try { return await CheckNow(code, fresh, checkName, stage); }
             // let go a moment later: the reply goes out first (a reload right away would cut this call off before it answers)
             finally { if (hold) _ = Task.Delay(1500).ContinueWith(_ => Main(() => { EditorApplication.UnlockReloadAssemblies(); return true; })); }
         }
 
-        static async Task<JObject> CheckNow(string code, bool fresh, string checkName)
+        static async Task<JObject> CheckNow(string code, bool fresh, string checkName, string stage = null)
         {
             // code just saved is applied first; a new outcome of that edit that isn't OK comes on top
+            var t0 = DateTime.UtcNow;
             var status = await Settle(30);
+            var applyS = (DateTime.UtcNow - t0).TotalSeconds;
             var stamp = Stamp();
             var edit = status == null ? "code: still applying the last edit after 30 s — this check ran on the previous code\n"
                      : stamp != lastRunStamp && Kind(status) != "OK" ? "code: " + status.Trim() + "\n\n" : "";
             lastRunStamp = stamp;
             // the Play FlexLab AI entered stands paused between its checks (no game running while the model thinks): a check resumes it
             await Main(() => { if (EditorApplication.isPlaying && EditorApplication.isPaused && SessionState.GetBool(PausedKey, false)) { EditorApplication.isPaused = false; SessionState.SetBool(PausedKey, false); } return true; });
-            var run = await Main(() => HotReload.RunAsync(code, fresh, checkName));
+            var run = await Main(() => HotReload.RunAsync(code, fresh, checkName, stage));
             // a check that stops ticking (Unity lost it) must never hold the one-check lock for good: the next run would wait forever
             if (await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(200))) != run)
                 await Main(() => HotReload.DropCheck("ERROR the check stopped answering after 200 s — dropped it; run it again"));
@@ -1505,7 +1536,8 @@ namespace FlexLab.Live
             // failed under Hot.Fast: speed changes collisions, hits and input, so the FAIL may be the speed's — run it once more at
             // normal speed right away (from the savepoint in Play), and answer with that run
             var fastRows = System.Text.RegularExpressions.Regex.Match(check, @"Checks: (\d+)/(\d+) pass");
-            if (check.Split('\n')[0].Contains("(Hot.Fast)") && fastRows.Success && fastRows.Groups[1].Value != fastRows.Groups[2].Value && await Main(() => EditorApplication.isPlaying))
+            bool broke = check.Split('\n')[0].Contains("stepped wait broke its proof");
+            if ((broke || check.Split('\n')[0].Contains("(Hot.Fast)") && fastRows.Success && fastRows.Groups[1].Value != fastRows.Groups[2].Value) && await Main(() => EditorApplication.isPlaying))
             {
                 await Main(() => { global::Hot.NoFast = true; return true; });
                 try
@@ -1513,7 +1545,8 @@ namespace FlexLab.Live
                     var again = await Main(() => HotReload.RunAsync(code, true, checkName));
                     if (await Task.WhenAny(again, Task.Delay(TimeSpan.FromSeconds(200))) != again)
                         await Main(() => HotReload.DropCheck("ERROR the check stopped answering after 200 s — dropped it; run it again"));
-                    check = $"at {check.Split('\n')[0].Split(new[] { " — ran at " }, StringSplitOptions.None).ElementAtOrDefault(1)?.Split(' ')[0] ?? "4x"} speed (Hot.Fast) it gave {fastRows.Value}; FlexLab ran it again at normal speed from the savepoint — this is that run (Hot.Fast was skipped):\n" + await again;
+                    check = (broke ? "a stepped wait broke its proof (above the rows); FlexLab ran the check again at normal speed from the savepoint — this is that run:\n"
+                                   : $"at {check.Split('\n')[0].Split(new[] { " — ran at " }, StringSplitOptions.None).ElementAtOrDefault(1)?.Split(' ')[0] ?? "4x"} speed (Hot.Fast) it gave {fastRows.Value}; FlexLab ran it again at normal speed from the savepoint — this is that run (Hot.Fast was skipped):\n") + await again;
                 }
                 finally { await Main(() => { global::Hot.NoFast = false; return true; }); }
             }
@@ -1529,9 +1562,21 @@ namespace FlexLab.Live
             // every row passes: say so plainly, and what counts as proof
             var all = System.Text.RegularExpressions.Regex.Match(check, @"Checks: (\d+)/(\d+) pass");
             if (all.Success && all.Groups[1].Value == all.Groups[2].Value && all.Groups[1].Value != "0")
-                text = Passing(text) + $"\nall {all.Groups[1].Value} requirements pass — values the request named, read back, are the proof; a look check is only for requests about the look.";
-            var result = Text(text, Kind(check) == "ERROR");
+            {
+                var errs = System.Text.RegularExpressions.Regex.Match(check, @"console during the check: (\d+) new error");
+                var lag = System.Text.RegularExpressions.Regex.Match(check, @"lag: .*? · (\d+) hitch\w* (?:· (\d+) GC spike)?");
+                int hitchN = lag.Success ? int.Parse(lag.Groups[1].Value) : 0, spikeN = lag.Success && lag.Groups[2].Success ? int.Parse(lag.Groups[2].Value) : 0;
+                var lagNote = hitchN + spikeN > 0 ? $" — but lag: {(hitchN > 0 ? $"{hitchN} hitch{(hitchN == 1 ? "" : "es")}" : "")}{(hitchN > 0 && spikeN > 0 ? ", " : "")}{(spikeN > 0 ? $"{spikeN} GC spike{(spikeN == 1 ? "" : "s")}" : "")} (above): if your change causes it, fix it (pool, spread the work over frames) or report it" : "";
+                text = Passing(text) + (errs.Success && errs.Groups[1].Value != "0"
+                    ? $"\nall {all.Groups[1].Value} rows pass, but {errs.Groups[1].Value} new error(s) were logged while the check ran (console during the check) — a requirement is not proven while its code throws: fix it, or say why it is unrelated."
+                    : $"\nall {all.Groups[1].Value} requirements pass — values the request named, read back, are the proof; a look check is only for requests about the look.") + lagNote;
+            }
+            var shots0 = DateTime.UtcNow;
             var images = await Main(() => Pictures(text));
+            // where this call's time went: the agent sees what to make cheaper (a long apply, compile, wait or picture)
+            var timing = await Main(() => HotReload.LastTiming);
+            text += $"\ntime: apply {applyS:0.0} · {timing} · shots {(DateTime.UtcNow - shots0).TotalSeconds:0.0} = {(DateTime.UtcNow - t0).TotalSeconds:0.0} s";
+            var result = Text(text, Kind(check) == "ERROR");
             foreach (var img in images) ((JArray)result["content"]).Add(new JObject { ["type"] = "image", ["data"] = img, ["mimeType"] = "image/jpeg" });
             return result;
         }
@@ -1648,7 +1693,7 @@ namespace FlexLab.Live
                     while (i + 1 < lines.Length && lines[i + 1].StartsWith("  "))
                     {
                         i++;
-                        if (System.Text.RegularExpressions.Regex.IsMatch(lines[i], @"^  (frame cost: |\S+ \S+ (sound|animation|particles) )")) keep.Add(lines[i]); else n++;
+                        if (System.Text.RegularExpressions.Regex.IsMatch(lines[i], @"^  (lag: |  hitch |  GC spike |  up since |~?\S+ \S+ (sound|animation|particles) )")) keep.Add(lines[i]); else n++;
                     }
                     var frames = System.Text.RegularExpressions.Regex.Match(l, @"\((\d+) frames").Groups[1].Value;
                     res.Add(n > 0 ? $"world during the check ({frames} frames): {n} more line(s) of events — given in full when a row fails" + (keep.Count > 0 ? ";" : "")

@@ -1,5 +1,15 @@
 # What's new in FlexLab
 
+## 0.6.86 — 2026-12-09
+- A failed check explains itself in one `why:` block: what it tried, what its wait was reading (each part of the condition: last value, nearest value and when), the steps before, input the game didn't take, the game's own types it named with their objects and which of their methods ran this Play (`×0 never ran`), and the console and lag around that moment. Fewer reruns spent guessing.
+- The console is read while the check runs: each new error comes with its moment, file and line, the caller, the wait it came in and the row it came before. A check that passes while logging a new error says so and isn't saved. Errors from before the check are counted, not repeated.
+- Lag in every check: usual, p95 and worst frame time, and hitches with what caused them (scripts, physics, rendering, GC, what was made in that frame). A pass that hitched says `— but lag`. `Hot.Lag` asserts it, and a saved check remembers its lag.
+- Long waits speed up only where the game can't tell. A wait of 5 s or more steps 50 ms of game time per frame, like a 20 fps player, with physics at its usual step: 20 s of game time in about a second when the editor is fast. It proves it by counting the physics steps. It stays at 1x when the game reads real time, is networked or paused, a video is recording, or the editor is slow, and the result says why. The old 2x/4x fast waits and their automatic reruns are gone.
+- `Hot.Need` ends a check at a row the rest depends on. Every row and event carries its moment on one clock, and the result ends with where the time went: apply, restore, compile, check, shots.
+- Stages and a game map: the facts list the game's debug commands, input actions, saved stages and saved checks. `run {stage:"name", code}` saves the way to a state, and `yield return Hot.Stage("name")` starts a check from it. A stage that no longer works says so instead of failing the check.
+- The checker costs under 2 ms a frame even with 30,000 objects in the scene.
+- Claude Code in the Claude app or a terminal no longer leaves the game in Play, paused, after its task: when its turn ends, FlexLab leaves the Play the agent entered. From apps that can't signal it (Claude Desktop, Cursor), a paused Play that no agent has used for 10 minutes is left. Your own Play is never stopped.
+
 ## 0.6.85 — 2026-12-09
 - Saved checks: a named check that fully passes in Play is saved to `FlexLabChecks/<name>.check`, so a mechanic keeps its proof after Play and for teammates. `run {recheck:true, saved:true}` reruns them all as the project's regression suite.
 - A check's report names the sounds the game started, each animation clip change and the particle effects that started, so "did it make its sound" is answered by a row instead of a question to you. It also says what a frame cost (frame time, scripts, garbage per frame) and flags a jump since the previous check.

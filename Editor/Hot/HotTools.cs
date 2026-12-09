@@ -363,7 +363,7 @@ public static partial class Hot
             }
             if (ps.Count > 2) line += "\n" + Moves(what, ps);
             Say(line); return true;
-        }, seconds * 4 + 2, what);
+        }, seconds * 4 + 2, what, fast: false);
     }
 
     /// One traced number: Hot.Traced after a Trace, one per item, for Hot.Expect rows (period −1: no full swing seen).
@@ -426,7 +426,7 @@ public static partial class Hot
                 sb.Append("\n  " + st);
             }
             Say(sb.ToString()); return true;
-        }, seconds * 4 + 2, what);
+        }, seconds * 4 + 2, what, fast: false);
     }
 
     static string Moves(string what, List<(float t, Vector3 p)> ps)
@@ -556,7 +556,7 @@ public static partial class Hot
     {
         int b = MouseButton(key);
         if (b >= 0) return Click(b, seconds);
-        In("Down", key); World.simKeys.Add(key); After(seconds, () => In("Up", key)); return seconds + 0.05f;
+        Did("Press " + key); In("Down", key); World.simKeys.Add(key); After(seconds, () => In("Up", key)); return seconds + 0.05f;
     }
     // "LeftMouse", "RightMouse", "MiddleMouse" (or Mouse0/1/2) in Press/Hold/Release are mouse buttons
     static int MouseButton(string key)
@@ -567,21 +567,21 @@ public static partial class Hot
     /// Hold a key down (until Hot.Release(key) or leaving Play): Hot.Hold("W"); yield return 1f; Hot.Release("W");
     public static void Hold(string key)
     {
-        int b = MouseButton(key);
+        int b = MouseButton(key); Did("Hold " + key);
         if (b >= 0) { In("Button", b, true); World.simKeys.Add(b == 0 ? "mouse left" : b == 1 ? "mouse right" : "mouse middle"); return; }
         In("Down", key); World.simKeys.Add(key);
     }
-    public static void Release(string key) { int b = MouseButton(key); if (b >= 0) In("Button", b, false); else In("Up", key); }
+    public static void Release(string key) { Did("Release " + key); int b = MouseButton(key); if (b >= 0) In("Button", b, false); else In("Up", key); }
     /// Hold a gamepad stick (each axis -1..1) until set back to 0 or the check ends: Hot.Stick("left", 0, 1); yield return 1f; Hot.Stick("left", 0, 0);
     /// Pad buttons go through Press/Hold/Release: Hot.Press("PadA"), Hot.Hold("PadRT") (A/B/X/Y, LB/RB/LT/RT, Start, Select, Up/Down/Left/Right, L3/R3).
-    public static void Stick(string side, float x, float y) { In("Stick", side, new Vector2(x, y)); if (x != 0 || y != 0) World.simKeys.Add((side ?? "").Trim().ToLowerInvariant().StartsWith("r") ? "pad right stick moved" : "pad left stick moved"); }
+    public static void Stick(string side, float x, float y) { Did($"Stick {side} ({x:0.##}, {y:0.##})"); In("Stick", side, new Vector2(x, y)); if (x != 0 || y != 0) World.simKeys.Add((side ?? "").Trim().ToLowerInvariant().StartsWith("r") ? "pad right stick moved" : "pad left stick moved"); }
     /// Move the mouse (turn the camera): Hot.Mouse(200, 0) — to the right.
-    public static void Mouse(float dx, float dy) => In("Move", new Vector2(dx, dy));
+    public static void Mouse(float dx, float dy) { Did($"Mouse ({dx:0}, {dy:0})"); In("Move", new Vector2(dx, dy)); }
     /// Cursor is "locked" as far as game code can tell (real locking doesn't work in batchmode or without focus): Hot.LockCursor(); …
     /// Hot.LockCursor(false) — undo it (also happens at the end of Play). The game can "release" it itself (Esc) — just like for a player.
     public static void LockCursor(bool locked = true) => FlexLab.Live.Hot.HotCursor.Lock(locked);
     /// Click (0 — left, 1 — right): yield return Hot.Click();
-    public static float Click(int button = 0, float seconds = 0.1f) { In("Button", button, true); World.simKeys.Add(button == 0 ? "mouse left" : button == 1 ? "mouse right" : "mouse middle"); After(seconds, () => In("Button", button, false)); return seconds + 0.05f; }
+    public static float Click(int button = 0, float seconds = 0.1f) { Did("Click " + (button == 0 ? "left" : button == 1 ? "right" : "middle")); In("Button", button, true); World.simKeys.Add(button == 0 ? "mouse left" : button == 1 ? "mouse right" : "mouse middle"); After(seconds, () => In("Button", button, false)); return seconds + 0.05f; }
 
     // ── new network objects in Play (FishNet) ──
     /// Turn an object into a network "prefab" for everyone in the room (the object becomes a template and leaves the scene):
@@ -590,7 +590,7 @@ public static partial class Hot
     /// Host: spawn an instance of a network prefab — everyone sees it: var d = Hot.NetSpawn("NetDoor", new Vector3(0, 0, 5));
     public static GameObject NetSpawn(string name, Vector3 position, Quaternion? rotation = null) => FlexLab.Live.NetPrefabs.Spawn(name, position, rotation ?? Quaternion.identity);
     /// Wait until everyone in the room has registered the template (the class code must reach them too): yield return Hot.NetReady("NetDoor");
-    public static object NetReady(string name, float timeout = 20) => Until(() => FlexLab.Live.NetPrefabs.Ready(name), timeout, "network template '" + name + "' on everyone");
+    public static object NetReady(string name, float timeout = 20) => Until(() => FlexLab.Live.NetPrefabs.Ready(name), timeout, "network template '" + name + "' on everyone", fast: false);
 
     internal static readonly List<string> PendingShots = new();
     internal static readonly List<string> Shots = new();   // this check's screenshots: listed in its result
@@ -600,11 +600,15 @@ public static partial class Hot
 
     /// Wait until the condition is true (no longer than timeout seconds): yield return Hot.Until(() => gun.Ammo < 30, 3);
     /// Afterwards Hot.Ok tells whether it came true. The result gets an "until: …" line.
-    /// fast: true — the wait runs at 4x game speed (2x on a slow editor), the timeout counts game time; 1x again the moment it ends.
-    public static object Until(System.Func<bool> condition, float timeout = 5, string what = null, bool fast = false) => new UntilWait { Cond = condition, Timeout = timeout, What = what, Fast = fast };
-    /// Wait seconds of game time: yield return Hot.Wait(20, fast: true) — at 4x (2x on a slow editor), the last second at 1x.
-    public static object Wait(float seconds, bool fast = false) => new SecondsWait { Seconds = seconds, Fast = fast };
+    /// A wait of 5 s or more runs stepped by itself when that is safe (the result says how, or why not); fast: false keeps it at 1x,
+    /// fast: true also steps a wait over 1.5 s. The timeout counts game time; the condition is read every frame.
+    public static object Until(System.Func<bool> condition, float timeout = 5, string what = null, bool? fast = null) => new UntilWait { Cond = condition, Timeout = timeout, What = what, Fast = fast };
+    /// Wait seconds of game time: yield return Hot.Wait(20) — stepped like Hot.Until when safe, its last second at the editor's own pace.
+    public static object Wait(float seconds, bool? fast = null) => new SecondsWait { Seconds = seconds, Fast = fast };
     public static bool Ok { get; internal set; }
+    /// New errors and exceptions the game logged since this check began (errors already seen before it are not counted):
+    /// Hot.Expect("no errors while it fires", Hot.Errors == 0, $"{Hot.Errors}").
+    public static int Errors => FlexLab.Live.Hot.ConsoleWatch.DuringErrors;
 
     /// Exactly n game frames, then the check goes on: yield return Hot.Step(5); the game keeps running (a paused game stays paused after them).
     public static object Step(int frames = 1) => new StepWait { Frames = System.Math.Max(1, frames) };
@@ -628,27 +632,149 @@ public static partial class Hot
         WaitFastOff();
         if (timeWas is float t) { if (Application.isPlaying) Time.timeScale = t; timeWas = null; }
         if (captureWas is float c) { Time.captureDeltaTime = c; captureWas = null; }
+        MaxDt = 0;
     }
 
-    internal sealed class UntilWait { public System.Func<bool> Cond; public float Timeout; public string What; public bool Fast; }
-    internal sealed class SecondsWait { public float Seconds; public bool Fast; }
+    internal sealed class UntilWait { public System.Func<bool> Cond; public float Timeout; public string What; public bool? Fast; public int Line = -1; public string Text; public ProbeLeaf[] Leaves; }
+    internal sealed class SecondsWait { public float Seconds; public bool? Fast; }
 
-    // a wait with fast: true — only the wait runs fast, never the lines that judge
-    static float? waitFastWas; static double fastGame0, fastReal0;
-    internal static float WaitFastX; internal static double FastGame, FastReal;
-    internal static bool WaitFasting => waitFastWas != null;
-    internal static bool WaitFastOn(float x)
+    // ── stepped waits: a long wait runs faster only in a way the game can't tell from a 20 fps player's machine ──
+    // Every frame of the wait advances exactly `step` of game time (Time.captureDeltaTime, at most 50 ms and three physics steps) and
+    // frames run back to back; Time.timeScale is never written, physics keeps its fixed step. The result proves it: the physics steps
+    // that ran against game time ÷ fixedDeltaTime, and the largest frame step seen.
+    static float? captureWaitWas; static int vsyncWas, rateWas; static double fastGame0, fastReal0; static float scale0; static int fixed0;
+    internal static double FastGame, FastReal; internal static float FastStep; internal static int FixedSteps, FixedExpected; internal static float MaxDt;
+    internal static string FastBroke, FastDeclined, FastScaleNote;
+    internal static bool WaitFasting => captureWaitWas != null;
+    // per script type: null when it doesn't read real time, else what it reads (a file is read once per Play)
+    static readonly Dictionary<System.Type, string> realReads = new();
+    [UnityEditor.InitializeOnLoadMethod] static void ForgetReaders() => UnityEditor.EditorApplication.playModeStateChanged += st => { if (st == UnityEditor.PlayModeStateChange.EnteredPlayMode) realReads.Clear(); };
+    /// Can a long wait run stepped now? null when it can, else why not (the result says it).
+    static string FastGuard(out float step)
     {
-        if (NoFast || timeWas != null || captureWas != null || waitFastWas != null || !Application.isPlaying || UnityEditor.EditorApplication.isPaused) return false;
-        waitFastWas = Time.timeScale; Time.timeScale = x; WaitFastX = x; fastGame0 = Time.timeAsDouble; fastReal0 = UnityEditor.EditorApplication.timeSinceStartup;
+        step = Mathf.Min(0.05f, Time.maximumDeltaTime, 3 * Time.fixedDeltaTime);
+        if (NoFast) return "rerun at normal speed";
+        if (timeWas != null || captureWas != null) return "Hot.Fast or Hot.Fixed sets time for this check";
+        if (Time.captureDeltaTime != 0) return "the game sets Time.captureDeltaTime itself";
+        if (Time.timeScale == 0) return "the game is paused (timeScale 0)";
+        if (FlexLab.Live.AgentVideo.On) return "a video is being recorded";
+        foreach (var n in new[] { "FishNet.Managing.NetworkManager, FishNet.Runtime", "Mirror.NetworkManager, Mirror", "Unity.Netcode.NetworkManager, Unity.Netcode.Runtime" })
+            if (System.Type.GetType(n) is System.Type nt && Object.FindFirstObjectByType(nt)) return "the game is networked (" + nt.FullName + "): other players run in real time";
+        // a live project script that reads real time would see the wait go by faster
+        if (RealTimeReader() is string reader) return reader;
+        double frameMs = World.RecentFrameMs();
+        if (frameMs > step * 1000 / 1.3) return $"the editor is too slow for a safe speed-up ({frameMs:0} ms a frame; a stepped frame may carry at most {step * 1000:0} ms of game time)";
+        return null;
+    }
+    static string RealTimeReader()
+    {
+        var rx = new System.Text.RegularExpressions.Regex(@"WaitForSecondsRealtime|realtimeSinceStartup|unscaledTime|unscaledDeltaTime|Task\.Delay|dspTime|Stopwatch|DateTime\.(Utc)?Now");
+        var types = new HashSet<System.Type>();
+        foreach (var mb in Object.FindObjectsByType<MonoBehaviour>(FindObjectsSortMode.None))
+            if (mb && mb.isActiveAndEnabled) types.Add(mb.GetType());
+        foreach (var t in types)
+        {
+            if (!realReads.TryGetValue(t, out var hit))
+            {
+                hit = null;
+                try
+                {
+                    var mb = (MonoBehaviour)Object.FindFirstObjectByType(t);
+                    var ms = mb ? UnityEditor.MonoScript.FromMonoBehaviour(mb) : null;
+                    var path = ms ? UnityEditor.AssetDatabase.GetAssetPath(ms) : null;
+                    if (!string.IsNullOrEmpty(path) && path.StartsWith("Assets/") && rx.Match(File.ReadAllText(path)) is var m && m.Success)
+                        hit = $"{System.IO.Path.GetFileName(path)} reads real time ({m.Value})";
+                }
+                catch { }
+                realReads[t] = hit;
+            }
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+    internal static bool WaitFastOn()
+    {
+        if (captureWaitWas != null || !Application.isPlaying || UnityEditor.EditorApplication.isPaused) return false;
+        var why = FastGuard(out var step);
+        if (why != null) { FastDeclined ??= why; return false; }
+        captureWaitWas = Time.captureDeltaTime; vsyncWas = QualitySettings.vSyncCount; rateWas = Application.targetFrameRate;
+        Time.captureDeltaTime = step; QualitySettings.vSyncCount = 0; Application.targetFrameRate = -1; FastStep = step;
+        fastGame0 = Time.timeAsDouble; fastReal0 = UnityEditor.EditorApplication.timeSinceStartup; scale0 = Time.timeScale; fixed0 = FixedSteps;
         return true;
     }
     internal static void WaitFastOff()
     {
-        if (!(waitFastWas is float t)) return;
-        if (Application.isPlaying) { Time.timeScale = t; FastGame += Time.timeAsDouble - fastGame0; }
-        FastReal += UnityEditor.EditorApplication.timeSinceStartup - fastReal0; waitFastWas = null;
+        if (!(captureWaitWas is float c)) return;
+        Time.captureDeltaTime = c; QualitySettings.vSyncCount = vsyncWas; Application.targetFrameRate = rateWas; captureWaitWas = null;
+        FastReal += UnityEditor.EditorApplication.timeSinceStartup - fastReal0;
+        if (!Application.isPlaying) return;
+        double game = Time.timeAsDouble - fastGame0; FastGame += game;
+        int steps = FixedSteps - fixed0, expected = (int)System.Math.Round(game / Time.fixedDeltaTime); FixedExpected += expected;
+        if (System.Math.Abs(steps - expected) > 1 && FastBroke == null) FastBroke = $"{steps} physics steps for {game:0.0} s of game time, {expected} expected";
+        if (MaxDt > FastStep * Mathf.Max(Time.timeScale, scale0) + 1e-4f && FastBroke == null) FastBroke = $"a frame stepped {MaxDt * 1000:0} ms of game time (at most {FastStep * 1000:0} allowed)";
+        if (Time.timeScale != scale0) FastScaleNote = $"the game changed Time.timeScale {scale0:0.##} → {Time.timeScale:0.##} during a wait (left as the game set it)";
     }
+    internal static void ResetFast() { FastGame = FastReal = 0; FixedSteps = FixedExpected = 0; MaxDt = 0; FastBroke = FastDeclined = FastScaleNote = null; }
+    /// The header's line about the waits: stepped (with its proof), declined (why), or nothing.
+    internal static string FastHeader()
+    {
+        if (FastBroke != null) return $" — stepped wait broke its proof ({FastBroke})";
+        if (FastReal > 0) return $" — long waits ran stepped: {FastStep * 1000:0} ms of game time per frame (a {1 / FastStep:0} fps player's frame), {FastGame:0.0} s of game time in {FastReal:0.0} s; {FixedSteps} physics steps of {Time.fixedDeltaTime:0.###} s, as at 1x"
+                                + (FastScaleNote != null ? "; " + FastScaleNote : "");
+        return FastDeclined != null ? $" — waits ran at 1x: {FastDeclined}" : "";
+    }
+
+
+    /// FlexLab wraps a check's Hot.Until(() => a && b, …) in this by itself: a wait that fails says what it read (not for hand use).
+    public static object Probe(object wait, int line, string text, params ProbeLeaf[] leaves)
+    {
+        if (wait is UntilWait u) { u.Line = line; u.Text = text; u.Leaves = leaves; }
+        return wait;
+    }
+    /// The check's source line at its last yield (set by FlexLab): a stuck check says where it stood.
+    public static int Line;
+    /// One part of a wait's condition, read every frame while it waits: its last value, whether it was ever true, how near it came.
+    public sealed class ProbeLeaf
+    {
+        public readonly string Text, NotRead; readonly System.Func<bool> ok; readonly System.Func<object> l, r;
+        public ProbeLeaf(string text, System.Func<bool> ok, System.Func<object> l, System.Func<object> r, string notRead) { Text = text; this.ok = ok; this.l = l; this.r = r; NotRead = notRead; }
+        string last, lastR, nearL; bool ever, threw; float firstTrue = -1, lastTrue = -1, nearT; double gap = double.MaxValue; int reads;
+        internal void Read(float t)
+        {
+            if (NotRead != null || ok == null) return;
+            try
+            {
+                bool v = ok(); reads++;
+                if (v) { ever = true; if (firstTrue < 0) firstTrue = t; lastTrue = t; }
+                object lv = l != null ? l() : v, rv = r?.Invoke();
+                last = Show(lv); lastR = r != null ? Show(rv) : null; threw = false;
+                if (Gap(lv, rv) is double d && d < gap) { gap = d; nearL = last; nearT = t; }
+            }
+            catch { threw = true; }
+        }
+        static string Show(object o) => o == null ? "null" : o is float f ? f.ToString("0.###") : o is double d ? d.ToString("0.###") : o is Vector3 v ? v.ToString("F2")
+            : o is Object uo ? (uo ? uo.name : "null (destroyed)") : o is bool b ? (b ? "true" : "false") : o.ToString();
+        static double? Gap(object a, object b)
+        {
+            if (a is Vector3 va && b is Vector3 vb) return (va - vb).magnitude;
+            try { if (a is System.IConvertible && b is System.IConvertible && !(a is string) && !(b is string) && !(a is bool) && !(a is System.Enum)) return System.Math.Abs(System.Convert.ToDouble(a) - System.Convert.ToDouble(b)); } catch { }
+            return null;
+        }
+        internal string Line()
+        {
+            if (NotRead != null) return $"{Text} — not read ({NotRead})";
+            if (reads == 0) return $"{Text} — " + (threw ? "reading it threw every frame" : "not read (no frame ran)");
+            var s = $"{Text} — last {last}{(lastR != null ? " vs " + lastR : "")}{(threw ? " (then reading it threw)" : "")}, ";
+            s += ever ? $"true {firstTrue:0.00}s" + (lastTrue > firstTrue ? $"–{lastTrue:0.00}s" : "") : "never true";
+            if (!ever && gap < double.MaxValue && lastR != null) s += $", nearest {nearL} at {nearT:0.00}s";
+            return s;
+        }
+    }
+
+    // what the check did, on its clock (a teleport, a key, a wait that ended): the `why:` block shows the steps before a failure
+    internal static readonly List<(float t, int f, string s)> Steps = new();
+    internal static void Did(string s) { if (!World.On) return; Steps.Add((World.T, World.F, s)); if (Steps.Count > 60) Steps.RemoveAt(0); }
+
     internal sealed class StepWait { public int Frames; }
 
     internal static readonly List<string> Out = new();
@@ -670,6 +796,7 @@ public static partial class Hot
         if (lookAt is Vector3 at && Vector3.ProjectOnPlane(at - pos, Vector3.up) is var flat && flat.sqrMagnitude > 1e-4f) rot = Quaternion.LookRotation(flat);
         var cams = lookAt.HasValue ? go.GetComponentsInChildren<Camera>() : new Camera[0];
         foreach (var t in cams.Select(c => c.transform).Prepend(go.transform)) placed.TryAdd(t, (t.position, t.rotation));
+        Did($"Place {go.name} → {pos:F1}");
         Move(go.transform, pos, rot);
         foreach (var c in cams) c.transform.LookAt(lookAt.Value);
     }
@@ -701,7 +828,7 @@ public static partial class Hot
     // ── what the world did while a check ran, apart from the check's own lines: read every game frame ──
     internal static class World
     {
-        sealed class O { public Transform t; public string name; public int parent; public Vector3 p, lp; public float speed; public bool body; }
+        sealed class O { public Transform t; public string name; public int parent; public Vector3 p, lp; public float speed, at; public bool body; }
         static readonly Dictionary<int, O> objs = new();
         static readonly Dictionary<int, (Vector3 from, Vector3 to, float before, float speed, float t, int f)> cands = new();
         static readonly Dictionary<string, (int n, float a, float b, int fa, int fb)> made = new(), gone = new();
@@ -715,6 +842,27 @@ public static partial class Hot
         static string Base(string n) => System.Text.RegularExpressions.Regex.Replace(n.Replace("(Clone)", "").Trim(), @"\s*\(\d+\)$", "");
         static bool Hidden(Transform t) => (t.gameObject.hideFlags & (HideFlags.HideInHierarchy | HideFlags.DontSave)) != 0;
         static string At(float t, int f) => $"{t:0.00}s f{f - f0}";
+        /// The check's clock: seconds and frames from its start ("" outside Play) — rows, console lines, waits and hitches share it.
+        internal static bool On => on;
+        internal static float T => on ? Time.time - t0 : 0;
+        internal static int F => on ? Time.frameCount - f0 : 0;
+        internal static string Stamp() => on ? At(Time.time - t0, Time.frameCount) : "";
+        // the checker's own time and garbage (FlexLab's per-frame reading, the check's lines): kept out of the frame numbers
+        static long ownTicks, ownTotal, ownBytes;
+        internal static void Own(long ticks, long bytes) { ownTicks += ticks; ownTotal += ticks; ownBytes += bytes; }
+        /// The checker's own cost per game frame of this check, ms.
+        /// The checker's time in a usual frame of the check (the median after its first three frames: those carry the setup, the
+        /// check's own first lines and the first full scan).
+        internal static double CheckerMs
+        {
+            get
+            {
+                var own = frames.Skip(3).Select(x => (double)x.own).ToList();
+                if (own.Count >= 5) return Median(own);
+                return on || f0 > 0 ? ownTotal * 1000.0 / System.Diagnostics.Stopwatch.Frequency / System.Math.Max(1, Time.frameCount - f0) : 0;
+            }
+        }
+        internal static double CheckerTotalS => ownTotal / (double)System.Diagnostics.Stopwatch.Frequency;
         static string SelName() => (UnityEditor.Selection.activeObject ? UnityEditor.Selection.activeObject.name : "none") + "|" + UnityEditor.Tools.current;
 
         internal static float Floor()
@@ -728,60 +876,159 @@ public static partial class Hot
         internal static void Begin()
         {
             objs.Clear(); cands.Clear(); simKeys.Clear(); jumps.Clear(); made.Clear(); gone.Clear(); events.Clear(); fell.Clear(); down.Clear(); presses.Clear();
-            media.Clear(); played.Clear(); Cost(true);
+            media.Clear(); played.Clear(); track.Clear(); slipped.Clear(); ownTicks = ownTotal = ownBytes = 0; Cost(true);
             mouseSum = Vector2.zero; mouseA = -1;
             on = UnityEditor.EditorApplication.isPlaying;
             if (!on) return;
             t0 = last = Time.time; f0 = lastFrame = Time.frameCount; floor = Floor();
             var s = SelName().Split('|'); sel = s[0]; tool = s[1];
             Watch();
-            Scan(false); Media(false);
+            nextFull = 0; Scan(false); Media(false);
+            foreach (var w in watch) if (w.t) track.Add(w.t.GetInstanceID());
         }
 
         /// A game frame: what changed since the last reading is the game's doing.
-        internal static void Frame() { if (!on || Time.frameCount == lastFrame) return; lastFrame = Time.frameCount; Scan(true); Media(true); Input(); Selection(); Cost(false); last = Time.time; }
+        /// Real ms per frame lately (the checker's own time included: it is real time the editor spends).
+        internal static double RecentFrameMs()
+        {
+            var last = frames.Skip(System.Math.Max(0, frames.Count - 15)).Where(x => !x.fast).Select(x => (double)x.ms).ToList();
+            return last.Count >= 5 ? Median(last) + CheckerMs : Time.unscaledDeltaTime * 1000;
+        }
+        internal static void Frame() { if (WaitFasting) MaxDt = Mathf.Max(MaxDt, Time.deltaTime); if (!on || Time.frameCount == lastFrame) return; lastFrame = Time.frameCount; Scan(true); Media(true); Input(); Selection(); Cost(false); last = Time.time; }
         /// Right after the check's own lines ran: what they changed is taken as the new state, not logged.
         /// (A sound, animation or effect they started is logged all the same: a check calling gun.Fire() wants to know it made its sound.)
         internal static void Absorb() { if (!on) return; int n = objs.Count; Scan(false); Media(true); if (objs.Count > n) { Physics.SyncTransforms(); floor = Floor(); } }   // a floor the check just made counts
 
-        // ── what a frame cost while the check ran: frame time, the scripts' Update, GC allocated — against the previous check of this Play ──
-        static Unity.Profiling.ProfilerRecorder gc, scripts;
-        static int costN; static double costMs, costMax, costScripts, costGc;
-        static (double ms, double scripts, double gc)? lastCost;
+        // ── lag while the check ran: real time per game frame (the checker's own time left out), hitches with what explains them ──
+        static readonly string[] RecNames = { "GC Allocated In Frame", "BehaviourUpdate", "FixedBehaviourUpdate", "LateBehaviourUpdate", "Physics.Simulate", "Physics.Processing", "Camera.Render", "GC.Collect" };
+        static readonly Dictionary<string, Unity.Profiling.ProfilerRecorder> recs = new();
+        static void StartRecs()
+        {
+            if (recs.Count > 0) { foreach (var r in recs.Values) if (r.Valid && !r.IsRunning) r.Start(); return; }
+            try
+            {
+                var hs = new List<Unity.Profiling.LowLevel.Unsafe.ProfilerRecorderHandle>();
+                Unity.Profiling.LowLevel.Unsafe.ProfilerRecorderHandle.GetAvailable(hs);
+                foreach (var h in hs)
+                {
+                    var name = Unity.Profiling.LowLevel.Unsafe.ProfilerRecorderHandle.GetDescription(h).Name;
+                    if (!RecNames.Contains(name) || recs.ContainsKey(name)) continue;
+                    var r = new Unity.Profiling.ProfilerRecorder(h, 1, Unity.Profiling.ProfilerRecorderOptions.Default); r.Start(); recs[name] = r;
+                }
+            }
+            catch { }
+        }
+        static double Rec(string name, double scale) => recs.TryGetValue(name, out var r) && r.Valid ? r.LastValue / scale : 0;
+        sealed class Fr { public int f; public float t, ms, own; public bool fast; public double scripts, phys, render, gcms, gcb; public bool read; }
+        static readonly List<Fr> frames = new();
+        static Fr pend;
+        static double lastReal; static int costFrame;
+        static (double ms, double scripts, double gc, int hitches)? lastCost;
+        static readonly Dictionary<int, List<string>> frameEvents = new();   // what was made, destroyed or started in a frame
+        static void Note(int f, string s) { if (!on) return; if (!frameEvents.TryGetValue(f, out var l)) frameEvents[f] = l = new List<string>(); if (l.Count < 3) l.Add(s); }
         static void Cost(bool begin)
         {
             try
             {
                 if (begin)
                 {
-                    if (!gc.Valid) gc = Unity.Profiling.ProfilerRecorder.StartNew(Unity.Profiling.ProfilerCategory.Memory, "GC Allocated In Frame");
-                    if (!scripts.Valid) scripts = Unity.Profiling.ProfilerRecorder.StartNew(Unity.Profiling.ProfilerCategory.Scripts, "BehaviourUpdate");
-                    costN = 0; costMs = costMax = costScripts = costGc = 0;
+                    StartRecs(); frames.Clear(); frameEvents.Clear(); pend = null;
+                    lastReal = Time.realtimeSinceStartupAsDouble; costFrame = Time.frameCount;
                     return;
                 }
-                if (Time.timeScale <= 0) return;
-                double ms = Time.unscaledDeltaTime * 1000;
-                costN++; costMs += ms; costMax = System.Math.Max(costMax, ms);
-                if (scripts.Valid) costScripts += scripts.LastValue / 1e6;   // ns
-                if (gc.Valid) costGc += gc.LastValue;
+                // real time per game frame since the last reading, minus what the checker itself spent in it
+                double rn = Time.realtimeSinceStartupAsDouble; int fr = Time.frameCount - costFrame;
+                if (fr <= 0) return;
+                double ms = System.Math.Max(0, ((rn - lastReal) * 1000 - ownTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency) / fr);
+                double ownMs = ownTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / fr;
+                long ownB = ownBytes; ownTicks = 0; ownBytes = 0; lastReal = rn; costFrame = Time.frameCount;
+                // the profiler's counters are the last finished frame's: they belong to the frame read before this one
+                if (pend != null && fr == 1)
+                {
+                    pend.scripts = (Rec("BehaviourUpdate", 1e6) + Rec("FixedBehaviourUpdate", 1e6) + Rec("LateBehaviourUpdate", 1e6));
+                    pend.phys = Rec("Physics.Simulate", 1e6) + Rec("Physics.Processing", 1e6); pend.render = Rec("Camera.Render", 1e6); pend.gcms = Rec("GC.Collect", 1e6);
+                    pend.gcb = System.Math.Max(0, Rec("GC Allocated In Frame", 1) - ownB); pend.read = true;
+                }
+                if (Time.timeScale <= 0 || frames.Count >= 20000) { pend = null; return; }
+                pend = new Fr { f = Time.frameCount - f0, t = Time.time - t0, ms = (float)ms, own = (float)ownMs, fast = WaitFasting };
+                frames.Add(pend);
             }
             catch { }
         }
-        static string CostLine()
+        static double Median(List<double> v) { if (v.Count == 0) return 0; v.Sort(); return v[v.Count / 2]; }
+        static double Pct(List<double> sorted, double p) => sorted.Count == 0 ? 0 : sorted[System.Math.Min(sorted.Count - 1, (int)(sorted.Count * p))];
+        static string Kb(double b) => b < 1024 ? $"{b:0} B" : b < 1024 * 1024 ? $"{b / 1024:0.#} KB" : $"{b / 1048576:0.#} MB";
+        sealed class Hitch { public Fr fr; public string cause; public bool game; }
+        // the 1x frames after the first three (a check's first frames load and compile), hitches and their causes
+        static (List<Fr> real, double usual, double p95, double worst, List<Hitch> hitches, List<Fr> gcSpikes, double gcMean, double scripts) Lag()
         {
-            if (costN < 5) return null;
-            double ms = costMs / costN, sc = costScripts / costN, g = costGc / costN;
-            string Kb(double b) => b < 1024 ? $"{b:0} B" : $"{b / 1024:0.#} KB";
-            var line = $"frame cost: {ms:0.0} ms (max {costMax:0.0}), scripts' Update {sc:0.00} ms, GC {Kb(g)}/frame (the editor's share included)";
-            if (lastCost is var (pms, psc, pg))
+            var real = frames.Skip(3).Where(x => !x.fast).ToList();
+            var ms = real.Select(x => (double)x.ms).ToList(); var sorted = ms.OrderBy(x => x).ToList();
+            double usual = Median(new List<double>(ms)), p95 = Pct(sorted, 0.95), worst = sorted.Count > 0 ? sorted[sorted.Count - 1] : 0;
+            var readF = real.Where(x => x.read).ToList();
+            double gcMean = readF.Count > 0 ? readF.Average(x => x.gcb) : 0, scripts = readF.Count > 0 ? readF.Average(x => x.scripts) : 0;
+            double physMean = readF.Count > 0 ? readF.Average(x => x.phys) : 0, renderMean = readF.Count > 0 ? readF.Average(x => x.render) : 0;
+            var hitches = new List<Hitch>();
+            foreach (var x in real.Where(x => x.ms > 2.5 * usual && x.ms > usual + 20))
+            {
+                double excess = x.ms - usual;
+                var parts = new List<(string s, double v)> { ("scripts' Update", x.scripts - scripts), ("physics", x.phys - physMean), ("rendering", x.render - renderMean), ("GC.Collect", x.gcms) };
+                double explained = parts.Sum(p => System.Math.Max(0, p.v));
+                var named = parts.Where(p => p.v > 0.1 * excess && p.v > 2).Select(p => $"{p.s} {p.v + (p.s == "scripts' Update" ? scripts : p.s == "physics" ? physMean : p.s == "rendering" ? renderMean : 0):0} ms").ToList();
+                if (x.gcb > 256 * 1024) named.Add("GC " + Kb(x.gcb));
+                bool game = x.read && explained >= 0.3 * excess;
+                hitches.Add(new Hitch { fr = x, game = game, cause = game ? string.Join(", ", named) : "editor or other (the game's scripts, physics and rendering don't explain it)" });
+            }
+            var spikes = readF.Where(x => x.gcb > 20 * System.Math.Max(gcMean, 1) && x.gcb > 256 * 1024).ToList();
+            return (real, usual, p95, worst, hitches, spikes, gcMean, scripts);
+        }
+        static string RowAfter(float t)
+        {
+            for (int i = 0; i < Checks.Count && i < CheckAt.Count; i++) if (CheckAt[i].on && CheckAt[i].t >= t - 0.001f) return $"before row \"{Checks[i].name}\"";
+            return Checks.Count > 0 ? "after the last row" : "";
+        }
+        static IEnumerable<string> LagLines()
+        {
+            var (real, usual, p95, worst, hitches, spikes, gcMean, scripts) = Lag();
+            if (real.Count < 5) yield break;
+            var game = hitches.Where(h => h.game).ToList(); int editor = hitches.Count - game.Count;
+            var fast = frames.Where(x => x.fast).Select(x => (double)x.ms).ToList();
+            yield return $"lag: {real.Count} frames at 1x — usual {usual:0.0} ms, p95 {p95:0.0}, worst {worst:0} · {game.Count} hitch{(game.Count == 1 ? "" : "es")}"
+                + (spikes.Count > 0 ? $" · {spikes.Count} GC spike{(spikes.Count == 1 ? "" : "s")}" : "")
+                + $" · GC {Kb(gcMean)}/frame" + (spikes.Count > 0 ? $", worst {Kb(spikes.Max(x => x.gcb))}" : "") + $" · scripts' Update {scripts:0.00} ms"
+                + (editor > 0 ? $" ({editor} editor spike{(editor == 1 ? "" : "s")} left out)" : "")
+                + (fast.Count > 0 ? $"; {fast.Count} stepped frames, usual {Median(fast):0.0} ms" : "");
+            foreach (var h in hitches.OrderByDescending(h => h.game).ThenByDescending(h => h.fr.ms).Take(3))
+            {
+                var ev = frameEvents.TryGetValue(h.fr.f, out var l) ? "; same frame: " + string.Join(", ", l) : "";
+                var row = RowAfter(h.fr.t);
+                yield return $"  hitch {h.fr.t:0.00}s f{h.fr.f}: {h.fr.ms:0} ms ({h.fr.ms / System.Math.Max(usual, 0.1):0}× usual) — {h.cause}{ev}{(row.Length > 0 ? "; " + row : "")}";
+            }
+            foreach (var x in spikes.Take(2))
+                yield return $"  GC spike {x.t:0.00}s f{x.f}: {Kb(x.gcb)} allocated in one frame ({x.gcb / System.Math.Max(gcMean, 1):0}× the usual)" + (frameEvents.TryGetValue(x.f, out var l2) ? "; same frame: " + string.Join(", ", l2) : "");
+            if (lastCost is var (pms, psc, pg, ph))
             {
                 var more = new List<string>();
-                if (sc > psc * 1.5 && sc - psc > 0.3) more.Add($"scripts' Update {psc:0.00} → {sc:0.00} ms");
-                if (g > pg * 2 && g - pg > 1024) more.Add($"GC {Kb(pg)} → {Kb(g)}/frame");
-                line += more.Count > 0 ? $" — up since the previous check: {string.Join(", ", more)} (what you changed in between is the first suspect)" : "";
+                if (scripts > psc * 1.5 && scripts - psc > 0.3) more.Add($"scripts' Update {psc:0.00} → {scripts:0.00} ms");
+                if (gcMean > pg * 2 && gcMean - pg > 1024) more.Add($"GC {Kb(pg)} → {Kb(gcMean)}/frame");
+                if (game.Count > ph) more.Add($"hitches {ph} → {game.Count}");
+                if (more.Count > 0) yield return $"  up since the previous check: {string.Join(", ", more)} (what you changed in between is the first suspect)";
             }
-            lastCost = (ms, sc, g);
-            return line;
+            lastCost = (usual, scripts, gcMean, game.Count);
+            LastLag = new LagStat { frames = real.Count, hitches = game.Count, usual = (float)usual, p95 = (float)p95, worst = (float)worst, gc = (float)gcMean, gcWorst = spikes.Count > 0 ? (float)spikes.Max(x => x.gcb) : 0 };
+        }
+        /// The lag of the check that ended last (for a saved check's header).
+        internal static LagStat LastLag;
+        internal static LagStat LagNow()
+        {
+            var (real, usual, p95, worst, hitches, spikes, gcMean, _) = Lag();
+            return new LagStat { frames = real.Count, hitches = hitches.Count(h => h.game), usual = (float)usual, p95 = (float)p95, worst = (float)worst, gc = (float)gcMean, gcWorst = spikes.Count > 0 ? (float)spikes.Max(x => x.gcb) : 0 };
+        }
+        /// Game-side hitches within a second of a moment, for the `why:` block (null when none).
+        internal static string HitchesNear(float t)
+        {
+            var near = Lag().hitches.Where(h => h.game && System.Math.Abs(h.fr.t - t) <= 1).Take(2).Select(h => $"{h.fr.ms:0} ms at {h.fr.t:0.00}s ({h.cause})").ToList();
+            return near.Count > 0 ? string.Join("; ", near) : null;
         }
 
         // ── sounds, animations and effects the game started: what a check otherwise can't hear or see as numbers ──
@@ -793,8 +1040,9 @@ public static partial class Hot
             var inv = System.Globalization.CultureInfo.InvariantCulture;
             try
             {
-                foreach (var a in Object.FindObjectsByType<AudioSource>(FindObjectsSortMode.None).Take(300))
+                foreach (var a in auds)
                 {
+                    if (!a) continue;
                     // state "clip@time": a new clip, or the same clip back at its start, is a new sound; a one-shot has no clip of its own
                     int id = a.GetInstanceID(); played.TryGetValue(id, out var was);
                     if (!(a.isActiveAndEnabled && a.isPlaying)) { played[id] = null; continue; }
@@ -804,9 +1052,9 @@ public static partial class Hot
                     bool started = at < 0 || was.Substring(0, at) != clip || a.time + 0.05f < float.Parse(was.Substring(at + 1), inv);
                     if (log && started) Count(media, $"sound {clip} on {PathOf(a.gameObject)}{(a.spatialBlend > 0.5f ? "" : " (2D)")}", now, f);
                 }
-                foreach (var an in Object.FindObjectsByType<Animator>(FindObjectsSortMode.None).Take(300))
+                foreach (var an in anims)
                 {
-                    if (!an.isActiveAndEnabled || !an.runtimeAnimatorController) continue;
+                    if (!an || !an.isActiveAndEnabled || !an.runtimeAnimatorController) continue;
                     var clips = an.GetCurrentAnimatorClipInfo(0);
                     var top = clips.Length == 0 ? null : clips.OrderByDescending(c => c.weight).First().clip;
                     var name = top ? top.name : "(no clip)";
@@ -814,8 +1062,9 @@ public static partial class Hot
                     played[id] = name;
                     if (log && had && was != name) Count(media, $"animation {PathOf(an.gameObject)}: {was} → {name}", now, f);
                 }
-                foreach (var ps in Object.FindObjectsByType<ParticleSystem>(FindObjectsSortMode.None).Take(300))
+                foreach (var ps in parts)
                 {
+                    if (!ps) continue;
                     if (ps.transform.parent && ps.transform.parent.GetComponentInParent<ParticleSystem>()) continue;   // a sub-emitter goes with its root
                     int id = ps.GetInstanceID(); played.TryGetValue(id, out var was);
                     var state = ps.isEmitting ? "on" : "off"; played[id] = state;
@@ -825,45 +1074,98 @@ public static partial class Hot
             catch { }
         }
 
+        // a big scene (over 3,000 transforms) is read in slices: every object every 0.25 s (it finds what was made, destroyed or moved),
+        // and every frame only what is tracked — bodies, the watched player and camera, what moved lately (at most 2,000)
+        static readonly HashSet<int> track = new();
+        static readonly Dictionary<int, (Vector3 from, Vector3 to, float t, int f)> slipped = new();   // moved between two full readings while untracked
+        static double nextFull; static bool big, wasBig;
+        static AudioSource[] auds = new AudioSource[0]; static Animator[] anims = new Animator[0]; static ParticleSystem[] parts = new ParticleSystem[0];
         static void Scan(bool log)
         {
-            float now = Time.time, dt = Mathf.Max(now - last, 1e-4f); int f = Time.frameCount;
+            double rnow = Time.realtimeSinceStartupAsDouble;
+            bool full = !log || !big || rnow >= nextFull;
+            if (full) Full(log, rnow); else Tracked();
+        }
+        static void Full(bool log, double rnow)
+        {
+            nextFull = rnow + 0.25;
+            float now = Time.time; int f = Time.frameCount;
+            var all = Object.FindObjectsByType<Transform>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            big = all.Length > 3000; wasBig |= big;
+            auds = Object.FindObjectsByType<AudioSource>(FindObjectsSortMode.None).Take(300).ToArray();
+            anims = Object.FindObjectsByType<Animator>(FindObjectsSortMode.None).Take(300).ToArray();
+            parts = Object.FindObjectsByType<ParticleSystem>(FindObjectsSortMode.None).Take(300).ToArray();
             var seen = new HashSet<int>(); var fresh = new List<O>(); var freshIds = new HashSet<int>(); var newCands = new List<int>();
-            foreach (var t in Object.FindObjectsByType<Transform>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            if (big) foreach (var id in slipped.Keys.ToList())
+                {   // moved while untracked: still again now — it jumped somewhere within those 0.25 s
+                    var sl = slipped[id]; slipped.Remove(id);
+                    if (log && objs.TryGetValue(id, out var so) && so.t && (so.t.position - sl.to).magnitude < 0.05f)
+                        jumps.Add((sl.t, sl.f, PathOf(so.t.gameObject), $"{sl.from:F1} → {sl.to:F1} ({(sl.to - sl.from).magnitude:0.#} m) within 0.25 s"));
+                }
+            foreach (var t in all)
             {
                 if (Hidden(t)) continue;
                 int id = t.GetInstanceID(); seen.Add(id);
-                bool ui = t is RectTransform;   // UI moves in pixels: no jumps there
                 var p = t.position;
                 if (!objs.TryGetValue(id, out var o))
                 {
-                    o = new O { t = t, name = t.name, parent = t.parent ? t.parent.GetInstanceID() : 0, p = p, lp = t.localPosition,
+                    o = new O { t = t, name = t.name, parent = t.parent ? t.parent.GetInstanceID() : 0, p = p, lp = t.localPosition, at = now,
                                 body = t.TryGetComponent<CharacterController>(out _) || t.TryGetComponent<Rigidbody>(out var rb) && !rb.isKinematic };
-                    objs[id] = o; fresh.Add(o); freshIds.Add(id); continue;
+                    objs[id] = o; fresh.Add(o); freshIds.Add(id);
+                    if (big && o.body && track.Count < 2000) track.Add(id);
+                    continue;
                 }
-                if (log && !ui)
-                {
-                    // its own move: a child carried or swung by its parent (a turning player's gun) didn't move by itself
-                    var lp = t.localPosition;
-                    float d = t.parent ? t.parent.TransformVector(lp - o.lp).magnitude : (p - o.p).magnitude, s = d / dt;
-                    if (cands.TryGetValue(id, out var c)) { cands.Remove(id); if (s < c.speed / 3) Jumped(o, c, s); }   // slow again after it: a jump
-                    else if (d > 0.5f && s > 3 * Mathf.Max(o.speed, 1)) { cands[id] = (o.p, p, o.speed, s, now - t0, f); newCands.Add(id); }
-                    o.speed = s;
-                    if (o.body && p.y < floor - 2 && fell.Add(id))
-                        events.Add((now - t0, $"{At(now - t0, f)} {PathOf(t.gameObject)} left every floor: y {p.y:0.#} (lowest floor y {floor:0.#})"));
+                if (big && log && !track.Contains(id))
+                {   // untracked: compared with the previous full reading only
+                    float d = (p - o.p).magnitude;
+                    if (d > 0.01f && track.Count < 2000) { track.Add(id); if (d > 0.75f && !(t is RectTransform)) slipped[id] = (o.p, p, now - t0, f); }
+                    o.p = p; o.lp = t.localPosition; o.at = now;
+                    continue;
                 }
-                o.p = p; o.lp = t.localPosition;
+                Read(o, t, log, now, f, newCands);
             }
-            // a child that moved with its parent is not a jump of its own
-            foreach (var id in newCands) for (var a = objs[id].t.parent; a; a = a.parent) if (newCands.Contains(a.GetInstanceID())) { cands.Remove(id); break; }
+            Parents(newCands);
             var lost = objs.Keys.Where(k => !seen.Contains(k)).ToList();
             var lostSet = new HashSet<int>(lost);
-            foreach (var k in lost) { var o = objs[k]; objs.Remove(k); cands.Remove(k); if (log && !lostSet.Contains(o.parent)) Count(gone, Base(o.name), now - t0, f); }
+            foreach (var k in lost) { var o = objs[k]; objs.Remove(k); cands.Remove(k); track.Remove(k); if (log && !lostSet.Contains(o.parent)) Count(gone, Base(o.name), now - t0, f); }
             if (log) foreach (var o in fresh) if (!freshIds.Contains(o.parent)) Count(made, Base(o.name), now - t0, f);
+            // what stood still since the last full reading leaves the per-frame set (bodies and the watched stay)
+            if (big) track.RemoveWhere(id => !objs.TryGetValue(id, out var o) || !o.body && o.speed < 0.01f && !cands.ContainsKey(id) && !watch.Any(w => w.t && w.t.GetInstanceID() == id));
+        }
+        static void Tracked()
+        {
+            float now = Time.time; int f = Time.frameCount; var newCands = new List<int>();
+            foreach (var id in track) if (objs.TryGetValue(id, out var o) && o.t) Read(o, o.t, true, now, f, newCands);
+            Parents(newCands);
+        }
+        static void Read(O o, Transform t, bool log, float now, int f, List<int> newCands)
+        {
+            int id = t.GetInstanceID(); var p = t.position;
+            float dt = Mathf.Max(now - o.at, 1e-4f);
+            if (log && !(t is RectTransform))   // UI moves in pixels: no jumps there
+            {
+                // its own move: a child carried or swung by its parent (a turning player's gun) didn't move by itself
+                var lp = t.localPosition;
+                float d = t.parent ? t.parent.TransformVector(lp - o.lp).magnitude : (p - o.p).magnitude, sp = d / dt;
+                if (cands.TryGetValue(id, out var c)) { cands.Remove(id); if (sp < c.speed / 3) Jumped(o, c, sp); }   // slow again after it: a jump
+                else if (d > 0.5f && sp > 3 * Mathf.Max(o.speed, 1)) { cands[id] = (o.p, p, o.speed, sp, now - t0, f); newCands.Add(id); }
+                o.speed = sp;
+                if (o.body && p.y < floor - 2 && fell.Add(id))
+                    events.Add((now - t0, $"{At(now - t0, f)} {PathOf(t.gameObject)} left every floor: y {p.y:0.#} (lowest floor y {floor:0.#})"));
+            }
+            o.p = p; o.lp = t.localPosition; o.at = now;
+        }
+        // a child that moved with its parent is not a jump of its own
+        static void Parents(List<int> newCands)
+        {
+            foreach (var id in newCands) for (var a = objs[id].t.parent; a; a = a.parent) if (newCands.Contains(a.GetInstanceID())) { cands.Remove(id); break; }
         }
 
         static void Count(Dictionary<string, (int n, float a, float b, int fa, int fb)> d, string name, float t, int f)
-            => d[name] = d.TryGetValue(name, out var v) ? (v.n + 1, v.a, t, v.fa, f) : (1, t, t, f, f);
+        {
+            d[name] = d.TryGetValue(name, out var v) ? (v.n + 1, v.a, t, v.fa, f) : (1, t, t, f, f);
+            Note(f - f0, d == made ? "+" + name : d == gone ? "−" + name : name);
+        }
 
         static readonly List<(float t, int f, string who, string what)> jumps = new();
         static void Jumped(O o, (Vector3 from, Vector3 to, float before, float speed, float t, int f) c, float after)
@@ -916,7 +1218,7 @@ public static partial class Hot
         internal static string End()
         {
             if (!on) return "";
-            on = false;
+            on = false; bool bigScene = wasBig; wasBig = false;
             int frames = Time.frameCount - f0;
             if (frames == 0) return "";
             float end = Time.time - t0;
@@ -932,28 +1234,30 @@ public static partial class Hot
                 lines.Add((js[0].t, js.Count == 1 ? $"{At(l.t, l.f)} {g.Key} jumped {l.what}"
                                                   : $"{js[0].t:0.00}–{l.t:0.00}s {g.Key} jumped {js.Count}×, the last at {At(l.t, l.f)}: {l.what}"));
             }
-            foreach (var kv in made) lines.Add((kv.Value.a, $"{Span(kv.Value)} +{kv.Value.n} {kv.Key}"));
-            foreach (var kv in gone) lines.Add((kv.Value.a, $"{Span(kv.Value)} −{kv.Value.n} {kv.Key} (destroyed)"));
+            string Late = bigScene ? "~" : "";   // read every 0.25 s on a big scene
+            foreach (var kv in made) lines.Add((kv.Value.a, $"{Late}{Span(kv.Value)} +{kv.Value.n} {kv.Key}"));
+            foreach (var kv in gone) lines.Add((kv.Value.a, $"{Late}{Span(kv.Value)} −{kv.Value.n} {kv.Key} (destroyed)"));
             foreach (var kv in media) lines.Add((kv.Value.a, $"{Span(kv.Value)} {kv.Key}{(kv.Value.n > 1 ? $" ×{kv.Value.n}" : "")}"));
             var sim = new HashSet<string>(HeldBySim());
             var ins = presses.OrderBy(p => p.a).Select(p => $"{p.key}{(sim.Contains(p.key) ? "*" : "")} {p.a:0.00}–{(p.b < 0 ? "end" : p.b.ToString("0.00") + "s")}").ToList();
             if (mouseA >= 0) ins.Add($"mouse moved Δ({mouseSum.x:0}, {mouseSum.y:0}) {mouseA:0.00}–{mouseB:0.00}s");
             if (ins.Count > 0) lines.Add((presses.Count > 0 ? presses.Min(p => p.a) : mouseA, "input the game got: " + string.Join(", ", ins.Take(8)) + (ins.Count > 8 ? $", +{ins.Count - 8} more" : "") + (sim.Count > 0 ? " (* also sent by FlexLab)" : "")));
             if (usualN > 0) lines.Add((0, $"{usualN} object{(usualN == 1 ? "" : "s")} jumped as in earlier checks (left out)"));
+            var lag = LagLines().ToList();
             if (lines.Count == 0) return $"world during the check ({frames} frames): nothing made or destroyed, no jumps, no falls, no input, no sound, animation or particles started\n"
-                                        + (CostLine() is string c0 ? "  " + c0 + "\n" : "");
+                                        + string.Concat(lag.Select(l => "  " + l + "\n"));
             var sorted = lines.OrderBy(l => l.t).Select(l => l.s).ToList();
             var sb = new System.Text.StringBuilder($"world during the check ({frames} frames; changes the check's own lines made are left out; s/f from its start):\n");
             foreach (var l in sorted.Take(10)) sb.AppendLine("  " + l);
             if (sorted.Count > 10) sb.AppendLine($"  +{sorted.Count - 10} more");
             foreach (var h in InputHints()) sb.AppendLine("  " + h);
-            if (CostLine() is string cost) sb.AppendLine("  " + cost);
+            foreach (var l in lag) sb.AppendLine("  " + l);
             return sb.ToString();
         }
 
         // what came of the input FlexLab sent: the game's input actions bound to each key, and whether anything visibly reacted
         static readonly List<(Transform t, Vector3 p, Quaternion r)> watch = new();
-        static IEnumerable<string> InputHints()
+        internal static IEnumerable<string> InputHints()
         {
             if (simKeys.Count == 0) yield break;
             var hi = System.AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("FlexLab.Live.HotInput", false)).FirstOrDefault(t => t != null);
@@ -1099,6 +1403,7 @@ public static partial class Hot
         var go = player as GameObject ?? (player as Component)?.gameObject;
         if (!go) { Say("walk: no such player"); return null; }
         if (seconds <= 0) seconds = until != null ? 10 : 2;
+        Did($"Walk {go.name}" + (toward is Vector3 tw ? $" toward {tw:F1}" : dir is Vector3 dv ? $" {dv:F1}" : "") + $" ({seconds:0.#} s)");
         var tr = go.transform; var cc = go.GetComponent<CharacterController>(); var rb = go.GetComponent<Rigidbody>();
         var cam = go.GetComponentInChildren<Camera>();
         if (toward == null && dir == null) dir = tr.forward;
@@ -1191,7 +1496,7 @@ public static partial class Hot
         var go = body as GameObject ?? (body as Component)?.gameObject;
         var rb = go ? go.GetComponent<Rigidbody>() : null;
         if (!rb) { Say("launch: " + (go ? go.name + " has no Rigidbody" : "no such object")); return null; }
-        Place(go, from);
+        Place(go, from); Did($"Launch {go.name} at {velocity:F1}");
         string note = rb.isKinematic ? " (the Rigidbody is kinematic: velocity doesn't move it)" : "";
         rb.linearVelocity = velocity; rb.WakeUp();
         var ps = new List<(float t, Vector3 p)>(); float t0 = -1; int frame = -1;
@@ -1219,7 +1524,7 @@ public static partial class Hot
         bool finished = false; System.Action tick = null;
         tick = () => { if (!finished && frame()) finished = true; if (finished) FrameTick -= tick; };
         FrameTick += tick;
-        return Until(() => { tick(); return finished; }, timeout, what);
+        return Until(() => { tick(); return finished; }, timeout, what, fast: false);
     }
 
     // the look setter of a controller: a LookAt-like method taking a point, else a yaw field, else the body's own rotation
@@ -1337,13 +1642,39 @@ public static partial class Hot
         return (jumps, top, low);
     }
 
+    /// The lag of this check so far: 1x frames after its first three, hitches (game-side), usual/p95/worst frame ms, GC bytes per frame.
+    /// Hot.Expect("spawning causes no hitch", Hot.Lag.hitches == 0, Hot.Lag.ToString());
+    public static LagStat Lag => World.LagNow();
+    public sealed class LagStat
+    {
+        public int frames, hitches; public float usual, p95, worst, gc, gcWorst;
+        public override string ToString() => $"{frames} frames: usual {usual:0.0} ms, p95 {p95:0.0}, worst {worst:0}, {hitches} hitch{(hitches == 1 ? "" : "es")}, GC {gc / 1024:0.#} KB/frame" + (gcWorst > 0 ? $", worst {gcWorst / 1048576:0.##} MB" : "");
+    }
+
     internal static readonly List<(string name, bool ok, string detail)> Checks = new();
+    internal static readonly List<(float t, int f, bool on)> CheckAt = new();   // each row's moment on the check's clock
+    internal static void ClearChecks() { Checks.Clear(); CheckAt.Clear(); Steps.Clear(); Line = 0; RequiresMet = 0; CurrentStage = null; }
+    internal static int RequiresMet;
+    /// A check starts in a saved state: yield return Hot.Stage("in-flight"); — FlexLab puts the stage's code (FlexLabChecks/stages/<name>.cs)
+    /// in its place before the check compiles. Saved with run {stage:"in-flight", code}.
+    public static object Stage(string name)
+    {
+        var have = FlexLab.Live.Hot.HotReload.StageList();
+        throw new System.ArgumentException($"no stage \"{name}\" (FlexLabChecks/stages/{name}.cs) — " + (have.Count > 0 ? "saved: " + string.Join("; ", have) : "none saved yet") + $"; save one with run {{stage:\"{name}\", code}}; the name must be a literal in `yield return Hot.Stage(\"…\");`");
+    }
+    internal static string CurrentStage; static float stageT0;
+    public static void StageBegin(string name) { CurrentStage = name; stageT0 = World.T; }
+    public static void StageDone(string name) { Did("stage " + name); Out.Add($"stage {name}: {World.T - stageT0:0.0} s"); CurrentStage = null; }   // Hot.Require lines that held (a stage is saved only when one did)
     /// One requirement as a ✓/✗ row: Hot.Expect("door opens", door.angle > 80, $"angle {door.angle:0}"). The result starts with
     /// "Checks: 5/6 pass" and the rows, failed first. Returns ok.
-    public static bool Expect(string name, bool ok, string detail = null) { Checks.Add((name, ok, detail)); return ok; }
+    public static bool Expect(string name, bool ok, string detail = null) { Checks.Add((name, ok, detail)); CheckAt.Add((World.T, World.F, World.On)); return ok; }
     /// The check's own setup, before any Expect: Hot.Require("player sits in the seat", seat.Occupied, $"at {p.position}"). When it
     /// isn't met the check stops there and says SETUP — the game wasn't tested, so fix the test's setup, not the game's code.
-    public static void Require(string name, bool ok, string detail = null) { if (!ok) throw new SetupNotMet(name + (string.IsNullOrEmpty(detail) ? "" : " — " + detail)); }
+    public static void Require(string name, bool ok, string detail = null) { if (!ok) throw new SetupNotMet(name + (string.IsNullOrEmpty(detail) ? "" : " — " + detail)); RequiresMet++; }
+    /// A row the later rows depend on: Hot.Need("he called", phone.rang, $"rang {phone.count}"). When it fails the check ends there and
+    /// the result lists the rows it didn't reach — no waiting out the rest of a check that can't pass.
+    public static bool Need(string name, bool ok, string detail = null) { Expect(name, ok, detail); if (!ok) throw new NeedNotMet(name); return ok; }
+    public sealed class NeedNotMet : System.Exception { public NeedNotMet(string m) : base(m) { } }
     public sealed class SetupNotMet : System.Exception { public SetupNotMet(string m) : base(m) { } }
     /// A stated number: passes within 2% of it (tolerance 0.05 = 5%); the row shows both. Hot.Expect("speed", rb.velocity.magnitude, 3)
     public static bool Expect(string name, double value, double expected, double tolerance = 0.02)
@@ -1352,7 +1683,11 @@ public static partial class Hot
     {
         if (Checks.Count == 0) return "";
         var sb = new System.Text.StringBuilder($"Checks: {Checks.Count(c => c.ok)}/{Checks.Count} pass\n");
-        foreach (var c in Checks.OrderBy(c => c.ok)) sb.AppendLine($"  {(c.ok ? "✓" : "✗")} {c.name}{(string.IsNullOrEmpty(c.detail) ? "" : " — " + c.detail)}");
+        foreach (var (c, i) in Checks.Select((c, i) => (c, i)).OrderBy(x => x.c.ok))
+        {
+            var at = i < CheckAt.Count && CheckAt[i].on ? $"  @{CheckAt[i].t:0.0}s f{CheckAt[i].f}" : "";
+            sb.AppendLine($"  {(c.ok ? "✓" : "✗")} {c.name}{(string.IsNullOrEmpty(c.detail) ? "" : " — " + c.detail)}{at}");
+        }
         return sb.ToString();
     }
 }

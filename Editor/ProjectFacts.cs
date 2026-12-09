@@ -66,6 +66,7 @@ namespace FlexLab.Live
                     if (own.Count > MaxScripts) sb.Append($"  … {own.Count - MaxScripts} more scripts\n");
                 }
                 sb.Append(Services(project, own.Select(g => files[g.Key]).Distinct().ToList()));
+                sb.Append(Map(project, own.Select(g => g.Key).ToList()));
                 Scene(sb, project);
                 return sb.Append('\n').ToString();
             }
@@ -454,6 +455,46 @@ namespace FlexLab.Live
             parts.Add("UI: " + string.Join("; ", ui));
             convText = "- conventions: " + string.Join(" · ", parts) + "\n";
             return convText;
+        }
+
+        // ── the game map: how to reach a state without exploring — debug commands, input actions, saved stages and checks ──
+        static string mapKey, mapCmds;
+        static string Map(Lazy<AgentApi.Project> project, List<Type> sceneTypes)
+        {
+            var parts = new List<string>();
+            var key = string.Join("|", sceneTypes.Select(t => t.FullName));
+            if (key != mapKey)
+            {
+                mapKey = key;
+                var cmds = new List<string>();
+                var rx = new Regex(@"Admin|Debug|Cheat|DevTools|DevMenu|^GM|Console");
+                foreach (var t in project.Value.types.Where(t => !t.IsNested && rx.IsMatch(t.Name) && !t.Assembly.GetName().Name.Contains("Editor") && Own(AgentApi.Where(project.Value, t))))
+                {
+                    bool single = t.GetProperties(BindingFlags.Public | BindingFlags.Static).Any(x => x.PropertyType == t) || t.GetFields(BindingFlags.Public | BindingFlags.Static).Any(x => x.FieldType == t);
+                    foreach (var m in t.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly).Where(m => !m.IsSpecialName && (m.IsStatic || single)).Take(6))
+                        cmds.Add($"{t.Name}.{m.Name}(" + string.Join(", ", m.GetParameters().Select(p => p.ParameterType.IsEnum
+                            ? p.Name + ": " + string.Join("|", Enum.GetNames(p.ParameterType).Take(6)) : AgentApi.TypeName(p.ParameterType) + " " + p.Name)) + ")");
+                }
+                foreach (var t in sceneTypes)
+                    foreach (var m in t.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly).Where(m => m.GetCustomAttribute<ContextMenu>() != null).Take(4))
+                        cmds.Add($"{t.Name} [ContextMenu] {m.Name}");
+                var text = string.Join(" · ", cmds);
+                mapCmds = text.Length > 600 ? text.Substring(0, 600) + "…" : text;
+            }
+            if (mapCmds.Length > 0) parts.Add("  debug commands: " + mapCmds);
+            try
+            {
+                var hi = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("FlexLab.Live.HotInput", false)).FirstOrDefault(x => x != null);
+                if (hi?.GetMethod("MapText")?.Invoke(null, null) is string inputs && inputs.Length > 0) parts.Add("  input actions: " + inputs);
+            }
+            catch { }
+            var stages = Hot.HotReload.StageList();
+            if (stages.Count > 0) parts.Add("  stages (yield return Hot.Stage(\"name\");): " + string.Join(" · ", stages));
+            var checks = Hot.HotReload.CheckList();
+            if (checks.Count > 0) parts.Add("  saved checks (run {recheck:true, saved:true}): " + string.Join(" · ", checks));
+            if (parts.Count == 0) return "";
+            var all = "- game map:\n" + string.Join("\n", parts) + "\n";
+            return all.Length > 1500 ? all.Substring(0, 1500) + "…\n" : all;
         }
 
         // ── shared services: cached ──

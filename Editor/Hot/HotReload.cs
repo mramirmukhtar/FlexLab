@@ -367,15 +367,31 @@ namespace FlexLab.Live.Hot
             .Where(x => AppDomain.CurrentDomain.GetAssemblies().Any(a => a.GetName().Name == x.Item1)).Select(x => " using " + x.Item2 + ";"));
         static System.Collections.IEnumerator running; static double runWaitUntil, runStarted; static readonly List<string> runLog = new();
 
+        // the checker's own time and garbage in each step of a check: kept out of the frame numbers the check reports
         static void WatchRun()
+        {
+            long a = System.Diagnostics.Stopwatch.GetTimestamp(), b = GC.GetAllocatedBytesForCurrentThread();
+            try { WatchRunCore(); }
+            finally { global::Hot.World.Own(System.Diagnostics.Stopwatch.GetTimestamp() - a, GC.GetAllocatedBytesForCurrentThread() - b); }
+        }
+        static double restoreS, compileS, lastSecs;
+        static bool checkOn; static string waitWhat;
+        /// A check is between its start and its result: what the console gets now happened during it.
+        internal static bool CheckOn => checkOn;
+        /// The wait the check stands in now ("until \"door open\"", "a 2 s wait"), or null.
+        internal static string WaitingFor => checkOn ? waitWhat : null;
+        /// How the last check's time went, for the `time:` line: "restore 0.6 · compile 0.8 · check 9.9 (160 frames, 16 fps; checker 1.3 ms/frame)".
+        internal static string LastTiming = "";
+        static void WatchRunCore()
         {
             if (running != null) { StepRun(); return; }
             if (!LookAtFiles(ref runLookAt) || !File.Exists(RunFile)) return;
             string code;
             try { code = File.ReadAllText(RunFile); File.Delete(RunFile); } catch { return; }
-            bool fresh = nextFresh; runName = nextName; nextFresh = false; nextName = null;
-            runLog.Clear(); global::Hot.Out.Clear(); global::Hot.Checks.Clear(); global::Hot.PendingShots.Clear(); global::Hot.Shots.Clear(); global::Hot.VarsSet.Clear(); HotFields.NewFrame(); runFrame0 = Time.frameCount; global::Hot.FastGame = global::Hot.FastReal = 0; fastSlowAt = -1;
-            runHead = "";
+            runBody = "";
+            bool fresh = nextFresh; runName = nextName; runStage = nextStage; nextFresh = false; nextName = null; nextStage = null;
+            runLog.Clear(); global::Hot.Out.Clear(); global::Hot.ClearChecks(); global::Hot.PendingShots.Clear(); global::Hot.Shots.Clear(); global::Hot.VarsSet.Clear(); HotFields.NewFrame(); runFrame0 = Time.frameCount; global::Hot.ResetFast(); fastSlowAt = -1; handS = 0; nullAt = -1;
+            runHead = ""; restoreS = compileS = 0; var restore0 = EditorApplication.timeSinceStartup;
             if (fresh)
             {
                 // the check starts from the savepoint: the scene as it was, not as the previous check left it
@@ -388,8 +404,11 @@ namespace FlexLab.Live.Hot
                 if (!named.TryGetValue(runName, out var nc)) { named[runName] = nc = new NamedCheck(); namedOrder.Add(runName); }
                 nc.Code = code; nc.Fresh = fresh;
             }
+            restoreS = EditorApplication.timeSinceStartup - restore0;
             NotePlaces();
             global::Hot.World.Begin();
+            checkOn = true; waitWhat = null; failWait = null; failWhat = null;
+            lock (HotFields.Hits) HotFields.Hits.Clear(); HotFields.Counting = true;
             waited = false;
             runStarted = EditorApplication.timeSinceStartup;
             try
@@ -400,12 +419,14 @@ namespace FlexLab.Live.Hot
                 bool iter = System.Text.RegularExpressions.Regex.IsMatch(body, @"\byield\s+(return|break)\b");
                 // in a check that waits, a screenshot holds the check until it is written: a UI shot is taken when the frame is
                 // drawn, so without this the lines after it (a teleport, another LookAt) were already in the picture
+                runBody = body; stagesUsed.Clear(); body = InlineStages(body, stagesUsed);
                 var plainBody = body;
                 if (iter) body = System.Text.RegularExpressions.Regex.Replace(body, @"(?m)(^[ \t]*|;[ \t]*)(global::)?Hot\.Shot\(", "$1yield return $2Hot.Shot(");
                 var cls = "__HotRun" + (++runGen);
                 var src = "using System; using System.Linq; using System.Collections; using System.Collections.Generic; using UnityEngine; using UnityEditor; using UnityEditor.SceneManagement;" + ExtraUsings + "\nusing Object = UnityEngine.Object;\n" +
                           string.Join("\n", usings) + "\npublic static class " + cls + " { public static " + (iter ? "IEnumerator" : "object") + " Run() {\n#line 1 \"run.cs\"\n" +
                           body + "\n#line default\n" + (iter ? "yield break;" : "return null;") + " } }";
+                var compile0 = EditorApplication.timeSinceStartup;
                 var compile = Compiler();
                 var dir = Path.Combine("Library", "FlexLabLive", "Hot");
                 Directory.CreateDirectory(dir);
@@ -466,6 +487,12 @@ namespace FlexLab.Live.Hot
                         err = (string)compile.Invoke(null, args);
                     }
                 }
+                if (err != null && body.Contains("Until("))
+                {   // a wait whose probes don't compile (an unusual condition): the check as written, without them
+                    var a2 = (object[])args.Clone(); a2[8] = known.Concat(new[] { "noprobe|1" }).ToArray(); a2[9] = a2[10] = null;
+                    if ((string)compile.Invoke(null, a2) == null) err = null;
+                }
+                compileS = EditorApplication.timeSinceStartup - compile0;
                 if (err != null) { WriteRun("ERROR", "did not compile:\n" + err); return; }
                 var asm = Assembly.Load(File.ReadAllBytes(dll), File.ReadAllBytes(Path.ChangeExtension(dll, ".pdb")));
                 Application.logMessageReceived += RunLog;
@@ -476,7 +503,7 @@ namespace FlexLab.Live.Hot
                 if (result is System.Collections.IEnumerator e) { running = e; runWaitUntil = 0; runWaitGame = -1; return; }
                 WriteRun("OK", Show(result));
             }
-            catch (Exception e) { if (Setup(e) is string su) WriteRun("SETUP", su); else WriteRun("ERROR", Exc(e)); }
+            catch (Exception e) { if (Setup(e) is string su) WriteRun("SETUP", su); else if (NeedStop(e) is string nd) WriteRun("OK", nd); else WriteRun("ERROR", Exc(e)); }
         }
 
         static object waitToken; static double waitStarted; static int stepsLeft, runFrame0;
@@ -568,6 +595,82 @@ namespace FlexLab.Live.Hot
                    + (parts.Count > 8 ? $"; +{parts.Count - 8} more" : "");
         }
 
+        // ── stages: a named state a check starts from (FlexLabChecks/stages/<name>.cs) — check code that brings the game there ──
+        public const string StagesDir = ChecksDir + "/stages";
+        static string StageFile(string name) => Path.Combine(StagesDir, string.Concat(name.Select(ch => Path.GetInvalidFileNameChars().Contains(ch) || ch == ' ' ? '-' : ch)) + ".cs");
+        /// The saved stages for the game map: "in-flight — airborne at 1600 m, 2.3 s".
+        public static List<string> StageList()
+        {
+            try
+            {
+                if (!Directory.Exists(StagesDir)) return new List<string>();
+                return Directory.GetFiles(StagesDir, "*.cs").OrderBy(f => f).Take(12).Select(f =>
+                {
+                    var first = File.ReadLines(f).FirstOrDefault() ?? "";
+                    var m = System.Text.RegularExpressions.Regex.Match(first, @"^// FlexLab stage ""(.+?)"" — (.*?); ([\d.]+ s);");
+                    return m.Success ? $"{m.Groups[1].Value} — {m.Groups[2].Value}, {m.Groups[3].Value}" : Path.GetFileNameWithoutExtension(f);
+                }).ToList();
+            }
+            catch { return new List<string>(); }
+        }
+        /// The saved checks for the game map: "dash (4 rows, 3 s) · wave-spawner (6 rows, 41 s, stage raid)".
+        public static List<string> CheckList()
+        {
+            try
+            {
+                if (!Directory.Exists(ChecksDir)) return new List<string>();
+                return Directory.GetFiles(ChecksDir, "*.check").OrderBy(f => f).Take(15).Select(f =>
+                {
+                    var first = File.ReadLines(f).FirstOrDefault() ?? "";
+                    var n = System.Text.RegularExpressions.Regex.Match(first, @"^// FlexLab check ""(.+?)"" — passed (\d+) rows");
+                    var took = System.Text.RegularExpressions.Regex.Match(first, @"; took ([\d.]+ s)");
+                    var st = System.Text.RegularExpressions.Regex.Match(first, @"; stage ([^;]+)");
+                    return n.Success ? $"{n.Groups[1].Value} ({n.Groups[2].Value} rows{(took.Success ? ", " + took.Groups[1].Value : "")}{(st.Success ? ", stage " + st.Groups[1].Value.Trim() : "")})" : Path.GetFileNameWithoutExtension(f);
+                }).ToList();
+            }
+            catch { return new List<string>(); }
+        }
+        // `yield return Hot.Stage("name");` → the stage's code inlined in a block of its own, with its own file name and line numbers
+        static readonly System.Text.RegularExpressions.Regex StageCall = new System.Text.RegularExpressions.Regex(@"yield\s+return\s+(?:global::)?Hot\.Stage\(\s*""([^""]+)""\s*\)\s*;");
+        static string InlineStages(string body, List<string> used, int depth = 0)
+        {
+            if (depth >= 3) return body;
+            var ms = StageCall.Matches(body).Cast<System.Text.RegularExpressions.Match>().Reverse().ToList();
+            foreach (var m in ms)
+            {
+                var name = m.Groups[1].Value; var f = StageFile(name);
+                if (!File.Exists(f)) continue;   // Hot.Stage itself then says there is no such stage
+                var lines = File.ReadAllText(f).Replace("\r", "").Split('\n');
+                var code = InlineStages(string.Join("\n", lines.Skip(1)), used, depth + 1);
+                int line = body.Substring(0, m.Index).Count(ch => ch == '\n') + 1;
+                if (!used.Contains(name)) used.Add(name);
+                // the stage's lines get run.cs line numbers of their own (10000 × its index + its line): the result maps them back
+                int baseLine = (used.IndexOf(name) + 1) * 10000;
+                body = body.Substring(0, m.Index) + $"{{ global::Hot.StageBegin(\"{name}\");\n#line {baseLine + 2}\n{code}\n#line {line}\n}} global::Hot.StageDone(\"{name}\");" + body.Substring(m.Index + m.Length);
+            }
+            return body;
+        }
+        /// run.cs:20002 → stage-in-zone.cs:2 (and "line 20002" in the why block)
+        static string StageLines(string text)
+        {
+            if (stagesUsed.Count == 0) return text;
+            string Map(int n) => n / 10000 - 1 < stagesUsed.Count ? $"stage-{Path.GetFileNameWithoutExtension(StageFile(stagesUsed[n / 10000 - 1]))}.cs" : "run.cs";
+            text = System.Text.RegularExpressions.Regex.Replace(text, @"run\.cs([:(])(\d{5,})", m => { int n = int.Parse(m.Groups[2].Value); return Map(n) + m.Groups[1].Value + (n % 10000); });
+            return System.Text.RegularExpressions.Regex.Replace(text, @"\bline (\d{5,})\b", m => { int n = int.Parse(m.Groups[1].Value); return $"line {n % 10000} of {Map(n)}"; });
+        }
+        static string SaveStage(string name, string code, double secs)
+        {
+            try
+            {
+                Directory.CreateDirectory(StagesDir);
+                var said = code.Replace("\r", "").Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.StartsWith("//"))?.TrimStart('/').Trim() ?? "";
+                var f = StageFile(name);
+                File.WriteAllText(f, $"// FlexLab stage \"{name}\" — {(said.Length > 0 ? said : "(no description: start the code with a // line)")}; {secs:0.0} s; saved {DateTime.Now:yyyy-MM-dd}\n" + code.TrimEnd() + "\n");
+                return f.Replace('\\', '/');
+            }
+            catch { return null; }
+        }
+
         // ── saved checks: a named check that passed, in FlexLabChecks/<name>.check (project root, for git): the mechanics' regression suite ──
         public const string ChecksDir = "FlexLabChecks";
         static string CheckFile(string name) => Path.Combine(ChecksDir, string.Concat(name.Select(ch => Path.GetInvalidFileNameChars().Contains(ch) || ch == ' ' ? '-' : ch)) + ".check");
@@ -577,7 +680,9 @@ namespace FlexLab.Live.Hot
             {
                 var f = CheckFile(name);
                 Directory.CreateDirectory(ChecksDir);
-                File.WriteAllText(f, $"// FlexLab check \"{name}\" — passed {c.Last.Count} rows on {DateTime.Now:yyyy-MM-dd HH:mm}; fresh: {(c.Fresh ? "true" : "false")}\n" + c.Code.TrimEnd() + "\n");
+                var lag = (lastSecs > 0 ? $"; took {lastSecs:0.0} s" : "") + (stagesUsed.Count > 0 ? "; stage " + string.Join(", ", stagesUsed) : "")
+                          + (global::Hot.World.LastLag is global::Hot.LagStat l ? $"; lag: usual {l.usual:0.0} worst {l.worst:0} hitches {l.hitches}" : "");
+                File.WriteAllText(f, $"// FlexLab check \"{name}\" — passed {c.Last.Count} rows on {DateTime.Now:yyyy-MM-dd HH:mm}; fresh: {(c.Fresh ? "true" : "false")}{lag}\n" + c.Code.TrimEnd() + "\n");
                 return f.Replace('\\', '/');
             }
             catch { return null; }
@@ -596,13 +701,14 @@ namespace FlexLab.Live.Hot
                 var first = text.Split('\n')[0];
                 var m = System.Text.RegularExpressions.Regex.Match(first, @"^// FlexLab check ""(.+?)"".*fresh: (true|false)");
                 if (!m.Success) return (Path.GetFileNameWithoutExtension(file), new NamedCheck { Code = text, Fresh = true });
-                return (m.Groups[1].Value, new NamedCheck { Code = text.Substring(first.Length + 1), Fresh = m.Groups[2].Value == "true" });
+var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
+                return (m.Groups[1].Value, new NamedCheck { Code = text.Substring(first.Length + 1), Fresh = m.Groups[2].Value == "true", SavedHitches = h.Success ? int.Parse(h.Groups[1].Value) : -1 });
             }
             catch { return (null, null); }
         }
 
         // ── named checks: kept for this Play, rerun together against the current code ──
-        sealed class NamedCheck { public string Code, Kind; public bool Fresh; public int Runs; public List<(string name, bool ok, string detail)> Last, Prev; }
+        sealed class NamedCheck { public string Code, Kind; public bool Fresh; public int Runs, SavedHitches = -1; public List<(string name, bool ok, string detail)> Last, Prev; }
         static readonly Dictionary<string, NamedCheck> named = new();
         static readonly List<string> namedOrder = new();
         public static IReadOnlyList<string> NamedChecks => namedOrder;
@@ -653,13 +759,20 @@ namespace FlexLab.Live.Hot
                 if (kind != "OK" || cp < last.Count) notPassing++;
                 var took = System.Text.RegularExpressions.Regex.Match(head, @"took ([\d.]+ s), game frames: (\d+)");
                 var sb = new StringBuilder($"{n} — {kind}{(took.Success ? $" in {took.Groups[1].Value}, {took.Groups[2].Value} frames" : "")}, {cp}/{last.Count} rows pass"
-                    + (prev == null ? " (no earlier run to compare)" : cc > 0 ? $", {cc} changed since its previous run" : ", same as its previous run"));
+                    + (prev == null ? " (no earlier run to compare)" : cc > 0 ? $", {cc} changed since its previous run" : ", same as its previous run")
+                    + (c.SavedHitches >= 0 && System.Text.RegularExpressions.Regex.Match(text, @"lag: .*? · (\d+) hitch") is var hm && hm.Success && int.Parse(hm.Groups[1].Value) != c.SavedHitches
+                        ? $"; hitches {c.SavedHitches} → {hm.Groups[1].Value} since it was saved" : ""));
                 foreach (var l in rowLines) sb.Append("\n" + l);
                 if (kind != "OK" || last.Count == 0)
                 {   // no rows to show, or it failed: what the check said or how it failed
                     var said = text.Split('\n').Skip(1).Select(l => l.TrimEnd())
                         .Where(l => l.Length > 0 && !l.StartsWith("code saved since") && !l.StartsWith("code: ") && !l.StartsWith("world during") && !l.StartsWith("  ") && !l.StartsWith("fresh: ")).Take(6);
                     foreach (var l in said) sb.Append("\n  " + l);
+                }
+                if (kind != "OK" || cp < last.Count)
+                {   // a failing check keeps its why: block — what it tried, read and saw
+                    var wl = text.Split('\n'); int wi = Array.FindIndex(wl, l => l.StartsWith("why ("));
+                    if (wi >= 0) { sb.Append("\n  " + wl[wi].TrimEnd()); for (int k = wi + 1; k < wl.Length && wl[k].StartsWith("  "); k++) sb.Append("\n  " + wl[k].TrimEnd()); }
                 }
                 blocks.Add(sb.ToString());
             }
@@ -696,18 +809,19 @@ namespace FlexLab.Live.Hot
         internal static bool DropCheck(string why)
         {
             if (running == null && runTcs == null) return false;
-            running = null; waitToken = null;
+            why += StoodAt();
+            running = null; waitToken = null; checkOn = false; HotFields.Counting = false;
             try { global::Hot.ResetTime(); global::Hot.PutBack(); } catch { }   // a dropped check doesn't leave the game fast
             var tcs = runTcs; runTcs = null; tcs?.TrySetResult(why);
             return true;
         }
 
-        public static System.Threading.Tasks.Task<string> RunAsync(string code, bool fresh = false, string name = null)
+        public static System.Threading.Tasks.Task<string> RunAsync(string code, bool fresh = false, string name = null, string stage = null)
         {
             if ((running != null || runTcs != null) && EditorApplication.timeSinceStartup - runStarted > 150) DropCheck("ERROR the previous check hung — dropped it");   // never stuck for good
             if (running != null || runTcs != null) return System.Threading.Tasks.Task.FromResult("ERROR another check is already running");
             runTcs = new System.Threading.Tasks.TaskCompletionSource<string>();
-            nextFresh = fresh; nextName = string.IsNullOrWhiteSpace(name) ? null : name.Trim();
+            nextFresh = fresh; nextName = string.IsNullOrWhiteSpace(name) ? null : name.Trim(); nextStage = string.IsNullOrWhiteSpace(stage) ? null : stage.Trim();
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(RunFile));
@@ -736,12 +850,16 @@ namespace FlexLab.Live.Hot
             {
                 bool ok = false;
                 try { ok = u.Cond(); } catch (Exception e) { global::Hot.Out.Add("until: condition threw " + e.GetType().Name + ": " + e.Message); ok = false; waitToken = null; global::Hot.Ok = false; return true; }
-                bool gameClock = untilGame0 >= 0 && EditorApplication.isPlaying;   // a fast wait counts game time
+                bool gameClock = untilGame0 >= 0 && EditorApplication.isPlaying;   // a stepped wait counts game time
                 var el = gameClock ? Time.timeAsDouble - untilGame0 : EditorApplication.timeSinceStartup - waitStarted;
+                if (gameClock && EditorApplication.timeSinceStartup - waitStarted > u.Timeout) el = Math.Max(el, u.Timeout + 1e-3);   // a game that paused itself: real time ends it
+                if (u.Leaves != null) foreach (var lf in u.Leaves) lf.Read(global::Hot.World.T);
                 if (ok || el > u.Timeout)
                 {
                     global::Hot.Ok = ok;
-                    var how = gameClock ? $" of game time at {(global::Hot.WaitFastX):0.#}x" : "";
+                    global::Hot.Did($"until \"{u.What ?? "condition"}\" {(ok ? "yes" : "NOT reached")}");
+                    if (!ok && failWait == null) { failWait = u; failWhat = $"until \"{u.What ?? u.Text ?? "condition"}\" NOT reached in {u.Timeout:0.##} s"; failT = global::Hot.World.T; failF = global::Hot.World.F; }
+                    var how = gameClock ? " of game time, stepped (±0.05 s)" : "";
                     global::Hot.Out.Add(ok ? $"until: {u.What ?? "condition"} — yes, after {el:F2} s{how} ({Time.frameCount - untilFrame0} frames)" : $"until: {u.What ?? "condition"} — NOT reached in {u.Timeout:0.##} s{how} ({Time.frameCount - untilFrame0} frames)");
                     waitToken = null; return true;
                 }
@@ -762,47 +880,54 @@ namespace FlexLab.Live.Hot
             return true;
         }
         static int untilFrame0;
-        static double untilGame0 = -1, fastSlowAt = -1;   // a fast Until's game-time start; a fast seconds wait goes back to 1x for its last second
-        static float FastX()
-        {   // 4x, or 2x on a slow editor: at 15 fps and 4x one frame is a quarter of a game second
-            int fr = Time.frameCount - runFrame0; double s = EditorApplication.timeSinceStartup - runStarted;
-            // a check's first frames (Play just entered, a savepoint just restored) are long: then the whole Play's average, if there is one
-            double fps = fr > 10 && s > 0.3 ? fr / s : Time.unscaledTime > 3 ? Time.frameCount / Time.unscaledTime : 60;
-            return fps < 20 ? 2f : 4f;
-        }
+        static double untilGame0 = -1, fastSlowAt = -1, waitGame0; static bool fastPending; static int fastPendFrame;   // a fast Until's game-time start; a fast seconds wait goes back to 1x for its last second
+        // real time spent in `yield return null` loops (a hand-made wait): over 10 s the result points at Hot.Until / Hot.Wait
+        static double handS, nullAt = -1; static int handLine;
+        static bool Stepped(bool? fast, double seconds) => fast == true ? seconds > 1.5 : fast == null && seconds >= 5;
 
         static void StepRun()
         {
             if (fastSlowAt >= 0 && Time.timeAsDouble >= fastSlowAt) { global::Hot.WaitFastOff(); fastSlowAt = -1; }
+            if (fastPending && Time.frameCount - fastPendFrame >= 10)
+            {   // the wait's first 10 frames ran at 1x: now the editor's real pace is known
+                fastPending = false;
+                if (waitToken is global::Hot.UntilWait) { if (global::Hot.WaitFastOn()) untilGame0 = waitGame0; }
+                else if (runWaitGame >= 0 && runWaitGame - Time.time > 1 && global::Hot.WaitFastOn()) fastSlowAt = Time.timeAsDouble + (runWaitGame - Time.time) - 1;
+            }
+            if (nullAt >= 0 && waitToken == null) { handS += EditorApplication.timeSinceStartup - nullAt; nullAt = -1; }
             if (waitToken != null && !StepWaitDone()) return;
             // a wait in seconds is game time while the game runs (a slow frame doesn't make "1 s" shorter in the game), capped in real time
             if (runWaitGame >= 0) { if (Time.time < runWaitGame && EditorApplication.isPlaying && EditorApplication.timeSinceStartup < runWaitUntil) return; runWaitGame = -1; runWaitUntil = 0; }   // done: its real-time cap must not hold up a later Until or Step
             else if (EditorApplication.timeSinceStartup < runWaitUntil) return;
-            global::Hot.WaitFastOff(); fastSlowAt = -1; untilGame0 = -1;   // the wait is over: what follows runs at 1x
-            if (EditorApplication.timeSinceStartup - runStarted > 120) { running = null; waitToken = null; WriteRun("ERROR", "check ran longer than 120 s — stopped it"); return; }
+            global::Hot.WaitFastOff(); fastSlowAt = -1; untilGame0 = -1; fastPending = false;   // the wait is over: what follows runs at 1x
+            if (EditorApplication.timeSinceStartup - runStarted > 120) { running = null; waitToken = null; WriteRun("ERROR", "check ran longer than 120 s — stopped it" + StoodAt()); return; }
             global::Hot.World.Frame();
             Application.logMessageReceived += RunLog; ConsoleWatch.InCheck = true;
             try
             {
+                waitWhat = null;
                 if (!running.MoveNext()) { running = null; WriteRun("OK", ""); return; }
                 var c = running.Current; waited = true;
                 if (c is global::Hot.UntilWait || c is global::Hot.StepWait || c is global::Hot.FilmWait)
                 {
                     waitToken = c; waitStarted = EditorApplication.timeSinceStartup; untilFrame0 = Time.frameCount;
+                    waitWhat = c is global::Hot.UntilWait uw0 ? $"until \"{uw0.What ?? "condition"}\"" : c is global::Hot.StepWait sw0 ? $"Hot.Step({sw0.Frames})" : "a film";
                     if (c is global::Hot.StepWait sw) { pausedAtStep = EditorApplication.isPaused; stepsLeft = Time.frameCount + sw.Frames; EditorApplication.isPaused = false; }
-                    if (c is global::Hot.UntilWait uw && uw.Fast && global::Hot.WaitFastOn(FastX())) untilGame0 = Time.timeAsDouble;
+                    if (c is global::Hot.UntilWait uw && Stepped(uw.Fast, uw.Timeout) && EditorApplication.isPlaying) { fastPending = true; fastPendFrame = Time.frameCount; waitGame0 = Time.timeAsDouble; }
                     return;
                 }
                 double wait = c is float f ? f : c is double d ? d : c is int i ? i : c is global::Hot.SecondsWait sec ? sec.Seconds : 0;
                 if (c is WaitForSeconds w) wait = (float)typeof(WaitForSeconds).GetField("m_Seconds", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(w);
                 bool gameTime = wait > 0 && EditorApplication.isPlaying && !EditorApplication.isPaused;
+                if (wait > 0) { waitWhat = $"a {wait:0.##} s wait"; global::Hot.Did($"wait {wait:0.##} s"); }
                 runWaitGame = gameTime ? Time.time + (float)wait : -1;
                 runWaitUntil = EditorApplication.timeSinceStartup + (gameTime ? wait * 4 + 2 : wait);
-                if (gameTime && wait > 1.5 && c is global::Hot.SecondsWait { Fast: true } && global::Hot.WaitFastOn(FastX())) fastSlowAt = Time.timeAsDouble + wait - 1;
+                if (gameTime && Stepped(c is global::Hot.SecondsWait sw2 ? sw2.Fast : null, wait)) { fastPending = true; fastPendFrame = Time.frameCount; }
+                if (c == null) { nullAt = EditorApplication.timeSinceStartup; handLine = global::Hot.Line; }
                 if (c is string shot && global::Hot.Shots.Contains(shot)) { if (!File.Exists(shot)) { waitToken = shot; waitStarted = EditorApplication.timeSinceStartup; } }
                 else if (c is string str) global::Hot.Out.Add(str);
             }
-            catch (Exception e) { running = null; if (Setup(e) is string su) WriteRun("SETUP", su); else WriteRun("ERROR", Exc(e)); }
+            catch (Exception e) { running = null; if (Setup(e) is string su) WriteRun("SETUP", su); else if (NeedStop(e) is string nd) WriteRun("OK", nd); else WriteRun("ERROR", Exc(e)); }
             finally { Application.logMessageReceived -= RunLog; ConsoleWatch.InCheck = false; global::Hot.World.Absorb(); }
         }
 
@@ -861,16 +986,117 @@ namespace FlexLab.Live.Hot
 
         static void RunLog(string m, string st, LogType t) { if (!m.StartsWith("[hot]")) runLog.Add((t == LogType.Log ? "log: " : t + ": ") + m.Split('\n')[0]); }
 
+        // ── why a check failed: what it tried, what its wait read, the steps before, input nothing took, the game's code, the console ──
+        static string runStage, nextStage; static readonly List<string> stagesUsed = new();
+        static string runBody = "", failWhat; static float failT; static int failF; static global::Hot.UntilWait failWait;
+        static string SrcLine(int n) { var ls = runBody.Replace("\r", "").Split('\n'); return n >= 1 && n <= ls.Length ? Cut(ls[n - 1].Trim(), 160) : null; }
+        static string Cut(string s, int n) => s.Length > n ? s.Substring(0, n) + "…" : s;
+        static string StoodAt() => running != null || runTcs != null ? (global::Hot.Line > 0 && SrcLine(global::Hot.Line) is string l ? $" — it stood at line {(global::Hot.Line)}: {l}" : "") : "";
+        static int LineOf(string row)
+        {
+            var ls = runBody.Replace("\r", "").Split('\n');
+            for (int i = 0; i < ls.Length; i++) if (ls[i].Contains("Expect(\"" + row + "\"") || ls[i].Contains("Need(\"" + row + "\"")) return i + 1;
+            return -1;
+        }
+        /// A Hot.Need that failed: the check ends there, with the rows it didn't reach.
+        static string NeedStop(Exception e)
+        {
+            e = e is TargetInvocationException && e.InnerException != null ? e.InnerException : e;
+            if (!(e is global::Hot.NeedNotMet)) return null;
+            var rest = System.Text.RegularExpressions.Regex.Matches(runBody, "Hot\\.(?:Expect|Need)\\(\\s*\"([^\"]+)\"").Cast<System.Text.RegularExpressions.Match>().Select(m => m.Groups[1].Value)
+                .Distinct().Where(n => !global::Hot.Checks.Any(c => c.name == n)).ToList();
+            return $"stopped at \"{e.Message}\" (Hot.Need)" + (rest.Count > 0 ? " — not reached: " + string.Join(", ", rest) : "");
+        }
+        static bool ProjectType(Type t)
+        {
+            if (t.Assembly.IsDynamic) return false;
+            var n = t.Assembly.GetName().Name;
+            if (n.StartsWith("Unity") || n.StartsWith("FlexLab") || n.StartsWith("com.") || n.StartsWith("FishNet") || n.StartsWith("Mirror") || n.StartsWith("__")) return false;
+            try { return t.Assembly.Location.Replace('\\', '/').Contains("Library/ScriptAssemblies"); } catch { return false; }
+        }
+        // the game's types the check names, and those changed in this Play: how many objects have them, which of their methods ran
+        static IEnumerable<string> YourCode()
+        {
+            var types = new List<Type>(latest.Keys.Where(t => t != null));
+            foreach (var t in TypeCache.GetTypesDerivedFrom<MonoBehaviour>())
+                if (types.Count < 12 && !types.Contains(t) && ProjectType(t) && System.Text.RegularExpressions.Regex.IsMatch(runBody, "\\b" + System.Text.RegularExpressions.Regex.Escape(t.Name) + "\\b")) types.Add(t);
+            Dictionary<string, int> hits; lock (HotFields.Hits) hits = new Dictionary<string, int>(HotFields.Hits);
+            foreach (var t in types.Take(6))
+            {
+                string census = "";
+                if (typeof(Component).IsAssignableFrom(t))
+                {
+                    var objs = UnityEngine.Object.FindObjectsByType(t, FindObjectsInactive.Include, FindObjectsSortMode.None);
+                    if (objs.Length == 0) census = "no object in the scene has it";
+                    else
+                    {
+                        int on = objs.Count(o => o is Behaviour b ? b && b.isActiveAndEnabled : o is Component c && c && c.gameObject.activeInHierarchy);
+                        census = $"{objs.Length} object{(objs.Length == 1 ? "" : "s")} ({(global::Hot.PathOf(((Component)objs[0]).gameObject))}{(objs.Length > 1 ? ", …" : "")})" + (on < objs.Length ? $", {on} enabled and active" : ", enabled");
+                    }
+                }
+                string calls = "";
+                if (latest.TryGetValue(t, out var hot) && hot != null)
+                {
+                    var ms = hot.GetMethods(BindingFlags.DeclaredOnly | BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
+                        .Where(m => !m.IsSpecialName && !m.Name.Contains("<") && !m.Name.Contains("__")).Select(m => m.Name).Distinct()
+                        .Select(m => (m, n: hits.TryGetValue(t.Name + "." + m, out var c) ? c : 0)).OrderBy(x => x.n > 0).Take(8).ToList();
+                    if (ms.Count > 0) calls = ": " + string.Join(" · ", ms.Select(x => x.n == 0 ? $"{x.m} ×0 never ran" : $"{x.m} ×{x.n}"));
+                }
+                else if (census.Length > 0) calls = " (call counts only for code changed in this Play)";
+                yield return $"{t.Name} — {(census.Length > 0 ? census : "not a component")}{calls}";
+            }
+        }
+        static string Why(string kind, string text)
+        {
+            try
+            {
+                var rows = global::Hot.Checks; var at = global::Hot.CheckAt;
+                string head = null; float t = global::Hot.World.T; int f = global::Hot.World.F, line = -1; global::Hot.UntilWait u = null;
+                if (failWait != null) { head = failWhat; t = failT; f = failF; line = failWait.Line; u = failWait; }
+                int bad = rows.FindIndex(r => !r.ok);
+                if (bad >= 0 && bad < at.Count && (head == null || at[bad].t < t))
+                { head = $"row \"{rows[bad].name}\" ✗{(string.IsNullOrEmpty(rows[bad].detail) ? "" : " — " + Cut(rows[bad].detail, 100))}"; t = at[bad].t; f = at[bad].f; line = LineOf(rows[bad].name); u = null; }
+                if (head == null && (kind == "SETUP" || kind == "ERROR" && !text.StartsWith("did not compile")))
+                {
+                    head = Cut(text.Split('\n')[0], 200);
+                    var m = System.Text.RegularExpressions.Regex.Match(text, "run\\.cs:(\\d+)");
+                    line = m.Success ? int.Parse(m.Groups[1].Value) : global::Hot.Line;
+                }
+                if (head == null) return "";
+                var src = line > 0 ? SrcLine(line) : null;
+                var lines = new List<string>();
+                if (src != null) lines.Add("tried: " + src);
+                if (u?.Leaves != null && u.Leaves.Length > 0)
+                    for (int i = 0; i < u.Leaves.Length; i++) lines.Add((i == 0 ? "watched: " : "         ") + u.Leaves[i].Line());
+                var steps = global::Hot.Steps.Where(s => s.t <= t + 0.01f).ToList();
+                if (u != null && steps.Count > 0 && steps[steps.Count - 1].s.StartsWith("until ")) steps.RemoveAt(steps.Count - 1);   // the failure itself
+                if (steps.Count > 0) lines.Add("before it: " + string.Join(" · ", steps.Skip(Math.Max(0, steps.Count - 6)).Select(s => $"{s.s} {s.t:0.0}s")));
+                foreach (var h in global::Hot.World.InputHints().Where(h => h.Contains("did not fire") || h.Contains("nothing visible followed") || h.Contains("no enabled input action")).Take(2))
+                    lines.Add("input: " + h);
+                var code = YourCode().ToList();
+                for (int i = 0; i < code.Count; i++) lines.Add((i == 0 ? "your code: " : "           ") + code[i]);
+                var around = ConsoleWatch.Around(t).ToList();
+                for (int i = 0; i < around.Count; i++) lines.Add((i == 0 ? "console around it: " : "                   ") + around[i]);
+                if (global::Hot.World.HitchesNear(t) is string lag) lines.Add("lag near it: " + lag);
+                var sb = new StringBuilder($"why (first failure: {head}, at {t:0.00}s f{f}{(line > 0 ? $", line {line}" : "")}):\n");
+                foreach (var l in lines.Take(24)) { if (sb.Length + l.Length > 1800) { sb.AppendLine("  …"); break; } sb.AppendLine("  " + l); }
+                return sb.ToString();
+            }
+            catch (Exception e) { return "why: could not be read (" + e.GetType().Name + ": " + e.Message + ")\n"; }
+        }
+
         /// A Hot.Require that wasn't met: the setup, not the game, needs fixing.
         static string Setup(Exception e)
         {
             e = e is TargetInvocationException && e.InnerException != null ? e.InnerException : e;
+            if (e is global::Hot.SetupNotMet && global::Hot.CurrentStage is string st)
+                return $"stage {st} no longer reaches its state — fix it: run {{stage:\"{st}\", code}} — setup not met: {e.Message}\nThe game was NOT tested past the stage.";
             return e is global::Hot.SetupNotMet ? "setup not met: " + e.Message + "\nThe game was NOT tested — none of the Expect rows ran. Fix the check's setup (where the player stands, what is spawned, what state comes first), not the game's code." : null;
         }
         static string Exc(Exception e)
         {
             e = e is TargetInvocationException && e.InnerException != null ? e.InnerException : e;
-            var at = System.Text.RegularExpressions.Regex.Matches(e.StackTrace ?? "", @"in (?:.*/)?(run\.cs|Assets/[^:]+):(\d+)").Cast<System.Text.RegularExpressions.Match>().Select(m => m.Groups[1].Value + ":" + m.Groups[2].Value).FirstOrDefault();
+            var at = System.Text.RegularExpressions.Regex.Matches(e.StackTrace ?? "", @"in (?:.*/)?(run\.cs|stage-[\w-]+\.cs|Assets/[^:]+):(\d+)").Cast<System.Text.RegularExpressions.Match>().Select(m => m.Groups[1].Value + ":" + m.Groups[2].Value).FirstOrDefault();
             return System.Text.RegularExpressions.Regex.Replace(e.GetType().Name + ": " + e.Message + (at != null ? " — " + at : ""), @"__hot\d+", "");
         }
 
@@ -885,8 +1111,9 @@ namespace FlexLab.Live.Hot
         static float? fastWas;   // Hot.Fast's speed of the check being written (kept over the wait for screenshots)
         static void WriteRun(string kind, string text)
         {
+            checkOn = false;
             fastWas = global::Hot.FastNow ?? fastWas;
-            global::Hot.ResetTime(); fastSlowAt = -1; untilGame0 = -1;   // Hot.Fast / Hot.Fixed last only for their check
+            global::Hot.ResetTime(); fastSlowAt = -1; untilGame0 = -1; fastPending = false;   // Hot.Fast / Hot.Fixed last only for their check
             // A screenshot with UI is written at the end of the frame — wait for the files (up to 3 s).
             if (global::Hot.PendingShots.Any(p => !File.Exists(p)) && EditorApplication.timeSinceStartup - runStarted < 60)
             {
@@ -900,19 +1127,26 @@ namespace FlexLab.Live.Hot
             var held = ReleaseHeldInput();
             bool unlockedInput = EditorApplication.isPlaying && InputUsed() && Cursor.lockState != CursorLockMode.Locked;
             int frames = Time.frameCount - runFrame0;
-            var secs = EditorApplication.timeSinceStartup - runStarted;
+            var secs = EditorApplication.timeSinceStartup - runStarted; lastSecs = secs;
+            {
+                var checkS = Math.Max(0, secs - compileS);
+                LastTiming = (restoreS >= 0.05 ? $"restore {restoreS:0.0} · " : "") + $"compile {compileS:0.0} · check {checkS:0.0}"
+                    + (frames > 0 ? $" ({frames} frames, {frames / Math.Max(checkS, 1e-3):0} fps; checker {(global::Hot.World.CheckerMs):0.0} ms/frame)" : "");
+            }
             bool still = EditorApplication.isPlaying && frames == 0 && secs > 0.3 && waited;
             var sb = new StringBuilder($"{DateTime.Now:HH:mm:ss} {kind} check took {secs:F1} s, game frames: {frames}" +
                 (still && EditorApplication.isPaused ? " — the game is paused (Unity's Pause button): no game time ran; Hot.Resume() continues it"
                  : still ? " — WARNING: the game is frozen (no frames ran), result is unreliable" : "") +
                 (fastWas is float fx ? $" — ran at {fx:0.#}x game speed (Hot.Fast): a FAIL here may come from the speed, check it again without" : "") +
-                (fastWas == null && global::Hot.FastReal > 0 ? $" — ran at {(global::Hot.WaitFastX):0.#}x game speed in its fast waits (Hot.Fast): {(global::Hot.FastGame):0.#} s of game time in {(global::Hot.FastReal):0.#} s; everything else, Expect lines included, at 1x" : "") +
+(fastWas == null ? global::Hot.FastHeader() : "") +
                 (frames > 20 && secs > 0.5 && frames / secs < 20 && fastWas == null && global::Hot.FastReal == 0 ? $" — the editor ran at {frames / secs:0} fps: per-frame values (speed, distance per frame) are coarse; for them Hot.Fixed() steps physics evenly" : "") + "\n");
             fastWas = null;
             var kept = HotKeep.TakeReceipt();   // what the last Play's end saved (Hot.Keep)
             if (kept.Length > 0) sb.AppendLine(kept);
             if (runHead.Length > 0) sb.AppendLine(runHead);
             sb.Append(global::Hot.CheckRows());
+            sb.Append(Why(kind, text));
+            HotFields.Counting = false;
             foreach (var l in global::Hot.Out) sb.AppendLine("say: " + l);
             var vars = global::Hot.VarsLine();
             if (vars.Length > 0) sb.AppendLine(vars);
@@ -921,6 +1155,7 @@ namespace FlexLab.Live.Hot
             foreach (var s in shots) if (!global::Hot.Out.Any(l => l.Contains(s))) sb.AppendLine("shot: " + s);
             if (shots.Count > 1) { var sheet = global::Hot.Sheet(shots); if (sheet != null) sb.AppendLine($"sheet: {sheet} (all {shots.Count} shots above in one image, in that order — open this one)"); }
             if (held.Length > 0) sb.AppendLine("released keys the check left held: " + held);
+            if (handS > 10) sb.AppendLine($"{handS:0} s went by in a hand loop{(handLine > 0 ? $" (line {handLine})" : "")}: Hot.Until or Hot.Wait can run long waits stepped, faster");
             if (unlockedInput) sb.AppendLine("note: keys/mouse were sent while the cursor wasn't locked — many games ignore movement and look then; Hot.LockCursor() first");
             var fell = Fell();
             if (fell.Length > 0) sb.AppendLine(fell);
@@ -935,18 +1170,28 @@ namespace FlexLab.Live.Hot
             sb.Append(global::Hot.World.End());
             foreach (var l in runLog.Take(100)) sb.AppendLine(l);
             if (text.Length > 0) sb.AppendLine(text);
+            int newErrors = ConsoleWatch.NewErrors;
             sb.Append(ConsoleWatch.Take());
             sb.AppendLine(CodeFooter());
             if (runName != null && named.TryGetValue(runName, out var nc))
             {
                 nc.Prev = nc.Last; nc.Last = global::Hot.Checks.ToList(); nc.Kind = kind; nc.Runs++;
                 // a named check that fully passes in Play is saved beside the project: the mechanic keeps its proof after this Play
-                if (kind == "OK" && EditorApplication.isPlaying && nc.Last.Count > 0 && nc.Last.All(r => r.ok) && SaveCheck(runName, nc) is string saved)
+                bool passed = kind == "OK" && EditorApplication.isPlaying && nc.Last.Count > 0 && nc.Last.All(r => r.ok);
+                if (passed && newErrors > 0) sb.AppendLine("not saved: an error was logged while it ran (console during the check) — a check that passes over an error is no proof");
+                else if (passed && SaveCheck(runName, nc) is string saved)
                     sb.AppendLine($"saved as {saved} — `run {{recheck:true, saved:true}}` reruns every saved check (commit it with the mechanic)");
             }
-            runName = null;
-            try { File.WriteAllText(RunResult, sb.ToString()); } catch { }
-            var tcs = runTcs; runTcs = null; tcs?.TrySetResult(sb.ToString());
+            if (runStage != null)
+            {   // run {stage, code}: a fresh run that ends OK, with a Hot.Require that held and no new error, is saved as the stage
+                bool good = kind == "OK" && EditorApplication.isPlaying && global::Hot.RequiresMet > 0 && newErrors == 0 && global::Hot.Checks.All(c => c.ok);
+                if (good && SaveStage(runStage, runBody, secs) is string sf) sb.AppendLine($"saved stage {sf} — a check starts in this state with `yield return Hot.Stage(\"{runStage}\");`");
+                else sb.AppendLine($"stage {runStage} not saved: it must end OK in Play, with at least one Hot.Require that held and no new error");
+            }
+            runName = null; runStage = null;
+            var final = StageLines(sb.ToString());
+            try { File.WriteAllText(RunResult, final); } catch { }
+            var tcs = runTcs; runTcs = null; tcs?.TrySetResult(final);
         }
 
         // ── data in Play: assets changed on disk (.asset settings, prefabs, materials…) are reimported by Unity right away ──
@@ -1987,7 +2232,7 @@ namespace FlexLab.Live.Hot
                     if (sys.type == typeof(UnityEngine.PlayerLoop.Initialization)) list.Insert(0, new PlayerLoopSystem { type = typeof(HotFrame), updateDelegate = HotFields.NewFrame });
                     if (sys.type == typeof(UnityEngine.PlayerLoop.Update)) list.Add(new PlayerLoopSystem { type = typeof(HotUpdate), updateDelegate = () => Run("Update") });
                     else if (sys.type == typeof(UnityEngine.PlayerLoop.PreLateUpdate)) list.Add(new PlayerLoopSystem { type = typeof(HotLate), updateDelegate = () => Run("LateUpdate") });
-                    else if (sys.type == typeof(UnityEngine.PlayerLoop.FixedUpdate)) list.Add(new PlayerLoopSystem { type = typeof(HotFixed), updateDelegate = () => Run("FixedUpdate") });
+                    else if (sys.type == typeof(UnityEngine.PlayerLoop.FixedUpdate)) list.Add(new PlayerLoopSystem { type = typeof(HotFixed), updateDelegate = () => { if (global::Hot.WaitFasting) global::Hot.FixedSteps++; Run("FixedUpdate"); } });
                     else if (sys.type == typeof(UnityEngine.PlayerLoop.PostLateUpdate)) list.Add(new PlayerLoopSystem { type = typeof(HotStepEnd), updateDelegate = StepEnd });
                 }
                 sys.subSystemList = list.ToArray();
@@ -1997,7 +2242,13 @@ namespace FlexLab.Live.Hot
         }
 
         // end of a game frame: a check waiting for Hot.Step goes on right after its n-th frame
-        static void StepEnd() { if (running != null) global::Hot.World.Frame(); if (running != null && waitToken is global::Hot.StepWait && Time.frameCount >= stepsLeft) StepRun(); }
+        static void StepEnd()
+        {
+            if (running == null) return;
+            long a = System.Diagnostics.Stopwatch.GetTimestamp(), b = GC.GetAllocatedBytesForCurrentThread();
+            try { global::Hot.World.Frame(); if (running != null && waitToken is global::Hot.StepWait && Time.frameCount >= stepsLeft) StepRun(); }
+            finally { global::Hot.World.Own(System.Diagnostics.Stopwatch.GetTimestamp() - a, GC.GetAllocatedBytesForCurrentThread() - b); }
+        }
 
         static double lastError;
         static void Run(string loop)

@@ -44,7 +44,7 @@ topic (read only the topic you need).
 - **Stay in scope**: a new mechanic lives in its own files (plus where the project registers content); if a design would need edits
   to other systems, choose one that doesn't, or ask first.
 - **Check every requirement**: one `Hot.Expect` row per requirement with its numbers, and every case a requirement implies (each
-  side, direction or kind of object it names). A result with several shots gives one `sheet:` — open that. The evidence that fits:
+  side, direction or kind of object it names). The evidence that fits:
   a value that was set (a colour, intensity, range, FOV, speed field) is proven by reading it back from the live object; which lights
   reach an object by `inspect {lights:true}`; behaviour (movement, collisions, timing, input) by running the game; how it looks on
   screen by a picture or `ColorAt` when the request is about the look.
@@ -61,27 +61,29 @@ topic (read only the topic you need).
   person postponed the restart": they're busy in the game — keep working, don't trust checks of that code, don't restart.
 - **When a number looks wrong**, first rule out your test's setup (player blocked or facing elsewhere, something else in the ray,
   a wait too short) before changing working code.
-- **Few checks, right the first time** (aim: 1–2 `run`s per task; every extra run costs the person minutes):
+- **Few checks, right the first time** (aim: 1–2 `run`s per task):
+  - The facts' game map first: `yield return Hot.Stage("name");` starts a check in a saved state; adapt a saved check; a setup
+    written twice — save it: `run {stage:"name", code}`.
   - Before writing it, take the real names from `api`/`inspect` — a guessed member or type wastes a run.
-  - Read everything you need in ONE run (or one `inspect`) that returns it all — not run after run of single reads.
+  - Read everything you need in ONE run (or one `inspect`).
   - Put the check's setup in `Hot.Require` rows first (player in the seat, the object exists, the engine intact). A `SETUP` result
     means the test wasn't ready: fix the setup, not the game.
   - Thresholds come from the request. When it names none, the first run measures and returns the values; the check then uses them
     with the request's intent — never a guessed "~2 m".
-  - A check with `Hot.Expect` in Play starts from the savepoint by itself (what earlier runs left doesn't leak in); `fresh:false` only
-    when it must go on from the previous run.
-  - After a FAIL, name the cause before the next run: the game (fix the code, then `patch`/`recheck` the same check), the setup (fix
+  - A check with `Hot.Expect` in Play starts from the savepoint; `fresh:false` goes on from the previous run.
+  - After a FAIL, name the cause (the result's `why:` block) before the next run: the game (fix the code, then `patch`/`recheck` the same check), the setup (fix
     it), or the check itself. Never rerun unchanged hoping for a pass.
 - In a check: `System`, `System.Linq`, `System.Collections.Generic`, `UnityEngine`, `UnityEditor` and the project's own types without
   their namespace are in scope; private and new members are accessible (`RangeBuilder.Mat("Red")`, no reflection).
   The helpers used most (all: `help check-helpers`):
-  - `Hot.Expect("door opens", d.angle > 80, $"angle {d.angle:0}")` — one row per requirement; a stated number: `Hot.Expect("speed", v, 3)` (within 2%; a 4th argument 0.05 = 5%).
-  - `Hot.Require("player sits", seat.Occupied, $"at {p.position}")` — the setup; not met: the check stops with SETUP.
+  - `Hot.Expect("door opens", d.angle > 80, $"angle {d.angle:0}")` — a stated number: `Hot.Expect("speed", v, 3)` (within 2%; a 4th argument 0.05 = 5%).
+  - `Hot.Require("player sits", seat.Occupied, $"at {p.position}")` — the setup.
+  - `Hot.Need("he called", ok, detail)` — an Expect the later rows depend on: failed, the check ends there.
   - `Hot.Find("Level/Door")` (path or name, inactive too) · `Hot.Find<Door>()`.
   - `Hot.Hold("W"); yield return 1f; Hot.Release("W");` · `yield return Hot.Press("Space");` (`LeftMouse` too).
   - `yield return Hot.Trace(() => value, 2);` (a wait) — min, max, period over 2 s; a position: speeds, jumps.
   - Waits: `yield return 0.3f;` (game time) · `yield return Hot.Until(() => cond, 3);` · `yield return Hot.Step(5)` (frames).
-    **A wait over ~3 s of game time gets `fast: true`** (`Hot.Until(…, 60, fast: true)`, `Hot.Wait(20, fast: true)`) — not when the way there is what you check.
+    Long waits speed up by themselves when that is safe: never set `Time.timeScale` or wait in a hand loop.
   - **Numbers first, pixels last:** visible / where / overlap → `Hot.Look()` (what the camera sees, as text), `Hot.UI()`, `Hot.Expect`;
     a picture only for how it looks: `Hot.Shot("name", target)` frames the thing (a bare `Hot.Shot("name")` mostly shows the spawn). One per thing.
   - `Hot.Keep(go)` after a change in Play — kept on the scene object after Play (help `prefabs-keep`).

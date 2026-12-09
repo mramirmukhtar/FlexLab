@@ -70,6 +70,10 @@ namespace FlexLab.Live.HotCompiler
             var orders = new List<int>();
             var dispatchers = new Dictionary<string, string>();
             for (int i = 0; i < sources.Length; i++) parsed.Add(CSharpSyntaxTree.ParseText(sources[i], parse, paths[i], Encoding.UTF8));
+            // a check's own source: what its waits read is reported when they fail, and each yield marks its line
+            bool noProbe = (known ?? new string[0]).Contains("noprobe|1");
+            for (int i = 0; i < parsed.Count; i++)
+                if (!noProbe && Path.GetFileName(paths[i]) == "run.cs") parsed[i] = parsed[i].WithRootAndOptions(new CheckProbe().Visit(parsed[i].GetRoot()), parse);
             // partial class from several files: all parts compile together, fields go in the first part.
             var parts = new Dictionary<string, List<TypeDeclarationSyntax>>();
             foreach (var t in parsed) Walk(t.GetRoot(), "", parts);
@@ -126,6 +130,10 @@ namespace FlexLab.Live.HotCompiler
             // Safety net: a time check in loops, a depth counter in recursive methods (a frozen Unity is worse than an error).
             for (int ti = 0; ti < trees.Count; ti++)
                 trees[ti] = trees[ti].WithRootAndOptions(new LoopGuard().Visit(trees[ti].GetRoot()), parse);
+            // the game's code applied in Play counts its method calls while a check runs ("OnTriggerEnter ×0 never ran")
+            for (int ti = 0; ti < trees.Count; ti++)
+                if ((trees[ti].FilePath ?? "").Replace('\\', '/') is string fp && (fp.StartsWith("Assets/") || fp.Contains("/Assets/")))
+                    trees[ti] = trees[ti].WithRootAndOptions(new CallCount().Visit(trees[ti].GetRoot()), parse);
             var attrs = new StringBuilder();
             foreach (var a in origAsms) attrs.Append("[assembly: System.Runtime.CompilerServices.IgnoresAccessChecksTo(\"" + a + "\")]\n");
             attrs.Append("namespace System.Runtime.CompilerServices { [System.AttributeUsage(System.AttributeTargets.Assembly, AllowMultiple = true)] " +
@@ -1111,6 +1119,95 @@ namespace FlexLab.Live.HotCompiler
             }
 
             static MemberDeclarationSyntax Member(string code) => SyntaxFactory.ParseMemberDeclaration(code, options: Opts).WithAdditionalAnnotations(Gen);
+        }
+
+        /// A check (run.cs): Hot.Until(() => a && b, …) → Hot.Probe(Hot.Until(…), line, "a && b", leaves) so a wait that fails says the last
+        /// and nearest values of what it read; `yield return x;` → `{ Hot.Line = n; yield return x; }` so a stuck check says where it stood.
+        /// An operand is read a second time only when it can't change anything (no assignment, ++, new, await; only known reading calls).
+        class CheckProbe : CSharpSyntaxRewriter
+        {
+            static readonly HashSet<string> Reads = new HashSet<string> { "Count", "Any", "All", "Contains", "ContainsKey", "First", "FirstOrDefault", "Last", "LastOrDefault", "Sum", "Min", "Max",
+                "Where", "Select", "OfType", "Distance", "Angle", "Dot", "Abs", "GetComponent", "GetComponentInChildren", "GetComponentInParent", "GetComponents", "Find",
+                "FindObjectsByType", "FindFirstObjectByType", "FindAnyObjectByType", "CompareTag", "ToString", "Equals", "Approximately", "Round", "Floor", "Clamp", "Sqrt" };
+            static int Line(SyntaxNode n) => n.GetLocation().GetMappedLineSpan().StartLinePosition.Line + 1;
+            static string Impure(ExpressionSyntax e)
+            {
+                foreach (var n in e.DescendantNodesAndSelf())
+                {
+                    if (n is AssignmentExpressionSyntax || n is ObjectCreationExpressionSyntax || n is ImplicitObjectCreationExpressionSyntax || n is AwaitExpressionSyntax
+                        || n.IsKind(SyntaxKind.PostIncrementExpression) || n.IsKind(SyntaxKind.PostDecrementExpression) || n.IsKind(SyntaxKind.PreIncrementExpression) || n.IsKind(SyntaxKind.PreDecrementExpression))
+                        return n.ToString().Length > 30 ? n.ToString().Substring(0, 30) + "…" : n.ToString();
+                    if (n is InvocationExpressionSyntax inv)
+                    {
+                        var ma = inv.Expression as MemberAccessExpressionSyntax;
+                        string name = ma != null ? ma.Name.Identifier.Text : inv.Expression is SimpleNameSyntax sn ? sn.Identifier.Text : "";
+                        string recv = ma != null ? ma.Expression.ToString() : "";
+                        bool ok = new[] { "Mathf", "Vector2", "Vector3", "Quaternion", "Math", "System.Math", "Hot" }.Contains(recv) || Reads.Contains(name)
+                                  || name.StartsWith("Get") || name.StartsWith("Is") || name.StartsWith("Has");
+                        if (!ok) return "calls " + name + "()";
+                    }
+                }
+                return null;
+            }
+            static void Leaves(ExpressionSyntax e, List<ExpressionSyntax> into)
+            {
+                while (e is ParenthesizedExpressionSyntax p) e = p.Expression;
+                if (e is BinaryExpressionSyntax b && b.IsKind(SyntaxKind.LogicalAndExpression)) { Leaves(b.Left, into); Leaves(b.Right, into); }
+                else into.Add(e);
+            }
+            static string Lit(string s) => SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression, SyntaxFactory.Literal(s)).ToString();
+            public override SyntaxNode VisitInvocationExpression(InvocationExpressionSyntax node)
+            {
+                int line = Line(node);
+                var visited = (InvocationExpressionSyntax)base.VisitInvocationExpression(node);
+                if (!(node.Expression is MemberAccessExpressionSyntax ma) || ma.Name.Identifier.Text != "Until" || !(ma.Expression.ToString() == "Hot" || ma.Expression.ToString() == "global::Hot")) return visited;
+                var args = node.ArgumentList.Arguments;
+                if (args.Count == 0 || !(args[0].Expression is LambdaExpressionSyntax lam) || !(lam.Body is ExpressionSyntax body)) return visited;
+                var leaves = new List<ExpressionSyntax>(); Leaves(body, leaves);
+                var parts = new List<string>();
+                foreach (var l in leaves.Take(6))
+                {
+                    var text = Lit(System.Text.RegularExpressions.Regex.Replace(l.ToString(), @"\s+", " "));
+                    var why = Impure(l);
+                    if (why != null) { parts.Add($"new global::Hot.ProbeLeaf({text}, null, null, null, {Lit(why)})"); continue; }
+                    if (l is BinaryExpressionSyntax c && (c.IsKind(SyntaxKind.LessThanExpression) || c.IsKind(SyntaxKind.GreaterThanExpression) || c.IsKind(SyntaxKind.LessThanOrEqualExpression)
+                        || c.IsKind(SyntaxKind.GreaterThanOrEqualExpression) || c.IsKind(SyntaxKind.EqualsExpression) || c.IsKind(SyntaxKind.NotEqualsExpression)))
+                        parts.Add($"new global::Hot.ProbeLeaf({text}, () => ({l}), () => (object)({c.Left}), () => (object)({c.Right}), null)");
+                    else parts.Add($"new global::Hot.ProbeLeaf({text}, () => ({l}), null, null, null)");
+                }
+                var src = Lit(System.Text.RegularExpressions.Regex.Replace(body.ToString(), @"\s+", " "));
+                var wrapped = SyntaxFactory.ParseExpression($"global::Hot.Probe({visited.WithoutTrivia()}, {line}, {src}{string.Concat(parts.Select(p => ", " + p))})", options: Opts);
+                return wrapped.WithTriviaFrom(visited);
+            }
+            public override SyntaxNode VisitYieldStatement(YieldStatementSyntax node)
+            {
+                int line = Line(node);
+                var visited = (YieldStatementSyntax)base.VisitYieldStatement(node);
+                if (!visited.IsKind(SyntaxKind.YieldReturnStatement)) return visited;
+                var mark = SyntaxFactory.ParseStatement($"global::Hot.Line = {line};", options: Opts);
+                return SyntaxFactory.Block(mark, visited.WithoutTrivia()).WithTriviaFrom(visited);
+            }
+            // a lambda or local function inside a check is its own code: its yields can't be marked from outside, and probes stay
+            public override SyntaxNode VisitLocalFunctionStatement(LocalFunctionStatementSyntax node) => node;
+        }
+
+        /// Hot-applied game code: Hit("Type.Method") as the first statement of each method, counted only while a check runs.
+        class CallCount : CSharpSyntaxRewriter
+        {
+            public override SyntaxNode VisitMethodDeclaration(MethodDeclarationSyntax orig)
+            {
+                var type = orig.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault();   // the rewritten node has no parents yet
+                var md = (MethodDeclarationSyntax)base.VisitMethodDeclaration(orig);
+                if (md.Body == null && md.ExpressionBody == null) return md;
+                if (type == null || md.Modifiers.Any(SyntaxKind.AbstractKeyword)) return md;
+                var key = System.Text.RegularExpressions.Regex.Replace(type.Identifier.Text, @"__hot\w*$", "") + "." + md.Identifier.Text;
+                var hit = SyntaxFactory.ParseStatement(HF + ".Hit(\"" + key + "\");", options: Opts);
+                if (md.Body != null) return md.WithBody(md.Body.WithStatements(md.Body.Statements.Insert(0, hit)));
+                var e = md.ExpressionBody.Expression;
+                bool isVoid = md.ReturnType.ToString() == "void" || md.Modifiers.Any(SyntaxKind.AsyncKeyword) && md.ReturnType.ToString() == "Task";
+                var body = SyntaxFactory.Block(hit, isVoid ? (StatementSyntax)SyntaxFactory.ExpressionStatement(e) : SyntaxFactory.ReturnStatement(e));
+                return md.WithExpressionBody(null).WithSemicolonToken(default(SyntaxToken)).WithBody(body);
+            }
         }
 
         class LoopGuard : CSharpSyntaxRewriter

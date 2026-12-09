@@ -72,6 +72,26 @@ namespace FlexLab.Live
             return went.Count > 0 ? "fired " + string.Join(", ", went.Select(a => $"{Name(a)} ×{fired[a]}"))
                                   : "bound to " + string.Join(", ", bound.Select(Name)) + ", which did not fire";
         }
+        /// The project's input actions with their bindings, short: "Player/Move <Keyboard>/w,a,s,d · Player/Interact <Keyboard>/e" (400 chars).
+        public static string MapText()
+        {
+            var parts = new List<string>();
+            foreach (var guid in AssetDatabase.FindAssets("t:InputActionAsset").Take(4))
+            {
+                var path = AssetDatabase.GUIDToAssetPath(guid);
+                if (!path.StartsWith("Assets/")) continue;
+                var asset = AssetDatabase.LoadAssetAtPath<InputActionAsset>(path);
+                if (!asset) continue;
+                foreach (var map in asset.actionMaps)
+                    foreach (var a in map.actions)
+                    {
+                        var b = a.bindings.Where(x => !x.isComposite).Select(x => x.effectivePath.Replace("<Keyboard>/", "").Replace("<Mouse>/", "mouse ").Replace("<Gamepad>/", "pad ")).Distinct().Take(5);
+                        parts.Add($"{map.name}/{a.name} {string.Join(",", b)}");
+                    }
+            }
+            var text = string.Join(" · ", parts);
+            return text.Length > 400 ? text.Substring(0, 400) + "…" : text;
+        }
         static void Restore(PlayModeStateChange s)
         {
             if (s != PlayModeStateChange.ExitingPlayMode) return;

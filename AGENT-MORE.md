@@ -22,35 +22,53 @@ FlexLab AI gives one topic with the tool `mcp__flexlab__help {topic:"<name>"}`; 
   with `Checks: 5/6 pass` and the rows, failed first. `Hot.Place(player, pos, lookAt: point)` — teleport a player or body for a test
   (CharacterController and Rigidbody velocity handled); everything placed goes back when the check ends, even if it throws
   (`Hot.KeepPlaces()` leaves it). If a result says a body "fell to y …: below every floor", your test put it inside or behind
-  geometry — fix the test, not the code. `Hot.Keep(x)` — keep a Play change (help `prefabs-keep`);
+  geometry — fix the test, not the code. `Hot.Need("he called", ok, detail)` — a row the later rows depend on: failed, the check
+  ends there and says which rows it did not reach. `Hot.Errors` — new console errors so far in this check; `Hot.Lag` — this check's
+  frames (`.hitches .usual .p95 .worst .gc`): `Hot.Expect("no hitch", Hot.Lag.hitches == 0, Hot.Lag.ToString())`. `Hot.Keep(x)` — keep a Play change (help `prefabs-keep`);
   `yield return Hot.Film("name", 2);` — frames of play as one image (only when the motion can't be read as numbers). Waits: `yield return 0.3f;` (game time), `yield return Hot.Until(() => cond, 3);`
   (`Hot.Ok` — whether it came true), `yield return Hot.Step(5);` (exactly 5 frames; the game keeps running). Settle 0.2–0.3 s, measure
   over ~0.5 s; wait for an outcome with `Hot.Until`, not a guessed number of frames. Private fields and new members are accessible.
   `a ?? b` on Unity objects doesn't see destroyed/missing ones — use `a ? a : b`. A test walk goes where the facts' "free room"
-  allows; a check that moved the player or objects for a test puts them back (the result lists what it left moved). In a check that waits, `Hot.Shot` holds it until the picture is written, so it shows that moment. A result lists the
-  console's errors/warnings since the previous check (fix those your code causes) and releases keys a check left held. If the result
-  says the game is frozen (no frames ran), repeat the check.
-- **Check results.** Every `run` result in Play ends with what the world did while the check ran, apart from its own lines: objects
-  made and destroyed, objects that jumped more than 0.5 m in a frame, bodies that left every floor, sounds started (clip and source;
-  a one-shot too), animation clip changes, particle systems started, what a frame cost (frame time, the scripts' Update, GC per
-  frame — and a note when they went up since the previous check: what you changed is the first suspect), input the game got (and, per key
-  FlexLab sent, which input actions it fired or that nothing visibly followed), with times. Its last line lists the `.cs` files saved
-  since the previous check: applied, failed (first error) or pending.
+  allows; a check that moved the player or objects for a test puts them back (the result lists what it left moved). In a check that waits, `Hot.Shot` holds it until the picture is written, so it shows that moment. A result
+  releases keys a check left held. If the result says the game is frozen (no frames ran), repeat the check.
+- **Check results.** Rows carry their moment (`@1.5s f90`) on one clock with everything else. A result in Play then gives:
+  - `console during the check` — each new error with its moment, file:line ← caller, the wait it came in and the row it came before
+    (errors seen before the check are counted, not repeated); `console before the check` — what came between checks. A check that
+    passes with a new error says so in its last line and is not saved. Fix the errors your code causes.
+  - `why (first failure …)` on a FAIL: what the check tried, what its wait read (each part of the condition: last value, nearest value
+    and when — `not read (calls X())` when reading it would change the game), the steps before, input nothing took, the game's types it
+    names with their objects and which of their methods ran (`×0 never ran` is a strong lead), the console and lag around that moment.
+    Name the cause from it before the next run.
+  - the world while it ran, apart from its own lines: objects made and destroyed, jumps over 0.5 m in a frame, bodies that left every
+    floor, sounds, animation clip changes, particles, input the game got (per key FlexLab sent: which actions it fired, or that nothing
+    visibly followed), with times.
+  - `lag:` — the frames at 1x: usual, p95, worst ms, hitches (a frame over 2.5× the usual) with what explains each (scripts' Update,
+    physics, rendering, GC, what was made in that frame, the row after it), GC spikes; editor spikes are left out. A pass with a hitch
+    says `— but lag`: if your change causes it, fix it (pool, spread the work over frames) or report it. `up since the previous check`
+    — what you changed in between is the first suspect.
+  - `time:` — apply · restore · compile · check · shots; then the `.cs` files saved since the previous check: applied, failed or pending.
 - `run` takes `name` (keep the check for this Play) and `fresh: true` (put the scene back to the savepoint first). `run {recheck:true,
   names?}` reruns kept checks against the current code and returns one table of their `Hot.Expect` rows, marking rows that changed.
 - **Saved checks**: a named check that fully passes in Play is saved to `FlexLabChecks/<name>.check` (project root) — the mechanic keeps
   its proof after Play and for teammates. Name a new mechanic's check after it (`name:"dash"`). `run {recheck:true, saved:true}` (in Play)
-  reruns every saved check: run it after a change that may touch other mechanics. Commit the `.check` with the mechanic.
+  reruns every saved check: run it after a change that may touch other mechanics. Commit the `.check` with the mechanic. A saved check
+  keeps its lag; a recheck says when its hitches changed.
+- **Game map and stages**: the facts' `game map` lists the game's debug commands, input actions, saved stages and saved checks — reach a
+  state through them, not by exploring. A stage is check code that brings the game to a state: `run {stage:"in-flight", code}` saves it
+  (in `FlexLabChecks/stages/`) when it ends OK with a `Hot.Require` that held; its first `//` line describes the state. A check starts
+  there with `yield return Hot.Stage("in-flight");` (a literal name). A stage that no longer reaches its state ends the check with SETUP
+  and says so: fix the stage, not the check.
 - `Hot.Save()` / `Hot.Restore()` save and put back transforms, parents, active flags, Rigidbody velocities and which objects exist.
   `yield return Hot.Walk(player, toward: point | dir: direction, seconds, until: () => …)` walks the player with real keys and reports
   path, distance, speeds, jumps, stalls, what is in the way, facing and grounded; `yield return Hot.Launch(body, from, velocity, seconds)`
   does the same for a thrown Rigidbody. `Hot.Set("name", v)` / `Hot.Var<T>("name", fallback)` keep values between checks until Play ends.
   `Hot.ColorAt` gives the on-screen colour, the material's colour without post-processing, and how much one pixel covers there.
-- **Fast waits**: `yield return Hot.Until(() => cond, 60, fast: true);` · `yield return Hot.Wait(20, fast: true);` — for a wait over ~3 s
-  of game time (a flight to a place, a timer, an NPC to arrive or call): only the wait runs 4× (2× on a slow editor), the timeout is game
-  time, the last second and every line after it run at 1×, so what you judge is judged at normal speed; a FAIL is rerun at 1× by FlexLab
-  itself. Not when the way there is what you check (a Trace, hits or collisions during the wait), not for unscaled-time UI or a game that
-  sets timeScale. `Hot.Fast(4)` — the whole check 4× faster (rarely needed: prefer fast waits), set back when the check ends.
+- **Long waits**: a `Hot.Until` or `Hot.Wait` of 5 s or more runs stepped by itself: every frame is exactly 50 ms of game time at most
+  (a 20 fps player's frame, physics at its own fixed step), frames back to back — the game can't tell. The header says it ran stepped,
+  with its proof (physics steps against game time), or why it stayed at 1x (the game reads real time, is networked or paused, a video
+  records, the editor is too slow). `fast: false` keeps a wait at 1x (when the way there is what you check); `fast: true` also steps a
+  wait over 1.5 s. Never set `Time.timeScale` or wait in a hand loop. `Hot.Trace`, `Hot.Walk`, `Hot.Launch` stay at 1x.
+  `Hot.Fast(4)` — the whole check 4× faster via timeScale (rarely needed), set back when the check ends; a FAIL then reruns at 1×.
   `Hot.Fixed()` — exactly 1/60 s per frame: repeatable numbers on a slow editor.
 - **Project tests**: if the project has them, `unity test . --affected` runs the tests your change can reach (`--mode EditMode|PlayMode`).
 

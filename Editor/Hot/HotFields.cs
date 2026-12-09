@@ -21,6 +21,10 @@ namespace FlexLab.Live.Hot
             public object Value { get => V; set => V = (T)value; }
             public Type Type => typeof(T);
         }
+        /// Calls of hot-applied methods while a check runs ("Type.Method" → count): the check's `why:` block says which never ran.
+        public static bool Counting;
+        public static readonly Dictionary<string, int> Hits = new();
+        public static void Hit(string key) { if (!Counting) return; lock (Hits) { Hits.TryGetValue(key, out var n); Hits[key] = n + 1; } }
         static ConditionalWeakTable<object, Dictionary<string, object>> table = new();
         static readonly Dictionary<(Type, string), object> statics = new();
 
