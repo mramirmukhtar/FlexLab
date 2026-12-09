@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.100 — 2026-12-09
+- The unlabeled ↗ buttons in FlexLab AI are gone. In the chat header, the chat now has an "Open in Claude" button that continues it in the Claude app. In the composer, handing the message to your own agent outside Unity moved into the + menu: "Copy for another agent" and "Send via FlexLab MCP…". Both items are greyed out until there is a message. In a narrow window the header button hides, and "Open in Claude" stays in the chat's menu.
+
 ## 0.6.99 — 2026-12-09
 - Sending a message in FlexLab AI no longer freezes Unity for seconds. Matching the request's words to the project's classes (added in 0.6.87) looked up the source file of every class before comparing words. Now it compares words first and looks up files only for the few matches. With 2400 classes, preparing a request went from 14.9 s to 0.2 s. A request that still takes over a second to prepare is logged with where the time went.
 - Dictation stays on Groq. A silent start (a microphone waking up, Bluetooth headphones) no longer switches dictation to Chrome until Unity restarts. Unity's recording is now judged after 3 s instead of 1.2 s. A first silent start sends only that one dictation through Chrome, and Chrome stays only after a second silent start.

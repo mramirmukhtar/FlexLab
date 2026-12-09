@@ -2936,8 +2936,8 @@ foreach ($p in $all) {
             var m = new FlexMenu();
             m.AddItem(new GUIContent("Rename"), false, () => { renaming = c.id; renameText = c.Title; Repaint(); });
             m.AddItem(new GUIContent("Open in new window"), false, () => OpenInNewWindow(c));
-            if (string.IsNullOrEmpty(c.session) || LiveAgent.BusyIn(c)) m.AddDisabledItem(new GUIContent("Open in Claude app"));
-            else m.AddItem(new GUIContent("Open in Claude app"), false, () => OpenInClaudeApp(c));
+            if (string.IsNullOrEmpty(c.session) || LiveAgent.BusyIn(c)) m.AddDisabledItem(new GUIContent("Open in Claude"));
+            else m.AddItem(new GUIContent("Open in Claude"), false, () => OpenInClaudeApp(c));
             if (c.Empty) m.AddDisabledItem(new GUIContent("Fork"));
             else m.AddItem(new GUIContent("Fork"), false, () => LiveAgent.Fork(c));
             if (LiveAgent.BusyIn(c)) m.AddDisabledItem(new GUIContent("Archive"));
@@ -3008,13 +3008,21 @@ foreach ($p in $all) {
                 { ReplayWindow.ForMcp = false; if (live) FlightRecorder.Catch(); else ReplayWindow.Open(); Event.current.Use(); }
                 catchW += 8;
             }
-            // ↗ the conversation goes on in the Claude desktop app (and comes back here when the chat is used again)
+            // "Open in Claude": the conversation goes on in the Claude desktop app (and comes back here when the chat is used again)
             if (!string.IsNullOrEmpty(chat.session) && !LiveAgent.BusyIn(chat))
             {
-                var app = new Rect(r.xMax - 42 - catchW - 28, 8, 26, 26);
-                if (IconButton(app, (ar, ac) => GUI.Label(new Rect(ar.x, ar.y - 1, ar.width, ar.height), "↗", new GUIStyle(sArrow) { normal = { textColor = ac } }),
-                        "Open in Claude app — go on there; what's said there shows here when you come back")) OpenInClaudeApp(chat);
-                catchW += 30;
+                var os = new GUIStyle(sStep) { fontSize = 12, alignment = TextAnchor.MiddleCenter, normal = { textColor = text } };
+                const string label = "Open in Claude";
+                float ow = os.CalcSize(new GUIContent(label)).x + 22;
+                var or = new Rect(r.xMax - 42 - catchW - ow, 9, ow, 24);
+                if (or.x - tx >= 90)   // a narrow window: the title keeps its room (the chat's menu has the same item)
+                {
+                    bool hv = or.Contains(Event.current.mousePosition);
+                    Box(or, hv ? hover : field, ButtonRadius);
+                    GUI.Label(or, new GUIContent(label, "Go on with this chat in the Claude app; what's said there shows here when you come back"), os);
+                    if (Event.current.type == EventType.MouseDown && Event.current.button == 0 && hv) { OpenInClaudeApp(chat); Event.current.Use(); }
+                    catchW += ow + 8;
+                }
             }
             GUI.Label(new Rect(tx, 0, r.xMax - 42 - catchW - tx, Header), Fit(chat.Title, sTitle, r.xMax - 42 - catchW - tx), sTitle);
             var commit = new Rect(r.xMax - 34, 8, 26, 26);   // no "+" here: the chat list has it
@@ -4285,12 +4293,6 @@ foreach ($p in $all) {
             if (UsageRing(new Rect(bx - 28, bar.y, 28, bar.height))) bx -= 32;
             if (BarChip(ref bx, minX, bar.y, accT, null, out var ar)) AccessMenu(ar);
             if (BarChip(ref bx, minX, bar.y, modelT, effT, out var mr)) ModelMenu(mr);
-            if (has && bx - 28 > minX)
-            {   // ↗ the same message to the person's own agent outside Unity (Claude Code, Claude Desktop, Cursor): a parcel it takes with `inbox`
-                var ext = new Rect(bx - 26, bar.y, 24, 24); bx -= 28;
-                if (IconButton(ext, (r, c) => GUI.Label(new Rect(r.x, r.y - 1, r.width, r.height), "↗", new GUIStyle(sArrow) { normal = { textColor = c } }),
-                        "For my own agent: copy this message with its attachments to paste in its chat, or open it in FlexLab MCP")) ExternalMenu(ext);
-            }
             float cx = bar.x + 6;
             var mid = new Rect(cx, bar.y, bx - 8 - cx, bar.height);
             if (FlexDictation.Active) { }   // dictating: the orange mic says it all, no words under the box
@@ -4945,10 +4947,17 @@ foreach ($p in $all) {
         }
         [InitializeOnLoadMethod] static void FreeThumbs() => AssemblyReloadEvents.beforeAssemblyReload += () => { foreach (var t in thumbs.Values) if (t) DestroyImmediate(t); thumbs.Clear(); };
 
-        void AttachMenu(Rect r) => AttachMenu(r, AddFiles);
+        // the composer's + menu also hands the message to the person's own agent outside Unity (Claude Code, Claude Desktop, Cursor)
+        void AttachMenu(Rect r) => AttachMenu(r, AddFiles, m =>
+        {
+            bool any = input.Trim().Length > 0 || attach.Count > 0;
+            m.AddSeparator();
+            m.AddItem("Copy for another agent", false, () => SendExternal(true), hint: any ? "Message and attachments, to paste in its chat" : "Type a message first", enabled: any);
+            m.AddItem("Send via FlexLab MCP…", false, () => SendExternal(false), hint: any ? "Your agent outside Unity picks it up" : "Type a message first", enabled: any);
+        });
 
         /// FlexLab AI's + menu, for any window that collects attachments (FlexLab MCP's too).
-        internal static void AttachMenu(Rect r, Action<IEnumerable<string>> AddFiles)
+        internal static void AttachMenu(Rect r, Action<IEnumerable<string>> AddFiles, Action<FlexMenu> more = null)
         {
             var sel = SelectedObjects();
             bool pin = ScenePins.Now == ScenePins.Mode.Pin, sketch = ScenePins.Now == ScenePins.Mode.Sketch;
@@ -4973,6 +4982,7 @@ foreach ($p in $all) {
                 ("Folder…", "A whole folder", true, false, () => { var f = EditorUtility.OpenFolderPanel("Attach a folder", "", ""); if (!string.IsNullOrEmpty(f)) AddFiles(new[] { f }); }),
             })
                 if (title == null) m.AddSeparator(); else m.AddItem(title, on, act, hint: hint, enabled: enabled);
+            more?.Invoke(m);
             m.DropDown(r);
         }
 
@@ -5025,14 +5035,6 @@ foreach ($p in $all) {
 
         /// The draft and its attachments as a parcel for the person's outside agent (AgentInbox); the line for its chat goes to the clipboard.
         // ↗: the draft and its attachments copied for any agent's chat, or opened in FlexLab MCP
-        void ExternalMenu(Rect at)
-        {
-            var m = new FlexMenu();
-            m.AddItem(new GUIContent("Copy for my agent (paste in its chat)"), false, () => SendExternal(true));
-            m.AddItem(new GUIContent("Open in FlexLab MCP…"), false, () => SendExternal(false));
-            m.DropDown(at);
-        }
-
         void SendExternal(bool now)
         {
             if (FlexDictation.Active) { dropDictation = true; FlexDictation.Stop(); }
