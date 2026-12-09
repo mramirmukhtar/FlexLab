@@ -43,17 +43,24 @@ namespace FlexLab.Live
             r.height = h;
             Box(r, Color.Lerp(bg, hover, 0.6f), 8); Frame(r, line, 8);
             var head = new Rect(r.x, r.y, r.width, Head);
+            float hy = r.y + ((shown == 0 ? h : Head) - 20) / 2;   // the head's line: in the middle when it is all there is
             bool more = !fold && items.Count > few, folds = fold && done > 0;
             var hd = (more ? v.all ? "▾  " : "▸  " : "") + "Tasks  " + done + "/" + items.Count;
             float hw = sHead.CalcSize(new GUIContent(hd)).x;
             // "Tasks" in the text's colour, its count in the accent
             var count = done + "/" + items.Count; float cw = sHeadCount.CalcSize(new GUIContent(count)).x;
-            GUI.Label(new Rect(r.x + 10, r.y + 4, hw - cw + 4, 20), hd.Substring(0, hd.Length - count.Length), sHead);
-            GUI.Label(new Rect(r.x + 10 + hw - cw, r.y + 4, cw + 4, 20), count, sHeadCount);
+            GUI.Label(new Rect(r.x + 10, hy, hw - cw + 4, 20), hd.Substring(0, hd.Length - count.Length), sHead);
+            GUI.Label(new Rect(r.x + 10 + hw - cw, hy, cw + 4, 20), count, sHeadCount);
             var toggle = new Rect(r.x, r.y, 10 + hw + (folds ? 24 : 4), Head);   // "Tasks d/n" and its chevron: shows / hides the finished ones
-            if (folds)
+            if (folds && onTitle == null)
+            {   // nothing else on the line: a bigger chevron at the right end, the whole head toggles
+                toggle = head;
+                var cc = head.Contains(Event.current.mousePosition) ? text : muted;
+                IconChevronBig(new Rect(r.xMax - 30, hy, 20, 20), cc, v.all);
+            }
+            else if (folds)
             {
-                var cr = new Rect(r.x + 10 + hw + 4, r.y + 5, 16, 16);
+                var cr = new Rect(r.x + 10 + hw + 4, hy + 2, 16, 16);
                 var cc = toggle.Contains(Event.current.mousePosition) ? text : muted;
                 if (v.all) IconChevronUp(cr, cc); else IconChevron(cr, cc, true);
                 hw += 20;
@@ -61,8 +68,8 @@ namespace FlexLab.Live
             if (!string.IsNullOrEmpty(title))
             {
                 float tw = r.width - 20 - hw - 12 - (onTitle != null ? 18 : 0);
-                if (onTitle != null) IconChevron(new Rect(r.xMax - 26, r.y + 5, 16, 16), muted, true);   // more to pick from
-                GUI.Label(new Rect(r.x + 10 + hw + 10, r.y + 4, tw, 20), new GUIContent(Fit(title, sTitleSub, tw), title), sTitleSub);
+                if (onTitle != null) IconChevron(new Rect(r.xMax - 26, hy + 2, 16, 16), muted, true);   // more to pick from
+                GUI.Label(new Rect(r.x + 10 + hw + 10, hy, tw, 20), new GUIContent(Fit(title, sTitleSub, tw), title), sTitleSub);
             }
             if (onTitle != null || more || folds)
             {
@@ -99,6 +106,18 @@ namespace FlexLab.Live
             return h;
         }
 
+        /// What a task's proof means, for its hover tip
+        public static string ProofTip(string pf) =>
+            pf == null ? null
+            : pf.EndsWith(" failing") ? "The agent's checks in the game since this task started: some of them failed."
+            : pf.EndsWith(" pass") ? "The agent's checks in the game since this task started: all of them passed."
+            : pf.StartsWith("tests:") ? "Unity tests the agent ran since this task started passed."
+            : pf == "ran in the game" ? "Code ran in Play since this task started, but nothing checked the result."
+            : pf == "read back" ? "The agent read values back in the editor since this task started; nothing was checked in the game."
+            : pf.StartsWith("committed ") ? "Done by this commit."
+            : pf == "not checked" ? "Marked done with no check of its own since it started (often several tasks closed at once)."
+            : null;
+
         static void RowAt(float py, float w, Item it, bool ended, bool asks)
         {
             bool d = it.st == "completed", open = (ended || it.left) && !d, n = it.st == "in_progress" && !open;
@@ -110,7 +129,7 @@ namespace FlexLab.Live
             {
                 var fs = open && asks ? sProofAsk : open || pf == "not checked" || pf.EndsWith(" failing") ? sProofWarn : pf.EndsWith(" pass") ? sProofOk : sProof;
                 pw = Mathf.Min(fs.CalcSize(new GUIContent(pf)).x + 8, w * 0.4f);
-                GUI.Label(new Rect(w - 8 - pw, py, pw, Row), pf, fs);
+                GUI.Label(new Rect(w - 8 - pw, py, pw, Row), new GUIContent(pf, d ? ProofTip(pf) : null), fs);
             }
             float tw = w - 36 - pw;
             var ps = d ? sDone : open ? asks ? sNow : sOpen : n ? sNow : sNext;

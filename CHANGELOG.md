@@ -1,5 +1,10 @@
 # What's new in FlexLab
 
+## 0.6.98 — 2026-12-09
+- Tasks card: when the list is folded, "Tasks 6/6" sits in the middle of the card. A bigger chevron at the right end opens and closes the finished tasks.
+- A commit task now shows its commit ("committed 7ddf8ce"). Before, it showed whatever ran in the game while it was open ("ran in the game").
+- Hovering a task's proof explains it. "checks 3/3 pass" means the agent's checks in the game passed. "ran in the game" means code ran in Play but nothing checked the result. "not checked" means the task was marked done with no check of its own.
+
 ## 0.6.97 — 2026-12-09
 - "Suggest next step" is always on, and its switch is gone from the model menu. The grey guess still shows only when it fits: after a turn, in an empty input, with no question waiting.
 

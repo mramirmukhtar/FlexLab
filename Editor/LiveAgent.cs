@@ -75,10 +75,14 @@ namespace FlexLab.Live
         static Dictionary<string, int> taskLine => Marks.taskLine;      // chat + task → the chat's line count when it went in progress
 
         /// What proved a task finished: the checks and reads that came back fine since the task list last changed; null: none.
-        static string ProofSince(Chat chat, int from)
+        static string ProofSince(Chat chat, int from, string task = null)
         {
-            var steps = chat.lines.Skip(Math.Max(0, from)).Where(x => x.kind == Kind.Step && !x.failed && x.result != null &&
-                x.tool is "mcp__flexlab__run" or "mcp__flexlab__pausepoint").ToList();
+            var all = chat.lines.Skip(Math.Max(0, from)).Where(x => x.kind == Kind.Step && !x.failed && x.result != null).ToList();
+            // a commit task is proved by its commit ("[main 3236673] …"), not by game runs that happened meanwhile
+            var commit = all.Where(x => x.tool == "Bash" || x.tool?.StartsWith("mcp__flexlab__") == true)
+                .Select(x => Regex.Match(x.result, @"^\[[^\]\s]+(?: \([^)]*\))? ([0-9a-f]{7,})\]", RegexOptions.Multiline)).LastOrDefault(m => m.Success);
+            var steps = all.Where(x => x.tool is "mcp__flexlab__run" or "mcp__flexlab__pausepoint").ToList();
+            if (commit != null && (steps.Count == 0 || task != null && Regex.IsMatch(task, @"(?i)commit|коммит"))) return "committed " + commit.Groups[1].Value;
             if (steps.Count == 0) return null;
             var checks = steps.Select(x => Regex.Match(x.result, @"Checks: (\d+)/(\d+) pass")).Where(m => m.Success).LastOrDefault();
             if (checks != null) return checks.Groups[1].Value == checks.Groups[2].Value ? $"checks {checks.Groups[1].Value}/{checks.Groups[2].Value} pass"
@@ -1971,7 +1975,7 @@ foreach ($p in $all) {
                 {   // each task finished, with what proved it (or plainly: not checked). Its own checks: those since it went
                     // in progress; several marked done at once without their own start share one proof — it goes to the first only
                     var key = chat.id + "\u0001" + Txt(t);
-                    var own = taskLine.TryGetValue(key, out var tl) ? ProofSince(chat, tl) : proofGiven ? null : proof;
+                    var own = taskLine.TryGetValue(key, out var tl) ? ProofSince(chat, tl, Txt(t)) : proofGiven ? null : proof;
                     if (!taskLine.ContainsKey(key)) proofGiven = true;
                     taskLine.Remove(key);
                     planLine?.proof.RemoveAll(x => x.StartsWith(Txt(t) + "\u0001"));
@@ -3392,7 +3396,7 @@ foreach ($p in $all) {
                             {
                                 var fs = Sty(sStep, 11, unchecked_ ? warn : faint, TextAnchor.UpperRight);
                                 pw = Mathf.Min(fs.CalcSize(new GUIContent(pf)).x + 4, r.width * 0.4f);
-                                GUI.Label(new Rect(r.xMax - 10 - pw, py, pw, 20), pf, fs);
+                                GUI.Label(new Rect(r.xMax - 10 - pw, py, pw, 20), new GUIContent(pf, TaskChecklist.ProofTip(proofOf)), fs);
                             }
                             float tw = r.width - 36 - (pw > 0 ? pw + 10 : 0);
                             GUI.Label(new Rect(r.x + 28, py, tw, 20), new GUIContent(Fit(tx, ps, tw), tx), ps);
@@ -3424,7 +3428,7 @@ foreach ($p in $all) {
                             var fs = Sty(sStep, 11, pf == "not checked" || pf.EndsWith(" failing") ? warn : faint);
                             float pw = Mathf.Min(fs.CalcSize(new GUIContent(pf)).x + 4, cw * 0.4f), tw = Mathf.Min(ds.CalcSize(new GUIContent(dt)).x + 2, cw - dx - pw - 10);
                             GUI.Label(new Rect(full.x + dx, y, tw, 20), new GUIContent(Fit(dt, ds, tw), dt), ds);
-                            GUI.Label(new Rect(full.x + dx + tw + 10, y, pw, 20), pf, fs);
+                            GUI.Label(new Rect(full.x + dx + tw + 10, y, pw, 20), new GUIContent(pf, TaskChecklist.ProofTip(pf)), fs);
                             break;
                         }
                         GUI.Label(new Rect(full.x + dx, y, cw - dx, 20), new GUIContent(Fit(dt, ds, cw - dx), dt), ds);
