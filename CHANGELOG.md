@@ -1,5 +1,9 @@
 # What's new in FlexLab
 
+## 0.6.99 — 2026-12-09
+- Sending a message in FlexLab AI no longer freezes Unity for seconds. Matching the request's words to the project's classes (added in 0.6.87) looked up the source file of every class before comparing words. Now it compares words first and looks up files only for the few matches. With 2400 classes, preparing a request went from 14.9 s to 0.2 s. A request that still takes over a second to prepare is logged with where the time went.
+- Dictation stays on Groq. A silent start (a microphone waking up, Bluetooth headphones) no longer switches dictation to Chrome until Unity restarts. Unity's recording is now judged after 3 s instead of 1.2 s. A first silent start sends only that one dictation through Chrome, and Chrome stays only after a second silent start.
+
 ## 0.6.98 — 2026-12-09
 - Tasks card: when the list is folded, "Tasks 6/6" sits in the middle of the card. A bigger chevron at the right end opens and closes the finished tasks.
 - A commit task now shows its commit ("committed 7ddf8ce"). Before, it showed whatever ran in the game while it was open ("ran in the game").

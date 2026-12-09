@@ -1073,11 +1073,20 @@ namespace FlexLab.Live
         public static string AttachDir => Path.Combine(Dir, "attachments");
 
         static void Start(Chat chat, string text, List<string> files) => Start(chat, text, files, false);
+        // how long the last request took to prepare (Unity waits meanwhile): logged when it is over a second
+        static string prepNote = "";
+        static void NotePrep(Stopwatch sw, double tCheck)
+        {
+            if (sw.Elapsed.TotalSeconds < 1) return;
+            UnityEngine.Debug.Log($"[live] FlexLab AI: the request took {sw.Elapsed.TotalSeconds:0.0} s to prepare (checkpoint {tCheck:0.0} s, {prepNote})");
+        }
         static void Start(Chat chat, string text, List<string> files, bool raw)
         {
+            var prep = Stopwatch.StartNew(); prepNote = "";
             // the project as it is before this request: "Revert this request" goes back here
             var me = chat.lines.FindLast(x => x.kind == Kind.Me);
             if (me != null && me.checkpoint == null) me.checkpoint = Autosave.Checkpoint(Autosave.AgentRef, "before FlexLab AI: " + (text ?? "").Split('\n')[0]);
+            double tCheck = prep.Elapsed.TotalSeconds;
             Directory.CreateDirectory(Dir);
             var root = Path.GetFullPath(".");
             var model = Model == "auto" ? "opus" : Model;   // Auto = the strongest model: a short ask is often a new mechanic too
@@ -1088,6 +1097,7 @@ namespace FlexLab.Live
                 run.working = true; run.gotResult = false; run.answeredEarly = false; run.lastRaw = null; run.now = "thinking"; run.stopping = 0; run.thinkTok = 0; run.outTok = run.msgTok = 0; run.partial = null;
                 run.startedAt = (float)EditorApplication.timeSinceStartup; SaveRuns();
                 SendAsk(run, text, files, chat, raw);
+                NotePrep(prep, tCheck);
                 Hot.HotReload.KeepAwakeForAgent(); Changed?.Invoke();
                 return;
             }
@@ -1176,6 +1186,7 @@ namespace FlexLab.Live
             {
                 var pid = windows ? StartNoInherit(psi) : Process.Start(psi).Id;
                 run.pid = pid; run.pidStart = StartOf(pid); Runs[chat.id] = run; SaveRuns(); NotePid(pid, run.pidStart);
+                NotePrep(prep, tCheck);
                 Hot.HotReload.KeepAwakeForAgent();
                 CleanOldRuns();
                 Changed?.Invoke();
@@ -1250,8 +1261,11 @@ namespace FlexLab.Live
         static string Prompt(string text, List<string> files, Chat chat)
         {
             var scene = UnityEditor.SceneManagement.EditorSceneManager.GetActiveScene();
+            var sw = Stopwatch.StartNew();
             var facts = ProjectFacts.Describe();
+            double tFacts = sw.Elapsed.TotalSeconds;
             var around = ProjectFacts.Around(text) + AgentContext.For(chat?.id);   // per request: never part of the facts diffed between requests
+            prepNote = $"facts {tFacts:0.0} s, around {sw.Elapsed.TotalSeconds - tFacts:0.0} s";
             var request = RequestChanges.TakeNote(chat?.id) + StillOpen(chat) + Speak(text) + "Request: " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : SkillAsk(text) is var ask && ask != text ? ask : "the person's message above.") +
                 (files.Count == 0 ? "" : "\n\nAttached (files: look with Read; pictures are screenshots or references; scene objects are what the person selected in Unity):\n" +
                     string.Join("\n", files.Select(f => "- " + AttachInfo(f))));

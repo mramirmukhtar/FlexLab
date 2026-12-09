@@ -116,7 +116,10 @@ namespace FlexLab.Live
         static string SharedKey { get { try { var k = Encoding.UTF8.GetString(Convert.FromBase64String(Shared)).ToCharArray(); Array.Reverse(k); return new string(k); } catch { return ""; } } }
         static bool SharedOut { get => SessionState.GetBool("FlexLab.Live.GroqSharedOut", false); set => SessionState.SetBool("FlexLab.Live.GroqSharedOut", value); }
         static string Key => GroqKey.Length > 0 ? GroqKey : SharedOut ? "" : SharedKey;
-        static bool UseGroq => GroqOn && Key.Length > 0 && !MicDenied;
+        static bool UseGroq => GroqOn && Key.Length > 0 && !MicDenied && !chromeOnce;
+        // this one dictation goes through Chrome (Unity's recording was silent); the next one tries Groq again. Twice silent in a
+        // Unity session = macOS really gives Unity no sound: Chrome until Unity restarts (MicDenied)
+        static bool chromeOnce; static int silentStarts;
         /// macOS gives Unity no sound (Unity isn't allowed the microphone, and often can't even be added to the list — Unity
         /// started from the Hub asks in the Hub's name): dictation goes through Chrome, which has its own permission. Remembered
         /// only until this Unity restarts (one silent recording — headphones switching, a Unity started without a mic — must not
@@ -177,7 +180,8 @@ namespace FlexLab.Live
                 // gives Unity no sound at all: macOS does that when Unity isn't allowed to use the microphone — then Chrome
                 // dictation from now on (asking the person to allow Unity doesn't work: Unity often isn't even in that list)
                 bool mute = loud == 0 && n > 0 && Application.platform == RuntimePlatform.OSXEditor;
-                if (mute) { MicDenied = true; UnityEngine.Debug.Log("[live] dictation: Unity gets no sound from the microphone — Chrome dictation from now on"); }
+                if (mute && ++silentStarts >= 2) { MicDenied = true; UnityEngine.Debug.Log("[live] dictation: Unity gets no sound from the microphone — Chrome dictation from now on"); }
+                else if (mute) { chromeOnce = true; mute = false; }   // once: try Chrome for the next click, Groq again after it
                 var why = n < micRate / 3 ? "" : mute ? "Unity gets no sound from the microphone — dictation goes through Chrome now: click the mic again"
                     : loud == 0 ? "Unity gets no sound from the microphone — check it in the system sound settings" : "didn't hear anything — is the microphone on?";
                 micMode = false; Active = false; finished = ""; Status = status = why; Changed?.Invoke(); return;
@@ -195,14 +199,16 @@ namespace FlexLab.Live
         /// Chrome dictation right away — the person keeps talking, the words come in live — and use Chrome from now on.
         static void CheckMute()
         {
-            if (muteChecked || micClip == null || Application.platform != RuntimePlatform.OSXEditor || Now - startedAt < 1.2) return;
+            // 3 s, not 1: a microphone that is waking up (Bluetooth headphones, a device switch) gives zeros at first
+            if (muteChecked || micClip == null || Application.platform != RuntimePlatform.OSXEditor || Now - startedAt < 3) return;
             muteChecked = true;
             int pos = Microphone.GetPosition(null), ch = micClip.channels;
             bool silent = pos <= 0;
             if (!silent) { var d = new float[pos * ch]; micClip.GetData(d, 0); silent = d.All(v => v == 0f); }
             if (!silent) return;
             Microphone.End(null); UnityEngine.Object.DestroyImmediate(micClip); micClip = null; micMode = false; Active = false;
-            ToChrome("Unity gets no sound from the microphone");
+            if (++silentStarts >= 2) ToChrome("Unity gets no sound from the microphone");
+            else { chromeOnce = true; UnityEngine.Debug.Log("[live] dictation: Unity's recording was silent — this time through Chrome, Groq again next time"); Start(); Note = "the microphone was silent — dictating through Chrome this time"; Changed?.Invoke(); }
         }
 
         static void ToChrome(string why)
@@ -298,7 +304,7 @@ namespace FlexLab.Live
 
         static void Finish()
         {
-            Active = false; cmd = ""; Note = "";
+            Active = false; cmd = ""; Note = ""; chromeOnce = false;   // a Chrome dictation done: Groq again next time
             finished = (heard ?? "").Trim(); heard = ""; Live = "";
             if (status == "listening" || status == "starting") status = "";
             Status = status;

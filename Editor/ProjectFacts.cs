@@ -584,7 +584,8 @@ namespace FlexLab.Live
                     foreach (var t in hit) if (!seedTypes.Contains(t) && Mine(t)) seedTypes.Add(t);
                 }
                 // plain words ("the plane's flaps") name no type: the project's own types whose name parts are the request's words
-                var wordTypes = seedTypes.Count >= 3 ? new List<(Type t, string w)>() : WordTypes(request, p.types.Where(t => !AgentApi.HotSuffix.IsMatch(t.Name) && !seedTypes.Contains(t) && Mine(t))).Take(3 - seedTypes.Count).ToList();
+                var wordTypes = seedTypes.Count >= 3 ? new List<(Type t, string w)>() : WordTypes(request, p.types.Where(t => !AgentApi.HotSuffix.IsMatch(t.Name) && !seedTypes.Contains(t)))
+                    .Where(x => Mine(x.t)).Take(3 - seedTypes.Count).ToList();   // words first: finding a type's file (Mine) for every type took seconds in a big project
                 var all = Loaded().SelectMany(x => x.GetRootGameObjects()).SelectMany(r => r.GetComponentsInChildren<Transform>(true)).Select(t => t.gameObject).ToList();
                 var seedNames = all.GroupBy(o => o.name).Where(g => g.Key.Length >= 3 && Literal(request, g.Key)).ToList();
                 if (seedTypes.Count == 0 && seedNames.Count == 0 && wordTypes.Count == 0) return "";
