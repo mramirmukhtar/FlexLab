@@ -31,7 +31,7 @@ namespace FlexLab.Live
         /// Tests: where links and Copy buttons were last drawn, in screen points.
         public static readonly Dictionary<string, Rect> Clickable = new();
 
-        enum R : byte { Text, Bold, Italic, BoldItalic, H1, H2, H3, Code, Mono, Kw, Type, Str, Com, Num, Faint, Link, LinkBold, Count }
+        enum R : byte { Text, Bold, Italic, BoldItalic, H1, H2, H3, Code, Mono, Kw, Type, Str, Com, Num, Faint, Link, LinkBold, Mark, Count }
         static bool IsLink(R r) => r is R.Link or R.LinkBold;
         enum K : byte { Para, Head, Item, Code, Table, Quote, Rule }
         enum D : byte { CodeBox, QuoteBar, Rule, TableFrame, TableHead, TableLine }
@@ -69,7 +69,7 @@ namespace FlexLab.Live
             st[(int)R.Text] = M(15); st[(int)R.Bold] = M(15, FontStyle.Bold); st[(int)R.Italic] = M(15, FontStyle.Italic); st[(int)R.BoldItalic] = M(15, FontStyle.BoldAndItalic);
             st[(int)R.H1] = M(21, FontStyle.Bold); st[(int)R.H2] = M(18, FontStyle.Bold); st[(int)R.H3] = M(16, FontStyle.Bold);
             foreach (var r in new[] { R.Code, R.Mono, R.Kw, R.Type, R.Str, R.Com, R.Num }) st[(int)r] = M(13, FontStyle.Normal, mono);
-            st[(int)R.Faint] = M(12); st[(int)R.Link] = M(15); st[(int)R.LinkBold] = M(15, FontStyle.Bold);
+            st[(int)R.Faint] = M(12); st[(int)R.Link] = M(15); st[(int)R.LinkBold] = M(15, FontStyle.Bold); st[(int)R.Mark] = M(15);
             float body = Mathf.Ceil(st[0].lineHeight) + 6;
             for (int i = 0; i < lh.Length; i++) lh[i] = body;
             lh[(int)R.H1] = Mathf.Ceil(st[(int)R.H1].lineHeight) + 8; lh[(int)R.H2] = Mathf.Ceil(st[(int)R.H2].lineHeight) + 7; lh[(int)R.H3] = Mathf.Ceil(st[(int)R.H3].lineHeight) + 6;
@@ -100,10 +100,12 @@ namespace FlexLab.Live
                 case R.Com: return d ? Hex("#7F7F7F") : Hex("#8F8B82");
                 case R.Num: return d ? Hex("#E3AE78") : Hex("#A55F00");
                 case R.Faint: return muted;
+                case R.Mark: return accent;   // list bullets and numbers: the accent, a quiet rhythm down the answer
                 default: return dim ? muted : text;
             }
         }
         static Color CodeBg => EditorGUIUtility.isProSkin ? Hex("#212121") : Hex("#F1EFE8");
+        static Color InlineCode => EditorGUIUtility.isProSkin ? Hex("#E9A07E") : Hex("#B0502A");   // `names` in the text: warm orange, like code in Claude
         static Color InlineBg => EditorGUIUtility.isProSkin ? new Color(1, 1, 1, 0.08f) : new Color(0, 0, 0, 0.06f);
         static Color SelBg => new(accent.r, accent.g, accent.b, EditorGUIUtility.isProSkin ? 0.35f : 0.28f);
 
@@ -475,7 +477,7 @@ namespace FlexLab.Live
                     {
                         bool num = char.IsDigit(b.marker[0]);
                         float gutter = num ? Mathf.Max(20, W(R.Text, b.marker) + 6) : 16;
-                        L.segs.Add(new Seg { r = new Rect(ix + (num ? 0 : 3), y, W(R.Text, b.marker), lh[0]), s = b.marker, role = R.Text, link = -1, sep = " ", dim = !num });   // numbers in the text's colour, bullets quieter
+                        L.segs.Add(new Seg { r = new Rect(ix + (num ? 0 : 3), y, W(R.Text, b.marker), lh[0]), s = b.marker, role = R.Mark, link = -1, sep = " " });   // bullets and numbers in the accent
                         y = Flow(L, b.toks, ix + gutter + 2, w - (ix - x) - gutter - 2, y, dim, "\n");
                         break;
                     }
@@ -724,7 +726,7 @@ namespace FlexLab.Live
                 switch (dc.kind)
                 {
                     case D.CodeBox: Box(dr, CodeBg, 8); if (!EditorGUIUtility.isProSkin) Frame(dr, line, 8); break;
-                    case D.QuoteBar: Box(dr, new Color(muted.r, muted.g, muted.b, 0.5f), 1.5f); break;
+                    case D.QuoteBar: Box(dr, new Color(accent.r, accent.g, accent.b, 0.6f), 1.5f); break;
                     case D.Rule: case D.TableLine: Box(dr, line, 0); break;
                     case D.TableHead: Box(dr, hover, 0); break;
                     case D.TableFrame: Frame(dr, line, 6); break;
@@ -774,7 +776,8 @@ namespace FlexLab.Live
                     Box(new Rect(sr.x - 3, sr.y + (sr.height - bh) / 2, sr.width + 6, bh), InlineBg, 4);
                 }
                 var style = st[(int)s.role];
-                style.normal.textColor = s.role == R.Faint ? muted : s.link >= 0 && resolved && (IsLink(s.role) || s.role == R.Code) ? Col(R.Link, false, true) : Col(s.role, s.dim && s.role != R.Code, resolved);
+                style.normal.textColor = s.role == R.Faint ? muted : s.link >= 0 && resolved && (IsLink(s.role) || s.role == R.Code) ? Col(R.Link, false, true)
+                    : s.bg && s.role == R.Code ? (s.dim ? new Color(InlineCode.r, InlineCode.g, InlineCode.b, 0.75f) : InlineCode) : Col(s.role, s.dim && s.role != R.Code, resolved);
                 tmp.text = s.s;
                 style.Draw(sr, tmp, false, false, false, false);
                 if (s.strike) Box(new Rect(sr.x, sr.y + sr.height / 2, sr.width, 1.2f), style.normal.textColor, 0);   // ~~strike~~

@@ -46,7 +46,10 @@ namespace FlexLab.Live
             bool more = !fold && items.Count > few, folds = fold && done > 0;
             var hd = (more ? v.all ? "▾  " : "▸  " : "") + "Tasks  " + done + "/" + items.Count;
             float hw = sHead.CalcSize(new GUIContent(hd)).x;
-            GUI.Label(new Rect(r.x + 10, r.y + 4, hw + 4, 20), hd, sHead);
+            // "Tasks" in the text's colour, its count in the accent
+            var count = done + "/" + items.Count; float cw = sHeadCount.CalcSize(new GUIContent(count)).x;
+            GUI.Label(new Rect(r.x + 10, r.y + 4, hw - cw + 4, 20), hd.Substring(0, hd.Length - count.Length), sHead);
+            GUI.Label(new Rect(r.x + 10 + hw - cw, r.y + 4, cw + 4, 20), count, sHeadCount);
             var toggle = new Rect(r.x, r.y, 10 + hw + (folds ? 24 : 4), Head);   // "Tasks d/n" and its chevron: shows / hides the finished ones
             if (folds)
             {
@@ -105,7 +108,7 @@ namespace FlexLab.Live
             float pw = 0;
             if (pf != null)
             {
-                var fs = open && asks ? sProofAsk : open || pf == "not checked" || pf.EndsWith(" failing") ? sProofWarn : sProof;
+                var fs = open && asks ? sProofAsk : open || pf == "not checked" || pf.EndsWith(" failing") ? sProofWarn : pf.EndsWith(" pass") ? sProofOk : sProof;
                 pw = Mathf.Min(fs.CalcSize(new GUIContent(pf)).x + 8, w * 0.4f);
                 GUI.Label(new Rect(w - 8 - pw, py, pw, Row), pf, fs);
             }
@@ -116,14 +119,15 @@ namespace FlexLab.Live
         }
 
         static bool stylesDark, stylesMade;
-        static GUIStyle sHead, sTitleSub, sFold, sDone, sNow, sNext, sOpen, sDoneMark, sNowMark, sNextMark, sOpenMark, sProof, sProofWarn, sProofAsk;
+        static GUIStyle sHead, sHeadCount, sProofOk, sTitleSub, sFold, sDone, sNow, sNext, sOpen, sDoneMark, sNowMark, sNextMark, sOpenMark, sProof, sProofWarn, sProofAsk;
         static GUIStyle St(int size, Color c, FontStyle f = FontStyle.Normal, TextAnchor a = TextAnchor.MiddleLeft)
             => new GUIStyle(sStep) { fontSize = size, fontStyle = f, alignment = a, normal = { textColor = c }, hover = { textColor = c } };
         static void Styles()
         {
             if (stylesMade && stylesDark == dark) return;
             stylesMade = true; stylesDark = dark;
-            sHead = St(12, text, FontStyle.Bold); sTitleSub = St(12, muted); sFold = St(12, faint);
+            sHead = St(12, text, FontStyle.Bold); sHeadCount = St(12, accent, FontStyle.Bold);
+            sProofOk = St(11, new Color(green.r, green.g, green.b, 0.8f), FontStyle.Normal, TextAnchor.MiddleRight);   // "checks 3/3 pass": quietly green sTitleSub = St(12, muted); sFold = St(12, faint);
             sDone = St(12, faint); sNow = St(12, text); sNext = St(12, muted); sOpen = St(12, warn);
             sDoneMark = St(12, green); sNowMark = St(12, accent); sNextMark = St(12, faint); sOpenMark = St(12, warn, FontStyle.Bold);
             sProof = St(11, faint, FontStyle.Normal, TextAnchor.MiddleRight); sProofWarn = St(11, warn, FontStyle.Normal, TextAnchor.MiddleRight); sProofAsk = St(11, accent, FontStyle.Normal, TextAnchor.MiddleRight);

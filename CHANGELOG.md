@@ -1,5 +1,11 @@
 # What's new in FlexLab
 
+## 0.6.88 — 2026-12-09
+- Every menu in FlexLab AI's window (model, effort, mode, +, the chat's and a picture's menus, context, language, the limits card) is drawn in the window: rounded corners, the dark card background, the chat's font. Checks are orange, and "Recommended" is an orange tag.
+- More colour in the chat, kept quiet: `code` in the text is warm orange, list bullets and numbers are orange, quote bars are orange.
+- Tasks: the count ("Tasks 2/3") is orange, and passing proofs ("checks 3/3 pass") are green.
+- What came while you were away from the window is marked with a "New" line between two wavy orange lines, like in Claude Code. It goes away when you send the next message.
+
 ## 0.6.87 — 2026-12-09
 - A check that runs past 50 s answers "still running" before the client cuts the call (60 s in Claude Desktop, Cursor and HTTP clients). The check goes on, and the next `run {}` gives its outcome.
 - A wait that times out keeps watching a little (up to 3x its time, at most 30 s more). The row still fails, and the result says when the condition became true ("became true at 7.2 s"), so the agent fixes the wait instead of rerunning to find it.

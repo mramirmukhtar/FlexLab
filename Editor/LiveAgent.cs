@@ -2229,15 +2229,56 @@ foreach ($p in $all) {
         }
     }
 
+    /// A menu drawn inside FlexLab AI's window: rounded, dark, in the chat's font (not an OS menu or a separate square window).
+    /// Its calls are GenericMenu's, so a menu reads the same; from another window it falls back to a GenericMenu.
+    sealed class FlexMenu
+    {
+        internal sealed class Item { public string title, sub, hint, badge; public bool on, enabled = true, header; public Action act; }
+        internal readonly List<Item> items = new();   // null: a separator
+        internal Action<Rect> card; internal Vector2 cardSize; internal bool numbered;
+        public void AddItem(GUIContent c, bool on, Action act) => items.Add(new Item { title = c.text, on = on, act = act });
+        public void AddItem(string title, bool on, Action act, string hint = null, string sub = null, string badge = null, bool enabled = true) =>
+            items.Add(new Item { title = title, on = on, act = act, hint = hint, sub = sub, badge = badge, enabled = enabled });
+        public void AddDisabledItem(GUIContent c) => items.Add(new Item { title = c.text, enabled = false, header = items.Count == 0 });
+        public void AddHeader(string title) => items.Add(new Item { title = title, enabled = false, header = true });
+        public void AddSeparator(string _ = "") => items.Add(null);
+        public void DropDown(Rect r) => LiveAgentWindow.OpenMenu(this, r, false);
+        public void ShowAsContext() => LiveAgentWindow.OpenMenu(this, new Rect(Event.current.mousePosition, Vector2.zero), true);
+        public static FlexMenu Card(Vector2 size, Action<Rect> draw) => new FlexMenu { card = draw, cardSize = size };
+
+        internal const float Pad = 6, Row = 28, SubRow = 46, Head = 24, Sep = 9;
+        internal static float H(Item it) => it == null ? Sep : it.header ? Head : it.sub != null ? SubRow : Row;
+        internal bool Checks => items.Any(i => i != null && i.on);
+        internal Vector2 Size()
+        {
+            if (card != null) return cardSize;
+            var ts = S(13, text, false); var ss = S(11, muted, false);
+            float w = 170;
+            foreach (var it in items.Where(i => i != null))
+                w = Mathf.Max(w, (Checks ? 30 : 14) + Mathf.Max(ts.CalcSize(new GUIContent(it.title)).x + (it.badge != null ? ss.CalcSize(new GUIContent(it.badge)).x + 26 : 0),
+                    it.sub != null ? ss.CalcSize(new GUIContent(it.sub)).x : 0) + (numbered ? 34 : 18) + Pad * 2);
+            return new Vector2(Mathf.Min(w, 400), Pad * 2 + items.Sum(H));
+        }
+        /// Outside FlexLab AI's window: the same items as a GenericMenu.
+        internal GenericMenu Generic()
+        {
+            var m = new GenericMenu();
+            foreach (var it in items)
+                if (it == null) m.AddSeparator("");
+                else if (!it.enabled || it.act == null) m.AddDisabledItem(new GUIContent(it.title.Replace("/", "∕")));
+                else { var a = it.act; m.AddItem(new GUIContent(it.title.Replace("/", "∕")), it.on, () => a()); }
+            return m;
+        }
+    }
+
     /// The limits card (a click on "5-hour 4% · Week 28%"), like Claude Desktop's: each limit, when it resets, how much is used.
-    sealed class UsageCard : PopupWindowContent
+    static class UsageCard
     {
         /// "Dec 12 at 5pm (Asia/Baku)" → "Dec 12 at 5pm": the time zone is the user's own
         internal static string When(string resets) => Regex.Replace(resets, @"\s*\([^)]*/[^)]*\)$", "");
-        public override Vector2 GetWindowSize() => new Vector2(320, 16 + 40 * Math.Max(1, LiveAgent.Limits.Count));
-        public override void OnGUI(Rect r)
+        internal static Vector2 Size => new Vector2(320, 16 + 40 * Math.Max(1, LiveAgent.Limits.Count));
+        internal static void Draw(Rect r)
         {
-            Box(r, bg, 0);
             var name = S(12, text, false, FontStyle.Normal, TextAnchor.MiddleLeft); var right = S(11, muted, false, FontStyle.Normal, TextAnchor.MiddleRight);
             float y = 10;
             foreach (var l in LiveAgent.Limits)
@@ -2355,7 +2396,14 @@ foreach ($p in $all) {
         /// Some open FlexLab AI window shows this chat.
         public static bool Shows(string id) => Resources.FindObjectsOfTypeAll<LiveAgentWindow>().Any(w => w && w.chatId == id);
         void Opened(LiveAgent.Chat c) { if (lastUsed == this || lastUsed == null && Resources.FindObjectsOfTypeAll<LiveAgentWindow>().Length == 1) { chatId = c.id; Repaint(); } }
-        void OnFocus() { lastUsed = this; LiveAgent.SetCurrent(Chat); if (LiveAgent.TakeBack(Chat) == null) Repaint(); }
+        static readonly Dictionary<string, int> seenCount = new(), newFrom = new();   // per chat: lines seen with the window in focus; where "New" goes
+        static void Wave(float x0, float x1, float y)
+        {
+            if (x1 - x0 < 8) return;
+            var pts = new List<Vector3>(); for (float x = x0; x <= x1; x += 1.5f) pts.Add(new Vector3(x, y + 1.6f * Mathf.Sin((x - x0) * Mathf.PI * 2 / 11f)));
+            Handles.DrawAAPolyLine(1.6f, pts.ToArray());
+        }
+        void OnFocus() { if (Chat is LiveAgent.Chat fc && seenCount.TryGetValue(fc.id, out var sn) && fc.lines.Count > sn) newFrom[fc.id] = sn; lastUsed = this; LiveAgent.SetCurrent(Chat); if (LiveAgent.TakeBack(Chat) == null) Repaint(); }
 
         public void AddItemsToMenu(GenericMenu menu)
         {
@@ -2506,6 +2554,9 @@ foreach ($p in $all) {
         {
             Init();
             var e = Event.current;
+            drawingNow = this;
+            try {
+            if (menu != null && menuIn == this && MenuEvent(e)) return;
             if ((e.type == EventType.MouseDown || e.type == EventType.KeyDown) && lastUsed != this) { lastUsed = this; LiveAgent.SetCurrent(Chat); }
             // files and folders dropped from Finder / Explorer / the Project window → attached
             DropRef(e);   // a tile from the strip dropped on the input
@@ -2530,6 +2581,97 @@ foreach ($p in $all) {
                 var r = new Rect(4, 4, position.width - 8, position.height - 8);
                 Box(r, new Color(accent.r, accent.g, accent.b, 0.12f), 14); Frame(r, accent, 14, 2);
                 GUI.Label(r, "Drop to attach", new GUIStyle(sTitle) { fontSize = 15, alignment = TextAnchor.MiddleCenter, normal = { textColor = accent } });
+            }
+            if (menu != null && menuIn == this) DrawMenu();
+            } finally { drawingNow = null; }
+        }
+
+        // ── menus drawn in the window (FlexMenu): rounded and dark like the cards, over everything, closed by a click outside or Esc ──
+        static LiveAgentWindow drawingNow, menuIn;
+        static FlexMenu menu; static Rect menuRect; static int menuHover = -1;
+        internal static void OpenMenu(FlexMenu m, Rect anchor, bool atMouse)
+        {
+            var w = drawingNow;
+            if (w == null) { if (m.card == null) m.Generic().DropDown(anchor); return; }   // another window: an OS menu
+            var sr = GUIUtility.GUIToScreenRect(anchor);
+            var a = new Rect(sr.x - w.position.x, sr.y - w.position.y, sr.width, sr.height);
+            var size = m.Size(); float W = w.position.width, H = w.position.height;
+            float x = Mathf.Clamp(atMouse ? a.x : a.xMax - size.x > 6 && a.x + size.x > W - 6 ? a.xMax - size.x : a.x, 6, Mathf.Max(6, W - size.x - 6));
+            float y = atMouse ? a.y : a.y - size.y - 6;   // above the chip: the chips sit at the bottom
+            if (y < 6) y = atMouse ? 6 : a.yMax + 6;
+            y = Mathf.Clamp(y, 6, Mathf.Max(6, H - size.y - 6));
+            menu = m; menuRect = new Rect(x, y, size.x, size.y); menuIn = w; menuHover = -1; w.Repaint();
+        }
+        static void CloseMenu() { var w = menuIn; menu = null; menuIn = null; menuHover = -1; HoverTip.Hide(); if (w) w.Repaint(); }
+        void OnLostFocus() { if (menuIn == this) CloseMenu(); }
+
+        int MenuHit(Vector2 p)
+        {
+            if (menu.card != null || !menuRect.Contains(p)) return -1;
+            float y = menuRect.y + FlexMenu.Pad;
+            for (int i = 0; i < menu.items.Count; i++) { float h = FlexMenu.H(menu.items[i]); if (p.y >= y && p.y < y + h) return menu.items[i] is { header: false } ? i : -1; y += h; }
+            return -1;
+        }
+        Rect MenuRow(int i) { float y = menuRect.y + FlexMenu.Pad; for (int k = 0; k < i; k++) y += FlexMenu.H(menu.items[k]); return new Rect(menuRect.x + FlexMenu.Pad, y, menuRect.width - FlexMenu.Pad * 2, FlexMenu.H(menu.items[i])); }
+
+        /// The open menu takes the mouse and Esc first; true when the event was its own.
+        bool MenuEvent(Event e)
+        {
+            if (e.type == EventType.KeyDown && e.keyCode == KeyCode.Escape) { CloseMenu(); e.Use(); return true; }
+            if (e.type == EventType.KeyDown && menu.numbered && e.keyCode >= KeyCode.Alpha1 && e.keyCode <= KeyCode.Alpha9)
+            {
+                var pick = menu.items.Where(i => i != null && !i.header && i.enabled).ElementAtOrDefault(e.keyCode - KeyCode.Alpha1);
+                if (pick?.act != null) { CloseMenu(); EditorApplication.delayCall += () => pick.act(); }
+                e.Use(); return true;
+            }
+            if (e.type == EventType.MouseMove || e.type == EventType.MouseDrag)
+            {
+                int h = MenuHit(e.mousePosition);
+                if (h != menuHover)
+                {
+                    menuHover = h;
+                    if (h >= 0 && menu.items[h].hint is string hint) HoverTip.Show(GUIUtility.GUIToScreenRect(MenuRow(h)), hint); else HoverTip.Hide();
+                }
+                Repaint(); return false;
+            }
+            if (e.type == EventType.MouseDown)
+            {
+                if (!menuRect.Contains(e.mousePosition)) { CloseMenu(); e.Use(); return true; }
+                int i = MenuHit(e.mousePosition);
+                if (i >= 0 && menu.items[i] is { enabled: true, act: not null } it) { CloseMenu(); EditorApplication.delayCall += () => it.act(); }
+                e.Use(); return true;
+            }
+            if ((e.type == EventType.MouseUp || e.type == EventType.ScrollWheel) && menuRect.Contains(e.mousePosition)) { e.Use(); return true; }
+            return false;
+        }
+
+        void DrawMenu()
+        {
+            var r = menuRect;
+            Box(new Rect(r.x - 1, r.y + 2, r.width + 2, r.height + 2), new Color(0, 0, 0, 0.25f), 12);   // a soft shadow
+            Box(r, bg, 10); Frame(r, line, 10);
+            if (menu.card != null) { GUI.BeginGroup(r); menu.card(new Rect(0, 0, r.width, r.height)); GUI.EndGroup(); return; }
+            bool checks = menu.Checks; int n = 0;
+            var ts = S(13, text, false, FontStyle.Normal, TextAnchor.MiddleLeft); var off = S(13, faint, false, FontStyle.Normal, TextAnchor.MiddleLeft);
+            var hs = S(11, muted, false, FontStyle.Normal, TextAnchor.MiddleLeft); var ss = S(11, muted, false, FontStyle.Normal, TextAnchor.MiddleLeft);
+            var ks = S(12, faint, false, FontStyle.Normal, TextAnchor.MiddleRight);
+            for (int i = 0; i < menu.items.Count; i++)
+            {
+                var it = menu.items[i]; var row = MenuRow(i);
+                if (it == null) { Box(new Rect(row.x + 6, row.y + FlexMenu.Sep / 2, row.width - 12, 1), line, 0); continue; }
+                float tx = row.x + (checks ? 26 : 10);
+                if (it.header) { GUI.Label(new Rect(row.x + 10, row.y + 2, row.width - 20, row.height - 2), it.title, hs); continue; }
+                if (i == menuHover && it.enabled) Box(row, sel, 7);
+                if (it.on) GUI.Label(new Rect(row.x + 6, row.y, 18, FlexMenu.Row), "✓", S(13, accent, false, FontStyle.Bold, TextAnchor.MiddleCenter));
+                var st = it.enabled ? ts : off; float tw = st.CalcSize(new GUIContent(it.title)).x;
+                GUI.Label(new Rect(tx, row.y, row.width - (tx - row.x) - 8, FlexMenu.Row), it.title, st);
+                if (it.badge != null)
+                {
+                    var b = new Rect(tx + tw + 8, row.y + 5, ss.CalcSize(new GUIContent(it.badge)).x + 14, 18);
+                    Box(b, new Color(accent.r, accent.g, accent.b, 0.16f), 9); GUI.Label(b, it.badge, S(11, accent, false, FontStyle.Normal, TextAnchor.MiddleCenter));
+                }
+                if (it.sub != null) GUI.Label(new Rect(tx, row.y + 22, row.width - (tx - row.x) - 8, 18), it.sub, ss);
+                if (menu.numbered && it.enabled) GUI.Label(new Rect(row.xMax - 26, row.y, 18, FlexMenu.Row), (++n).ToString(), ks);
             }
         }
 
@@ -2787,7 +2929,7 @@ foreach ($p in $all) {
 
         void ChatMenu(LiveAgent.Chat c)
         {
-            var m = new GenericMenu();
+            var m = new FlexMenu();
             m.AddItem(new GUIContent("Rename"), false, () => { renaming = c.id; renameText = c.Title; Repaint(); });
             m.AddItem(new GUIContent("Open in new window"), false, () => OpenInNewWindow(c));
             if (string.IsNullOrEmpty(c.session) || LiveAgent.BusyIn(c)) m.AddDisabledItem(new GUIContent("Open in Claude app"));
@@ -2820,7 +2962,7 @@ foreach ($p in $all) {
         }
 
         // ── conversation ──
-        enum B { Me, Ai, Steps, Error, Done, Busy, Empty, Plan, Files, Permit, Live }
+        enum B { Me, Ai, Steps, Error, Done, Busy, Empty, Plan, Files, Permit, Live, New }
         static readonly string[] Spark = { "·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢" };
         static readonly Regex Took = new(@"^\d+ (s|min \d+ s)$");
         static bool Stopped(LiveAgent.Line l) => l.kind == LiveAgent.Kind.Error && (l.text ?? "").StartsWith("Stopped.");
@@ -3084,9 +3226,13 @@ foreach ($p in $all) {
             // layout: blocks and their heights
             var blocks = new List<Block>();
             if (lines.Count == 0 && !busyHere) blocks.Add(new Block { type = B.Empty, h = Mathf.Max(80, area.height - 40) });
+            // what came while the window was away: seen up to here while it has focus; a "New" line marks the rest when it comes back
+            if (focusedWindow == this) seenCount[chat.id] = lines.Count;
+            int newAt = newFrom.TryGetValue(chat.id, out var nf) && nf > 0 && nf < lines.Count ? nf : -1;
             for (int i = 0; i < lines.Count; i++)
             {
                 var l = lines[i];
+                if (newAt >= 0 && i >= newAt) { blocks.Add(new Block { type = B.New, a = i, h = 22, gap = 14 }); newAt = -1; }
                 if (IsStep(l))
                 {   // the steps between two pieces of text, like Claude Code: a row each, in order ("Read Player.cs", "Edited Player.cs +3 −1");
                     // a long run of them shows its last rows and one line for the earlier ones
@@ -3150,9 +3296,22 @@ foreach ($p in $all) {
                 // off-screen messages aren't drawn (long chats stay fast)
                 if (y + b.h < scroll.y - 40 || y > scroll.y + area.height + 40) { y += b.h; continue; }
                 var full = new Rect(x0, y, cw, b.h);
-                var l = b.type is B.Busy or B.Empty or B.Permit or B.Live ? null : lines[b.a];
+                var l = b.type is B.Busy or B.Empty or B.Permit or B.Live or B.New ? null : lines[b.a];
                 switch (b.type)
                 {
+                    case B.New:
+                    {   // "New", between two wavy accent lines, like Claude Code
+                        var ns = Sty(sStep, 12, muted); ns.alignment = TextAnchor.MiddleCenter;
+                        float tw = ns.CalcSize(new GUIContent("New")).x + 24, mid = y + b.h / 2;
+                        GUI.Label(new Rect(full.center.x - tw / 2, y, tw, b.h), "New", ns);
+                        if (Paint)
+                        {
+                            Handles.color = new Color(accent.r, accent.g, accent.b, 0.75f);
+                            Wave(full.x + 4, full.center.x - tw / 2, mid); Wave(full.center.x + tw / 2, full.xMax - 4, mid);
+                            Handles.color = Color.white;
+                        }
+                        break;
+                    }
                     case B.Empty:
                     {   // welcome: the atom, the name, one line of what it does
                         float cy = y + b.h / 2 - 70;
@@ -3972,7 +4131,7 @@ foreach ($p in $all) {
                 case EventType.ContextClick when Over(tile):
                 case EventType.MouseDown when e.button == 1 && Over(tile):
                 {
-                    var m = new GenericMenu();
+                    var m = new FlexMenu();
                     m.AddItem(new GUIContent("Copy image"), false, () => CopyPicture(f));
                     m.AddItem(new GUIContent("Save image"), false, () =>
                     {
@@ -4105,7 +4264,7 @@ foreach ($p in $all) {
                 float cw2 = cs.CalcSize(new GUIContent(ct)).x + 8;
                 if (GUI.Button(new Rect(cx + 4, rowY, cw2, 30), new GUIContent(ct), cs))
                 {
-                    var m = new GenericMenu();
+                    var m = new FlexMenu();
                     m.AddDisabledItem(new GUIContent($"Context {pct}% ({chat.ctx / 1000}k of {max / 1000}k)"));
                     m.AddSeparator("");
                     if (!string.IsNullOrEmpty(chat.session) && !LiveAgent.BusyIn(chat)) m.AddItem(new GUIContent("Compact"), false, () => LiveAgent.Compact(chat));
@@ -4358,7 +4517,7 @@ foreach ($p in $all) {
         static string LanguageName() => FlexDictation.Languages.FirstOrDefault(l => l.code == FlexDictation.Language).name ?? FlexDictation.Language;
         static void LanguageMenu()
         {
-            var m = new GenericMenu();
+            var m = new FlexMenu();
             foreach (var (code, name) in FlexDictation.Languages) m.AddItem(new GUIContent(name), FlexDictation.Language == code, () => FlexDictation.Language = code);
             m.ShowAsContext();
         }
@@ -4377,7 +4536,7 @@ foreach ($p in $all) {
             var label = st.CalcSize(new GUIContent(full)).x <= r.width ? full : worst + "%";
             if (st.CalcSize(new GUIContent(label)).x > r.width) return;
             GUI.Label(r, new GUIContent(label, tip), st);
-            if (GUI.Button(r, new GUIContent("", tip), GUIStyle.none)) { LiveAgent.RefreshInfo(true); PopupWindow.Show(r, new UsageCard()); }
+            if (GUI.Button(r, new GUIContent("", tip), GUIStyle.none)) { LiveAgent.RefreshInfo(true); FlexMenu.Card(UsageCard.Size, UsageCard.Draw).DropDown(r); }
         }
 
         // ── what can go into the chat ──
@@ -4771,25 +4930,28 @@ foreach ($p in $all) {
         {
             var sel = SelectedObjects();
             bool pin = ScenePins.Now == ScenePins.Mode.Pin, sketch = ScenePins.Now == ScenePins.Mode.Sketch;
-            PopupWindow.Show(r, new AttachPopup(new List<AttachPopup.Item>
+            var m = new FlexMenu();
+            foreach (var (title, hint, enabled, on, act) in new List<(string, string, bool, bool, Action)>
             {
-                new(sel.Count > 0 ? $"Selected objects ({sel.Count})" : "Selected objects",
+                (sel.Count > 0 ? $"Selected objects ({sel.Count})" : "Selected objects",
                     sel.Count > 0 ? string.Join(", ", sel.Take(3).Select(g => g.name)) + (sel.Count > 3 ? "…" : "")
                                   : "Nothing selected",
                     sel.Count > 0, false, () => AddFiles(sel.Select(LiveAgent.ObjectRef))),
-                null,
-                new("Pins", "Mark spots in the Scene", true, pin,
+                (null, null, false, false, null),
+                ("Pins", "Mark spots in the Scene", true, pin,
                     () => ScenePins.Begin(pin ? ScenePins.Mode.None : ScenePins.Mode.Pin)),
-                new("Sketch", "Draw a path or area in the Scene", true, sketch,
+                ("Sketch", "Draw a path or area in the Scene", true, sketch,
                     () => ScenePins.Begin(sketch ? ScenePins.Mode.None : ScenePins.Mode.Sketch)),
-                null,
+                (null, null, false, false, null),
                 // the person's play, for the agent to replay (Hot.Replay / the `input` tool); the file is attached when it stops
                 global::Hot.Recording()
-                    ? new("Stop recording my input", "Attach what was recorded", true, true, () => { var f = global::Hot.StopRecording(); if (File.Exists(f)) AddFiles(new[] { f }); })
-                    : new("Record my input", EditorApplication.isPlaying ? "Keys and mouse, while you play" : "In Play", EditorApplication.isPlaying, false, () => global::Hot.RecordInput()),
-                new("File…", "Picture, document, model", true, false, () => { var f = EditorUtility.OpenFilePanel("Attach a file", "", ""); if (!string.IsNullOrEmpty(f)) AddFiles(new[] { f }); }),
-                new("Folder…", "A whole folder", true, false, () => { var f = EditorUtility.OpenFolderPanel("Attach a folder", "", ""); if (!string.IsNullOrEmpty(f)) AddFiles(new[] { f }); }),
-            }));
+                    ? ("Stop recording my input", "Attach what was recorded", true, true, () => { var f = global::Hot.StopRecording(); if (File.Exists(f)) AddFiles(new[] { f }); })
+                    : ("Record my input", EditorApplication.isPlaying ? "Keys and mouse, while you play" : "In Play", EditorApplication.isPlaying, false, () => global::Hot.RecordInput()),
+                ("File…", "Picture, document, model", true, false, () => { var f = EditorUtility.OpenFilePanel("Attach a file", "", ""); if (!string.IsNullOrEmpty(f)) AddFiles(new[] { f }); }),
+                ("Folder…", "A whole folder", true, false, () => { var f = EditorUtility.OpenFolderPanel("Attach a folder", "", ""); if (!string.IsNullOrEmpty(f)) AddFiles(new[] { f }); }),
+            })
+                if (title == null) m.AddSeparator(); else m.AddItem(title, on, act, hint: hint, enabled: enabled);
+            m.DropDown(r);
         }
 
         bool Chip(ref float x, float y, string label, string tip, out Rect r)
@@ -4806,7 +4968,7 @@ foreach ($p in $all) {
 
         static void ModelMenu(Rect r)
         {
-            var m = new GenericMenu();
+            var m = new FlexMenu();
             m.AddDisabledItem(new GUIContent("Model"));
             foreach (var v in LiveAgent.Models) m.AddItem(new GUIContent(LiveAgent.ModelTitle(v)), LiveAgent.Model == v, () => LiveAgent.Model = v);
             m.AddSeparator("");
@@ -4814,13 +4976,20 @@ foreach ($p in $all) {
             m.AddItem(new GUIContent("Suggest next step"), AgentSuggest.On, () => AgentSuggest.On = !AgentSuggest.On);
             var older = LiveAgent.OlderModels();
             if (older.Count > 0) m.AddSeparator("");
-            foreach (var v in older) m.AddItem(new GUIContent("More models/" + LiveAgent.ModelTitle(v)), LiveAgent.Model == v, () => LiveAgent.Model = v);
+            if (older.Count > 0) m.AddHeader("More models");
+            foreach (var v in older) m.AddItem(new GUIContent(LiveAgent.ModelTitle(v)), LiveAgent.Model == v, () => LiveAgent.Model = v);
             m.DropDown(r);
         }
-        static void AccessMenu(Rect r) => PopupWindow.Show(r, new AccessPopup());
+        static void AccessMenu(Rect r)
+        {
+            var m = new FlexMenu { numbered = true }; m.AddHeader("Mode");
+            for (int i = 0; i < LiveAgent.Accesses.Length; i++)
+            { var v = LiveAgent.Accesses[i]; m.AddItem(LiveAgent.AccessTitles[i], LiveAgent.Access == v, () => LiveAgent.Access = v, sub: LiveAgent.AccessTips[i], badge: i == 0 ? "Recommended" : null); }
+            m.DropDown(r);
+        }
         static void EffortMenu(Rect r)
         {
-            var m = new GenericMenu();
+            var m = new FlexMenu();
             m.AddDisabledItem(new GUIContent("Effort"));
             for (int i = 0; i < LiveAgent.Efforts.Length; i++) { var v = LiveAgent.Efforts[i]; m.AddItem(new GUIContent(LiveAgent.EffortTitles[i]), LiveAgent.Effort == v, () => LiveAgent.Effort = v); }
             m.DropDown(r);
@@ -4834,6 +5003,7 @@ foreach ($p in $all) {
             if (FlexDictation.Active) { dropDictation = true; FlexDictation.Stop(); }   // send right away, dictation goes off
             if (!LiveAgent.OnBranch(Chat) && !LiveAgent.BusyIn(Chat)) return;   // another branch's chat: read only
             TypingHold.Release();
+            newFrom.Remove(Chat.id);   // a new message: the "New" line has done its job
             LiveAgent.Ask(Chat, t, attach.Concat(ScenePins.Marks.Select(ScenePins.Ref)).ToList()); input = ""; attach.Clear(); stick = true;
             ScenePins.Clear();   // the marks went with this message (its tiles); the next pin goes on from their numbers
             GUI.FocusControl(null); focusInput = true;   // so the field picks up the empty text
@@ -4843,7 +5013,7 @@ foreach ($p in $all) {
         // ↗: the draft and its attachments copied for any agent's chat, or opened in FlexLab MCP
         void ExternalMenu(Rect at)
         {
-            var m = new GenericMenu();
+            var m = new FlexMenu();
             m.AddItem(new GUIContent("Copy for my agent (paste in its chat)"), false, () => SendExternal(true));
             m.AddItem(new GUIContent("Open in FlexLab MCP…"), false, () => SendExternal(false));
             m.DropDown(at);
@@ -4961,92 +5131,5 @@ namespace FlexLab.Live
     }
 
     /// The "+" menu in FlexLab's style: short names; what an item does shows under the list while the mouse is on it.
-    class AttachPopup : PopupWindowContent
-    {
-        public class Item
-        {
-            public readonly string title, hint; public readonly bool enabled, on; public readonly System.Action act;
-            public Item(string title, string hint, bool enabled, bool on, System.Action act) { this.title = title; this.hint = hint; this.enabled = enabled; this.on = on; this.act = act; }
-        }
-        const float W = 210, Row = 26, Sep = 9, Pad = 5;
-        readonly List<Item> items; int hover = -1;
-        public AttachPopup(List<Item> items) { this.items = items; }
-        float ListH => Pad * 2 + items.Sum(i => i == null ? Sep : Row);
-        public override Vector2 GetWindowSize() => new Vector2(W, ListH);
-        public override void OnClose() => HoverTip.Hide();
 
-        public override void OnGUI(Rect r)
-        {
-            FlexUI.Init();
-            FlexUI.Box(r, FlexUI.bubble, 0); FlexUI.Frame(r, FlexUI.line, 0);
-            var e = Event.current;
-            if (e.type == EventType.KeyDown && e.keyCode == KeyCode.Escape) { editorWindow.Close(); return; }
-            float y = Pad; int now = -1;
-            for (int i = 0; i < items.Count; i++)
-            {
-                var it = items[i];
-                if (it == null) { FlexUI.Box(new Rect(12, y + Sep / 2, W - 24, 1), FlexUI.line, 0); y += Sep; continue; }
-                var row = new Rect(Pad, y, W - Pad * 2, Row); y += Row;
-                bool hov = row.Contains(e.mousePosition);
-                if (hov) now = i;
-                if (hov && it.enabled) FlexUI.Box(row, FlexUI.sel, 6);
-                GUI.Label(new Rect(row.x + 9, row.y, row.width - 34, row.height), it.title, FlexUI.S(13, it.enabled ? FlexUI.text : FlexUI.faint, false, FontStyle.Normal, TextAnchor.MiddleLeft));
-                if (it.on) GUI.Label(new Rect(row.xMax - 24, row.y, 18, row.height), "✓", FlexUI.S(13, FlexUI.Hex("#5B9CF5"), false, FontStyle.Normal, TextAnchor.MiddleCenter));
-                if (it.enabled && GUI.Button(row, GUIContent.none, GUIStyle.none)) { editorWindow.Close(); EditorApplication.delayCall += () => it.act(); GUIUtility.ExitGUI(); }
-            }
-            if (e.type == EventType.MouseMove && now != hover)
-            {
-                hover = now;   // a small card beside the item, like the chat's hover tips (the menu itself never changes)
-                if (now < 0) HoverTip.Hide();
-                else
-                {
-                    float rowY = Pad + items.Take(now).Sum(i => i == null ? Sep : Row);
-                    HoverTip.Show(GUIUtility.GUIToScreenRect(new Rect(Pad, rowY, W - Pad * 2, Row)), items[now].hint);
-                }
-                editorWindow.Repaint();
-            }
-        }
-        public override void OnOpen() { editorWindow.wantsMouseMove = true; }
-    }
-
-    class AccessPopup : PopupWindowContent
-    {
-        const float W = 340, Head = 30, Row = 52, Pad = 6;
-        public override Vector2 GetWindowSize() => new Vector2(W, Head + Row * LiveAgent.Accesses.Length + Pad * 2);
-
-        public override void OnGUI(Rect r)
-        {
-            FlexUI.Init();
-            FlexUI.Box(r, FlexUI.field, 0); FlexUI.Frame(r, FlexUI.line, 0);
-            var e = Event.current;
-            if (e.type == EventType.KeyDown && e.keyCode >= KeyCode.Alpha1 && e.keyCode < KeyCode.Alpha1 + LiveAgent.Accesses.Length) { Pick((int)(e.keyCode - KeyCode.Alpha1)); return; }
-            if (e.type == EventType.KeyDown && e.keyCode == KeyCode.Escape) { editorWindow.Close(); return; }
-            GUI.Label(new Rect(18, Pad + 6, W - 36, 18), "Mode", FlexUI.S(12, FlexUI.muted, false));
-            float y = Pad + Head;
-            for (int i = 0; i < LiveAgent.Accesses.Length; i++, y += Row)
-            {
-                var row = new Rect(Pad, y, W - Pad * 2, Row - 2);
-                bool hov = row.Contains(e.mousePosition), on = LiveAgent.Access == LiveAgent.Accesses[i];
-                if (hov || on) FlexUI.Box(row, new Color(1, 1, 1, on ? 0.09f : 0.05f), 10);   // the chosen one stays lighter, like the app
-                var ts = FlexUI.S(15, FlexUI.text, false);
-                var title = LiveAgent.AccessTitles[i];
-                float tw = ts.CalcSize(new GUIContent(title)).x;
-                GUI.Label(new Rect(row.x + 12, row.y + 6, tw + 4, 20), title, ts);
-                if (i == 0)
-                {   // the recommended one
-                    var bs = FlexUI.S(11, FlexUI.muted, false, FontStyle.Normal, TextAnchor.MiddleCenter);
-                    var b = new Rect(row.x + 12 + tw + 10, row.y + 7, bs.CalcSize(new GUIContent("Recommended")).x + 16, 19);
-                    FlexUI.Box(b, new Color(1, 1, 1, 0.08f), 9.5f); GUI.Label(b, "Recommended", bs);
-                }
-                GUI.Label(new Rect(row.x + 12, row.y + 27, row.width - 70, 18), LiveAgent.AccessTips[i], FlexUI.S(12, FlexUI.muted, false));
-                GUI.Label(new Rect(row.xMax - 22, row.y + 6, 14, 20), (i + 1).ToString(), FlexUI.S(13, FlexUI.muted, false, FontStyle.Normal, TextAnchor.MiddleRight));
-                if (on) GUI.Label(new Rect(row.xMax - 46, row.y + 4, 20, 22), "✓", FlexUI.S(17, FlexUI.Hex("#5B9CF5"), false, FontStyle.Normal, TextAnchor.MiddleCenter));
-                if (GUI.Button(row, GUIContent.none, GUIStyle.none)) Pick(i);
-            }
-            if (e.type == EventType.MouseMove) editorWindow.Repaint();
-        }
-
-        void Pick(int i) { LiveAgent.Access = LiveAgent.Accesses[i]; editorWindow.Close(); GUIUtility.ExitGUI(); }
-        public override void OnOpen() { editorWindow.wantsMouseMove = true; }
-    }
 }
