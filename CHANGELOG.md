@@ -1,5 +1,11 @@
 # What's new in FlexLab
 
+## 0.6.93 — 2026-12-09
+- The limits ring is bigger and thicker. It's always there and shows the last known limits right away, then updates. Before, it showed up only after the limits came in.
+- Hovering the ring shows only the percents ("Week 27% · Fable week 8%"), and nothing while the card is open.
+- The limits card's bottom is now really level with the bottom of the message box. Menus were placed from the window's position, which is off by the tab's height. They are now placed from the window's own drawing origin.
+- The text under the box ("Opus 5.5 High", "Auto") is a bit bigger.
+
 ## 0.6.92 — 2026-12-09
 - While dictating, there is no "listening · Russian" text under the message box. The orange mic is enough. Only a problem with dictation is shown there.
 

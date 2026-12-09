@@ -343,7 +343,10 @@ namespace FlexLab.Live
         // Both come free from Claude Code's own `/usage` command: no model turn, nothing spent. The start line of the run
         // names the real model behind the alias (opus → claude-opus-5-5), the answer lists the limits (5-hour, week).
         public class Limit { public string name; public int used; public string resets; }
-        public static List<Limit> Limits { get; private set; } = new();
+        public static List<Limit> Limits { get; private set; } = LoadLimits();
+        static List<Limit> LoadLimits() =>
+            EditorPrefs.GetString("FlexLab.Live.LastLimits", "").Split('\n').Select(x => x.Split('\t')).Where(f => f.Length == 3 && int.TryParse(f[1], out _))
+                .Select(f => new Limit { name = f[0], used = int.Parse(f[1]), resets = f[2].Length > 0 ? f[2] : null }).ToList();
         static readonly object infoLock = new();
         static List<Limit> gotLimits; static Dictionary<string, string> gotIds; static int infoRunning; static double limitsAt = -999;
 
@@ -485,7 +488,7 @@ namespace FlexLab.Live
             if (infoRunning != 2) return;
             lock (infoLock)
             {
-                if (gotLimits != null) Limits = gotLimits;
+                if (gotLimits != null) { Limits = gotLimits; EditorPrefs.SetString("FlexLab.Live.LastLimits", string.Join("\n", Limits.Select(l => l.name + "\t" + l.used + "\t" + (l.resets ?? "")))); }
                 if (gotIds != null && gotIds.Count > 0)
                 {
                     var seen = new HashSet<string>(EditorPrefs.GetString("FlexLab.Live.ModelsSeen", "").Split(',').Where(x => x.Length > 0));
@@ -2283,6 +2286,7 @@ foreach ($p in $all) {
         {
             var name = S(12, text, false, FontStyle.Normal, TextAnchor.MiddleLeft); var right = S(11, muted, false, FontStyle.Normal, TextAnchor.MiddleRight);
             float y = 10;
+            if (LiveAgent.Limits.Count == 0) GUI.Label(new Rect(16, y, r.width - 32, 20), "Checking the limits…", S(12, muted, false, FontStyle.Normal, TextAnchor.MiddleLeft));
             foreach (var l in LiveAgent.Limits)
             {
                 float w = r.width - 32;
@@ -2557,7 +2561,7 @@ foreach ($p in $all) {
         {
             Init();
             var e = Event.current;
-            drawingNow = this;
+            drawingNow = this; guiOrigin = GUIUtility.GUIToScreenPoint(Vector2.zero);
             try {
             if (menu != null && menuIn == this && MenuEvent(e)) return;
             if ((e.type == EventType.MouseDown || e.type == EventType.KeyDown) && lastUsed != this) { lastUsed = this; LiveAgent.SetCurrent(Chat); }
@@ -2590,14 +2594,14 @@ foreach ($p in $all) {
         }
 
         // ── menus drawn in the window (FlexMenu): rounded and dark like the cards, over everything, closed by a click outside or Esc ──
-        static LiveAgentWindow drawingNow, menuIn;
+        static LiveAgentWindow drawingNow, menuIn; Vector2 guiOrigin;
         static FlexMenu menu; static Rect menuRect; static int menuHover = -1;
         internal static void OpenMenu(FlexMenu m, Rect anchor, bool atMouse, float bottom = -1)
         {
             var w = drawingNow;
             if (w == null) { if (m.card == null) m.Generic().DropDown(anchor); return; }   // another window: an OS menu
             var sr = GUIUtility.GUIToScreenRect(anchor);
-            var a = new Rect(sr.x - w.position.x, sr.y - w.position.y, sr.width, sr.height);
+            var a = new Rect(sr.x - w.guiOrigin.x, sr.y - w.guiOrigin.y, sr.width, sr.height);
             var size = m.Size(); float W = w.position.width, H = w.position.height;
             float x = Mathf.Clamp(atMouse ? a.x : a.xMax - size.x > 6 && a.x + size.x > W - 6 ? a.xMax - size.x : a.x, 6, Mathf.Max(6, W - size.x - 6));
             float y = atMouse ? a.y : bottom >= 0 ? a.y + (bottom - anchor.y) - size.y : a.y - size.y - 6;   // above the chip: the chips sit at the bottom
@@ -4276,12 +4280,12 @@ foreach ($p in $all) {
             { dictBase = input; dictWindow = this; FlexDictation.Start(); }
 
             // under the box, on the right: model and effort, the mode, the limits ring; on the left: dictation, context, Play
-            var bar = new Rect(box.x, box.yMax + 4, box.width, 24);
+            var bar = new Rect(box.x, box.yMax + 4, box.width, 26);
             var eff = Array.IndexOf(LiveAgent.Efforts, LiveAgent.Effort); if (eff < 0) eff = 2;
             var acc = Array.IndexOf(LiveAgent.Accesses, LiveAgent.Access);
             string modelT = LiveAgent.ModelTitle(LiveAgent.Model), effT = LiveAgent.EffortTitles[eff], accT = LiveAgent.AccessTitles[acc];
             float bx = bar.xMax - 2, minX = bar.x + 60;
-            if (UsageRing(new Rect(bx - 26, bar.y, 26, bar.height))) bx -= 30;
+            if (UsageRing(new Rect(bx - 28, bar.y, 28, bar.height))) bx -= 32;
             if (BarChip(ref bx, minX, bar.y, accT, null, out var ar)) AccessMenu(ar);
             if (BarChip(ref bx, minX, bar.y, modelT, effT, out var mr)) ModelMenu(mr);
             if (has && bx - 28 > minX)
@@ -4520,23 +4524,22 @@ foreach ($p in $all) {
 
         /// "5-hour 4% · Week 28%" — a click lists every limit with when it resets (like Claude Desktop) and refreshes them.
         /// Room inside the box left of the text (the +) and right of it (send and the mic)
-        const float InL = 42, InR = 76, BarH = 28;
+        const float InL = 42, InR = 76, BarH = 30;
 
         /// The plan's limit as a ring, like Claude Code's: the 5-hour one, or the week when the plan has no 5-hour limit. A click shows them all.
         bool UsageRing(Rect r)
         {
             var limits = LiveAgent.Limits;
-            if (limits.Count == 0) return false;
-            var l = limits.FirstOrDefault(x => x.name == "5-hour") ?? limits.FirstOrDefault(x => x.name == "Week") ?? limits[0];
-            var tip = string.Join("\n", limits.Select(x => $"{x.name} {x.used}%" + (x.resets != null ? " · resets " + UsageCard.When(x.resets) : "")));
+            var l = limits.FirstOrDefault(x => x.name == "5-hour") ?? limits.FirstOrDefault(x => x.name == "Week") ?? limits.FirstOrDefault();
+            var tip = menu != null ? "" : string.Join(" · ", limits.Select(x => $"{x.name} {x.used}%"));
             if (Over(r)) Box(r, hover, 7);
             if (Paint)
             {
-                var c = r.center; const float rad = 6.5f;
-                Vector3[] Arc(float from, float to) { int n = Mathf.Max(2, Mathf.CeilToInt((to - from) * 40)); var p = new Vector3[n + 1]; for (int i = 0; i <= n; i++) { float t = (from + (to - from) * i / n) * Mathf.PI * 2; p[i] = new Vector3(c.x + rad * Mathf.Sin(t), c.y - rad * Mathf.Cos(t)); } return p; }
-                Handles.color = line; Handles.DrawAAPolyLine(2.4f, Arc(0, 1));
-                float u = Mathf.Clamp01(l.used / 100f);
-                if (u > 0) { Handles.color = l.used >= 80 ? errText : accent; Handles.DrawAAPolyLine(2.4f, Arc(0, u)); }
+                var c = r.center; const float rad = 8f, wd = 3f;
+                Vector3[] Arc(float from, float to) { int n = Mathf.Max(2, Mathf.CeilToInt((to - from) * 48)); var p = new Vector3[n + 1]; for (int i = 0; i <= n; i++) { float t = (from + (to - from) * i / n) * Mathf.PI * 2; p[i] = new Vector3(c.x + rad * Mathf.Sin(t), c.y - rad * Mathf.Cos(t)); } return p; }
+                Handles.color = line; Handles.DrawAAPolyLine(wd, Arc(0, 1));
+                float u = l != null ? Mathf.Clamp01(l.used / 100f) : 0;
+                if (u > 0) { Handles.color = l.used >= 80 ? errText : accent; Handles.DrawAAPolyLine(wd, Arc(0, u)); }
                 Handles.color = Color.white;
             }
             if (GUI.Button(r, new GUIContent("", tip), GUIStyle.none)) { LiveAgent.RefreshInfo(true); FlexMenu.Card(UsageCard.Size, UsageCard.Draw).DropDown(r, composerBox); }
@@ -4546,16 +4549,16 @@ foreach ($p in $all) {
         /// A quiet chip under the box, laid out from the right: "Opus 5.5 High", "Auto"
         bool BarChip(ref float xr, float minX, float y, string main, string sub, out Rect r)
         {
-            var ms = new GUIStyle(sChip) { alignment = TextAnchor.MiddleLeft }; var ss = new GUIStyle(ms);
+            var ms = new GUIStyle(sChip) { alignment = TextAnchor.MiddleLeft, fontSize = 13 }; var ss = new GUIStyle(ms);
             float mw = ms.CalcSize(new GUIContent(main)).x, sw = sub != null ? ss.CalcSize(new GUIContent(sub)).x + 5 : 0;
-            r = new Rect(xr - (mw + sw + 16), y, mw + sw + 16, 24);
+            r = new Rect(xr - (mw + sw + 18), y, mw + sw + 18, 26);
             if (r.x < minX) { r = default; return false; }
             xr = r.x - 2;
             bool hov = Over(r);
             if (hov) Box(r, hover, 7);
             ms.normal.textColor = hov ? Color.white : text; ss.normal.textColor = muted;
-            GUI.Label(new Rect(r.x + 8, y, mw + 2, 24), main, ms);
-            if (sub != null) GUI.Label(new Rect(r.x + 8 + mw + 5, y, sw, 24), sub, ss);
+            GUI.Label(new Rect(r.x + 9, y, mw + 2, 26), main, ms);
+            if (sub != null) GUI.Label(new Rect(r.x + 9 + mw + 5, y, sw, 26), sub, ss);
             return GUI.Button(r, GUIContent.none, GUIStyle.none);
         }
 
