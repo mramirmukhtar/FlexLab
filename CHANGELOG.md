@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.92 — 2026-12-09
+- While dictating, there is no "listening · Russian" text under the message box. The orange mic is enough. Only a problem with dictation is shown there.
+
 ## 0.6.91 — 2026-12-09
 - The message box looks like Claude Code's. Inside it: + on the left, then the text, then send and the mic on the right. Send is a plain ↵ and shows only when there is something to send. While dictating, the mic lights up in an orange rounded square.
 - Under the box, on the right: "Opus 5.5 High" (one menu for model and effort), the mode ("Auto", "Bypass permissions"…), and a ring for the plan's limit. The ring shows the 5-hour limit, or the week when the plan has no 5-hour limit. A click opens all the limits. On the left: dictation status, the chat's context and Play.

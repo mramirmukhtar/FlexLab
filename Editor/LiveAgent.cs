@@ -4292,13 +4292,13 @@ foreach ($p in $all) {
             }
             float cx = bar.x + 6;
             var mid = new Rect(cx, bar.y, bx - 8 - cx, bar.height);
-            if (FlexDictation.Active || FlexDictation.Status.Length > 0)
-            {
-                var msg = FlexDictation.Active && FlexDictation.Note.Length > 0 ? FlexDictation.Note + (FlexDictation.Listening ? " · speak" : "…")
-                    : FlexDictation.Active ? (FlexDictation.Transcribing ? "transcribing…" : FlexDictation.Listening ? (FlexDictation.Batch ? "listening…" : "listening · " + LanguageName()) : "starting…") : FlexDictation.Status;
-                var ds = new GUIStyle(sChip) { alignment = TextAnchor.MiddleLeft }; ds.normal.textColor = FlexDictation.Active ? accent : errText;
+            if (FlexDictation.Active) { }   // dictating: the orange mic says it all, no words under the box
+            else if (FlexDictation.Status.Length > 0)
+            {   // a problem with dictation: click hides it
+                var msg = FlexDictation.Status;
+                var ds = new GUIStyle(sChip) { alignment = TextAnchor.MiddleLeft }; ds.normal.textColor = errText;
                 GUI.Label(mid, new GUIContent(Fit(msg, ds, mid.width), msg), ds);
-                if (!FlexDictation.Active && GUI.Button(mid, GUIContent.none, GUIStyle.none)) FlexDictation.ClearStatus();   // a problem line: click hides it
+                if (GUI.Button(mid, GUIContent.none, GUIStyle.none)) FlexDictation.ClearStatus();
             }
             else
             {
