@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.103 — 2026-12-09
+- The FlexLab MCP window shows attachments as the same cards as FlexLab AI's input. Pictures appear as thumbnails, and objects, files, pins, paths and areas as tiles. The cards scroll sideways, a click shows the thing in Unity, and × removes it. A card dragged into the text puts its "@name" where it is dropped, with the same pill behind it. Both windows now use one shared strip (AttachStrip).
+
 ## 0.6.102 — 2026-12-09
 - The FlexLab MCP window lists the Scene's pins, paths and areas with the other attachments, and the list updates as they are placed. They always went with the copied message, but the window didn't show them. The × on a mark removes it from the Scene.
 
