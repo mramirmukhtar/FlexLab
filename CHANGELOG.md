@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.94 — 2026-12-09
+- The limits ring is back to its earlier size, with a thicker stroke.
+
 ## 0.6.93 — 2026-12-09
 - The limits ring is bigger and thicker. It's always there and shows the last known limits right away, then updates. Before, it showed up only after the limits came in.
 - Hovering the ring shows only the percents ("Week 27% · Fable week 8%"), and nothing while the card is open.

@@ -4535,7 +4535,7 @@ foreach ($p in $all) {
             if (Over(r)) Box(r, hover, 7);
             if (Paint)
             {
-                var c = r.center; const float rad = 8f, wd = 3f;
+                var c = r.center; const float rad = 6.5f, wd = 6f;   // the size it had; a thick stroke (DrawAAPolyLine counts screen pixels: 6 = 3 pt on Retina)
                 Vector3[] Arc(float from, float to) { int n = Mathf.Max(2, Mathf.CeilToInt((to - from) * 48)); var p = new Vector3[n + 1]; for (int i = 0; i <= n; i++) { float t = (from + (to - from) * i / n) * Mathf.PI * 2; p[i] = new Vector3(c.x + rad * Mathf.Sin(t), c.y - rad * Mathf.Cos(t)); } return p; }
                 Handles.color = line; Handles.DrawAAPolyLine(wd, Arc(0, 1));
                 float u = l != null ? Mathf.Clamp01(l.used / 100f) : 0;
