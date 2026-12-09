@@ -66,11 +66,11 @@ namespace FlexLab.Live
             }
             st = new GUIStyle[(int)R.Count]; lh = new float[(int)R.Count];
             // body text like the Claude app's (15 px, line height ~1.6): 15 pt here, where the editor's 13 pt reads small
-            st[(int)R.Text] = M(15); st[(int)R.Bold] = M(15, FontStyle.Bold); st[(int)R.Italic] = M(15, FontStyle.Italic); st[(int)R.BoldItalic] = M(15, FontStyle.BoldAndItalic);
-            st[(int)R.H1] = M(21, FontStyle.Bold); st[(int)R.H2] = M(18, FontStyle.Bold); st[(int)R.H3] = M(16, FontStyle.Bold);
-            foreach (var r in new[] { R.Code, R.Mono, R.Kw, R.Type, R.Str, R.Com, R.Num }) st[(int)r] = M(13, FontStyle.Normal, mono);
-            st[(int)R.Faint] = M(12); st[(int)R.Link] = M(15); st[(int)R.LinkBold] = M(15, FontStyle.Bold); st[(int)R.Mark] = M(15);
-            float body = Mathf.Ceil(st[0].lineHeight) + 6;
+            st[(int)R.Text] = M(14); st[(int)R.Bold] = M(14, FontStyle.Bold); st[(int)R.Italic] = M(14, FontStyle.Italic); st[(int)R.BoldItalic] = M(14, FontStyle.BoldAndItalic);
+            st[(int)R.H1] = M(20, FontStyle.Bold); st[(int)R.H2] = M(17, FontStyle.Bold); st[(int)R.H3] = M(15, FontStyle.Bold);
+            foreach (var r in new[] { R.Code, R.Mono, R.Kw, R.Type, R.Str, R.Com, R.Num }) st[(int)r] = M(12, FontStyle.Normal, mono);
+            st[(int)R.Faint] = M(12); st[(int)R.Link] = M(14); st[(int)R.LinkBold] = M(14, FontStyle.Bold); st[(int)R.Mark] = M(14);
+            float body = Mathf.Ceil(st[0].lineHeight) + 4;   // lines a little closer; paragraphs keep their Gap
             for (int i = 0; i < lh.Length; i++) lh[i] = body;
             lh[(int)R.H1] = Mathf.Ceil(st[(int)R.H1].lineHeight) + 8; lh[(int)R.H2] = Mathf.Ceil(st[(int)R.H2].lineHeight) + 7; lh[(int)R.H3] = Mathf.Ceil(st[(int)R.H3].lineHeight) + 6;
             charW = Measure(R.Mono, "0000000000") / 10f; monoLH = Mathf.Ceil(st[(int)R.Mono].lineHeight) + 3;

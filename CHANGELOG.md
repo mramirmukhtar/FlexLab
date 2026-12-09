@@ -1,5 +1,9 @@
 # What's new in FlexLab
 
+## 0.6.90 — 2026-12-09
+- The limits card is back to its own size by the chip, and its bottom is level with the bottom of the message box.
+- Chat text is 1 pt smaller, and lines inside a paragraph sit a little closer. The space between paragraphs stays the same.
+
 ## 0.6.89 — 2026-12-09
 - The limits card opens just above the message box and as wide as it, lined up with the chat, instead of over the box.
 

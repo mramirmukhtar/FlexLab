@@ -2243,8 +2243,8 @@ foreach ($p in $all) {
         public void AddHeader(string title) => items.Add(new Item { title = title, enabled = false, header = true });
         public void AddSeparator(string _ = "") => items.Add(null);
         public void DropDown(Rect r) => LiveAgentWindow.OpenMenu(this, r, false);
-        /// Just above this rect and as wide as it (the limits card over the message box)
-        public void Above(Rect r) => LiveAgentWindow.OpenMenu(this, r, false, true);
+        /// From the chip, its bottom level with the bottom of `box` (the limits card ends where the message box ends)
+        public void DropDown(Rect r, Rect box) => LiveAgentWindow.OpenMenu(this, r, false, box.yMax);
         public void ShowAsContext() => LiveAgentWindow.OpenMenu(this, new Rect(Event.current.mousePosition, Vector2.zero), true);
         public static FlexMenu Card(Vector2 size, Action<Rect> draw) => new FlexMenu { card = draw, cardSize = size };
 
@@ -2592,16 +2592,15 @@ foreach ($p in $all) {
         // ── menus drawn in the window (FlexMenu): rounded and dark like the cards, over everything, closed by a click outside or Esc ──
         static LiveAgentWindow drawingNow, menuIn;
         static FlexMenu menu; static Rect menuRect; static int menuHover = -1;
-        internal static void OpenMenu(FlexMenu m, Rect anchor, bool atMouse, bool over = false)
+        internal static void OpenMenu(FlexMenu m, Rect anchor, bool atMouse, float bottom = -1)
         {
             var w = drawingNow;
             if (w == null) { if (m.card == null) m.Generic().DropDown(anchor); return; }   // another window: an OS menu
             var sr = GUIUtility.GUIToScreenRect(anchor);
             var a = new Rect(sr.x - w.position.x, sr.y - w.position.y, sr.width, sr.height);
             var size = m.Size(); float W = w.position.width, H = w.position.height;
-            if (over) { size.x = a.width; menu = m; menuRect = new Rect(a.x, Mathf.Max(6, a.y - size.y - 8), size.x, size.y); menuIn = w; menuHover = -1; w.Repaint(); return; }
             float x = Mathf.Clamp(atMouse ? a.x : a.xMax - size.x > 6 && a.x + size.x > W - 6 ? a.xMax - size.x : a.x, 6, Mathf.Max(6, W - size.x - 6));
-            float y = atMouse ? a.y : a.y - size.y - 6;   // above the chip: the chips sit at the bottom
+            float y = atMouse ? a.y : bottom >= 0 ? a.y + (bottom - anchor.y) - size.y : a.y - size.y - 6;   // above the chip: the chips sit at the bottom
             if (y < 6) y = atMouse ? 6 : a.yMax + 6;
             y = Mathf.Clamp(y, 6, Mathf.Max(6, H - size.y - 6));
             menu = m; menuRect = new Rect(x, y, size.x, size.y); menuIn = w; menuHover = -1; w.Repaint();
@@ -4542,7 +4541,7 @@ foreach ($p in $all) {
             var label = st.CalcSize(new GUIContent(full)).x <= r.width ? full : worst + "%";
             if (st.CalcSize(new GUIContent(label)).x > r.width) return;
             GUI.Label(r, new GUIContent(label, tip), st);
-            if (GUI.Button(r, new GUIContent("", tip), GUIStyle.none)) { LiveAgent.RefreshInfo(true); FlexMenu.Card(UsageCard.Size, UsageCard.Draw).Above(composerBox); }
+            if (GUI.Button(r, new GUIContent("", tip), GUIStyle.none)) { LiveAgent.RefreshInfo(true); FlexMenu.Card(UsageCard.Size, UsageCard.Draw).DropDown(r, composerBox); }
         }
 
         // ── what can go into the chat ──
