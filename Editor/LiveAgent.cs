@@ -3024,10 +3024,10 @@ foreach ($p in $all) {
             float lw = wrapW > 0 ? Mathf.Min(wrapW, r.width) : r.width;
             float boxW = Mathf.Min(lw - 24, MaxW), boxX = r.x + (r.width - boxW) / 2;
             float lineH = sInput.lineHeight + 2;
-            float th = Mathf.Clamp(sInput.CalcHeight(new GUIContent(input + " "), boxW - 28), lineH, Mathf.Max(lineH, Mathf.Min(260, r.height * 0.45f)));
+            float th = Mathf.Clamp(sInput.CalcHeight(new GUIContent(input + " "), boxW - InL - InR), lineH, Mathf.Max(lineH, Mathf.Min(260, r.height * 0.45f)));
             float attH = attach.Count > 0 || ScenePins.Marks.Count > 0 ? 64 : 0, selH = SkillMatches().Count > 0 || Mentions().Count > 0 || NewSelection().Count > 0 ? 28 : 0;
-            float boxH = 10 + selH + attH + 2 + th + 6 + 30 + 6;
-            var box = new Rect(boxX, r.yMax - 12 - boxH, boxW, boxH);
+            float boxH = 10 + selH + attH + Mathf.Max(th, 30) + 10;
+            var box = new Rect(boxX, r.yMax - 10 - BarH - boxH, boxW, boxH);
 
             var err = LiveAgent.LastError;
             bool showErr = err != null && err != dismissedErr && !LiveAgent.Busy;
@@ -4239,55 +4239,15 @@ foreach ($p in $all) {
             float top = box.y + 10;
             if (selH > 0) { var hr = new Rect(box.x + 10, top, box.width - 20, 22); if (SkillMatches().Count > 0) SkillHint(hr); else if (Mentions().Count > 0) MentionHint(hr); else SelectionHint(hr); top += selH; }
             if (attH > 0) { Attachments(new Rect(box.x + 10, top, box.width - 20, 56)); top += attH; }
-            var textR = new Rect(box.x + 14, top + 2, box.width - 28, th);
-            float rowY = textR.yMax + 6;
+            // one row, like Claude Code: + on the left, the text, then send (only with something to send) and the mic on the right
+            float contentH = Mathf.Max(th, 30);
+            var textR = new Rect(box.x + InL, top + (contentH - th) / 2, box.width - InL - InR, th);
+            float rowY = box.yMax - 10 - 30;   // the icons sit by the last line
+            var plus = new Rect(box.x + 8, rowY + 2, 26, 26);
+            if (IconButton(plus, IconPlus, "Attach")) AttachMenu(plus);
 
-            // left: attach, model, effort, access, context, in Play. A narrow window drops them, model first — send and the mic always stay.
-            var eff = Array.IndexOf(LiveAgent.Efforts, LiveAgent.Effort); if (eff < 0) eff = 2;
-            var acc = Array.IndexOf(LiveAgent.Accesses, LiveAgent.Access);
-            string modelT = LiveAgent.ModelTitle(LiveAgent.Model), effT = LiveAgent.EffortTitles[eff], accT = LiveAgent.AccessTitles[acc];
-            // the model's window: from this chat's last run, else what Claude Code reported for this model before (no guess)
-            int max = chat.ctxMax > 0 ? chat.ctxMax : EditorPrefs.GetInt("FlexLab.Live.CtxWindow." + LiveAgent.Model, 0);
-            int pct = chat.ctx > 0 && max > 0 ? Mathf.Clamp(Mathf.RoundToInt(100f * chat.ctx / max), 0, 100) : -1;
-            var cs = new GUIStyle(sChip) { normal = { textColor = pct >= 80 ? errText : pct >= 60 ? accent : muted } };
-            float ChipW(string l) => sChip.CalcSize(new GUIContent(l)).x + 28;
-            float pctW = pct >= 0 ? cs.CalcSize(new GUIContent(pct + "%")).x + 16 : 0;
-            // widths in the order they go when there's no room: model, effort, access, Play, context, attach
-            var w = new[] { ChipW(modelT), ChipW(effT), ChipW(accT), EditorApplication.isPlaying ? 50f : 0, pctW, 30f };
-            var keep = new bool[w.Length]; for (int k = 0; k < w.Length; k++) keep[k] = w[k] > 0;
-            bool hasAny = input.Trim().Length > 0 || attach.Count > 0;
-            float room = box.xMax - 8 - 30 - 34 - (hasAny ? 30 : 0) - 8 - (box.x + 6), used = w.Sum();
-            for (int k = 0; k < w.Length && used > room; k++) if (keep[k]) { keep[k] = false; used -= w[k]; }
-            float cx = box.x + 6;
-            if (keep[5]) { var plus = new Rect(cx, rowY + 2, 26, 26); if (IconButton(plus, IconPlus, null)) AttachMenu(plus); cx += 30; }
-            if (keep[0] && Chip(ref cx, rowY, modelT, null, out var mr)) ModelMenu(mr);
-            if (keep[1] && Chip(ref cx, rowY, effT, null, out var er)) EffortMenu(er);
-            if (keep[2] && Chip(ref cx, rowY, accT, null, out var ar)) AccessMenu(ar);
-            if (keep[4])
-            {   // how full this chat is: past ~80% it gets slow and forgetful — a new chat (+) is better
-                var ct = pct + "%";
-                float cw2 = cs.CalcSize(new GUIContent(ct)).x + 8;
-                if (GUI.Button(new Rect(cx + 4, rowY, cw2, 30), new GUIContent(ct), cs))
-                {
-                    var m = new FlexMenu();
-                    m.AddDisabledItem(new GUIContent($"Context {pct}% ({chat.ctx / 1000}k of {max / 1000}k)"));
-                    m.AddSeparator("");
-                    if (!string.IsNullOrEmpty(chat.session) && !LiveAgent.BusyIn(chat)) m.AddItem(new GUIContent("Compact"), false, () => LiveAgent.Compact(chat));
-                    else m.AddDisabledItem(new GUIContent("Compact"));
-                    m.AddItem(new GUIContent("New chat"), false, () => LiveAgent.NewChat());
-                    m.ShowAsContext();
-                }
-                cx += cw2 + 4;
-            }
-            if (keep[3])
-            {
-                Box(new Rect(cx + 4, rowY + 12, 6, 6), green, 3);
-                GUI.Label(new Rect(cx + 15, rowY, 60, 30), new GUIContent("Play", "Live edits"), sChip);
-                cx += 50;
-            }
-
-            // right: send / stop, then the mic
-            var sb = new Rect(box.xMax - 8 - 30, rowY, 30, 30);
+            var mic = new Rect(box.xMax - 8 - 30, rowY, 30, 30);
+            var sb = new Rect(mic.x - 32, rowY, 30, 30);
             bool has = input.Trim().Length > 0 || attach.Count > 0;
             bool can = has;   // other chats work on their own; while it works here, the message reaches it right away
             if (busyHere && !has)
@@ -4297,46 +4257,77 @@ foreach ($p in $all) {
                 Box(Center(sb, 10, 10), field, 2);
                 if (GUI.Button(sb, new GUIContent("", "Stop"), GUIStyle.none)) LiveAgent.Stop(chat);
             }
-            else
-            {
-                bool hov = Over(sb) && can;
-                // nothing to send yet: the same orange, faded (a pale button with an orange arrow)
-                Box(sb, can ? (hov ? Color.Lerp(accent, Color.white, 0.12f) : accent) : new Color(accent.r, accent.g, accent.b, 0.18f), ButtonRadius + 1);
-                GUI.Label(new Rect(sb.x, sb.y - 1, sb.width, sb.height), "↑", can ? sArrow : new GUIStyle(sArrow) { normal = { textColor = accent } });
-                if (GUI.Button(sb, new GUIContent("", "Send"), GUIStyle.none) && can) Send();
+            else if (has)
+            {   // ↵ like Claude Code's: plain, no colour, only when there is something to send
+                bool hov = Over(sb);
+                if (hov) Box(sb, hover, ButtonRadius);
+                IconEnter(sb, hov ? Color.white : text);
+                if (GUI.Button(sb, new GUIContent("", "Send · Enter"), GUIStyle.none)) Send();
             }
-            var mic = new Rect(sb.x - 34, rowY + 2, 26, 26);
             if (e.type == EventType.ContextClick && mic.Contains(e.mousePosition)) { LanguageMenu(); e.Use(); }   // right-click: the language
             if (FlexDictation.Active)
-            {   // listening: an orange circle that breathes; click — stop, the text stays in the input
-                float a = 0.5f + 0.5f * Mathf.Sin((float)EditorApplication.timeSinceStartup * (FlexDictation.Listening ? 5 : 10));
-                if (FlexDictation.Listening) { float sz = 22 + 6 * a; Box(Center(mic, sz, sz), new Color(accent.r, accent.g, accent.b, 0.2f + 0.25f * a), sz / 2); }
-                Box(Center(mic, 20, 20), new Color(accent.r, accent.g, accent.b, FlexDictation.Listening ? 1 : 0.4f + 0.4f * a), 10);
-                IconMic(mic, Color.white);
+            {   // on: an orange rounded square with an orange mic, like Claude Code's (blue there); it breathes while starting or transcribing
+                float a = FlexDictation.Listening ? 1 : 0.55f + 0.45f * Mathf.Sin((float)EditorApplication.timeSinceStartup * 8);
+                Box(mic, new Color(accent.r, accent.g, accent.b, 0.22f * a), 8);
+                IconMic(mic, new Color(accent.r, accent.g, accent.b, Mathf.Lerp(0.6f, 1, a)));
                 if (GUI.Button(mic, new GUIContent("", "Stop dictation"), GUIStyle.none)) FlexDictation.Stop();
             }
             else if (IconButton(mic, IconMic, $"Dictate · {LanguageName()}"))
             { dictBase = input; dictWindow = this; FlexDictation.Start(); }
 
-            // ↗ the same message to the person's own agent outside Unity (Claude Code, Claude Desktop, Cursor): a parcel it takes with `inbox`
-            float right = mic.x;
-            if (has)
-            {
-                var ext = new Rect(mic.x - 30, rowY + 2, 26, 26); right = ext.x;
+            // under the box, on the right: model and effort, the mode, the limits ring; on the left: dictation, context, Play
+            var bar = new Rect(box.x, box.yMax + 4, box.width, 24);
+            var eff = Array.IndexOf(LiveAgent.Efforts, LiveAgent.Effort); if (eff < 0) eff = 2;
+            var acc = Array.IndexOf(LiveAgent.Accesses, LiveAgent.Access);
+            string modelT = LiveAgent.ModelTitle(LiveAgent.Model), effT = LiveAgent.EffortTitles[eff], accT = LiveAgent.AccessTitles[acc];
+            float bx = bar.xMax - 2, minX = bar.x + 60;
+            if (UsageRing(new Rect(bx - 26, bar.y, 26, bar.height))) bx -= 30;
+            if (BarChip(ref bx, minX, bar.y, accT, null, out var ar)) AccessMenu(ar);
+            if (BarChip(ref bx, minX, bar.y, modelT, effT, out var mr)) ModelMenu(mr);
+            if (has && bx - 28 > minX)
+            {   // ↗ the same message to the person's own agent outside Unity (Claude Code, Claude Desktop, Cursor): a parcel it takes with `inbox`
+                var ext = new Rect(bx - 26, bar.y, 24, 24); bx -= 28;
                 if (IconButton(ext, (r, c) => GUI.Label(new Rect(r.x, r.y - 1, r.width, r.height), "↗", new GUIStyle(sArrow) { normal = { textColor = c } }),
                         "For my own agent: copy this message with its attachments to paste in its chat, or open it in FlexLab MCP")) ExternalMenu(ext);
             }
-            // subscription limits (or what dictation is doing), between the chips and the mic
-            var mid = new Rect(cx + 6, rowY, right - 8 - cx - 6, 30);
+            float cx = bar.x + 6;
+            var mid = new Rect(cx, bar.y, bx - 8 - cx, bar.height);
             if (FlexDictation.Active || FlexDictation.Status.Length > 0)
             {
                 var msg = FlexDictation.Active && FlexDictation.Note.Length > 0 ? FlexDictation.Note + (FlexDictation.Listening ? " · speak" : "…")
                     : FlexDictation.Active ? (FlexDictation.Transcribing ? "transcribing…" : FlexDictation.Listening ? (FlexDictation.Batch ? "listening…" : "listening · " + LanguageName()) : "starting…") : FlexDictation.Status;
-                var ds = new GUIStyle(sChip) { alignment = TextAnchor.MiddleRight }; ds.normal.textColor = FlexDictation.Active ? accent : errText;
+                var ds = new GUIStyle(sChip) { alignment = TextAnchor.MiddleLeft }; ds.normal.textColor = FlexDictation.Active ? accent : errText;
                 GUI.Label(mid, new GUIContent(Fit(msg, ds, mid.width), msg), ds);
                 if (!FlexDictation.Active && GUI.Button(mid, GUIContent.none, GUIStyle.none)) FlexDictation.ClearStatus();   // a problem line: click hides it
             }
-            else Usage(mid);
+            else
+            {
+                // how full this chat is: past ~80% it gets slow and forgetful — a new chat (+) is better
+                int max = chat.ctxMax > 0 ? chat.ctxMax : EditorPrefs.GetInt("FlexLab.Live.CtxWindow." + LiveAgent.Model, 0);
+                int pct = chat.ctx > 0 && max > 0 ? Mathf.Clamp(Mathf.RoundToInt(100f * chat.ctx / max), 0, 100) : -1;
+                var cs = new GUIStyle(sChip) { alignment = TextAnchor.MiddleLeft, normal = { textColor = pct >= 80 ? errText : pct >= 60 ? accent : faint } };
+                if (pct >= 0)
+                {
+                    var ct = new GUIContent("Context " + pct + "%", $"{chat.ctx / 1000}k of {max / 1000}k");
+                    float cw2 = cs.CalcSize(ct).x + 4;
+                    if (cx + cw2 < bx - 8 && GUI.Button(new Rect(cx, bar.y, cw2, bar.height), ct, cs))
+                    {
+                        var m = new FlexMenu();
+                        m.AddDisabledItem(new GUIContent($"Context {pct}% ({chat.ctx / 1000}k of {max / 1000}k)"));
+                        m.AddSeparator("");
+                        if (!string.IsNullOrEmpty(chat.session) && !LiveAgent.BusyIn(chat)) m.AddItem(new GUIContent("Compact"), false, () => LiveAgent.Compact(chat));
+                        else m.AddDisabledItem(new GUIContent("Compact"));
+                        m.AddItem(new GUIContent("New chat"), false, () => LiveAgent.NewChat());
+                        m.ShowAsContext();
+                    }
+                    cx += cw2 + 10;
+                }
+                if (EditorApplication.isPlaying && cx + 46 < bx - 8)
+                {
+                    Box(new Rect(cx, bar.y + 9, 6, 6), green, 3);
+                    GUI.Label(new Rect(cx + 10, bar.y, 50, bar.height), new GUIContent("Play", "Live edits"), new GUIStyle(sChip) { alignment = TextAnchor.MiddleLeft });
+                }
+            }
 
             // Enter sends, Shift+Enter is a new line. Unity's own field ends editing on Shift+Enter, so the new line is put in here.
             // A key press comes as two events (the key, then the character) — act on the first, swallow the second.
@@ -4528,20 +4519,54 @@ foreach ($p in $all) {
         }
 
         /// "5-hour 4% · Week 28%" — a click lists every limit with when it resets (like Claude Desktop) and refreshes them.
-        void Usage(Rect r)
+        /// Room inside the box left of the text (the +) and right of it (send and the mic)
+        const float InL = 42, InR = 76, BarH = 28;
+
+        /// The plan's limit as a ring, like Claude Code's: the 5-hour one, or the week when the plan has no 5-hour limit. A click shows them all.
+        bool UsageRing(Rect r)
         {
             var limits = LiveAgent.Limits;
-            if (limits.Count == 0 || r.width < 40) return;
-            string Line(LiveAgent.Limit l) => $"{l.name} {l.used}%" + (l.resets != null ? " · resets " + UsageCard.When(l.resets) : "");
-            var tip = string.Join("\n", limits.Select(Line));
-            var main = limits.Where(l => l.name == "5-hour" || l.name == "Week").ToList(); if (main.Count == 0) main = limits.Take(1).ToList();
-            var full = string.Join(" · ", main.Select(l => $"{l.name} {l.used}%"));
-            var worst = limits.Max(l => l.used);
-            var st = new GUIStyle(sChip) { alignment = TextAnchor.MiddleRight }; st.normal.textColor = worst >= 80 ? accent : faint;
-            var label = st.CalcSize(new GUIContent(full)).x <= r.width ? full : worst + "%";
-            if (st.CalcSize(new GUIContent(label)).x > r.width) return;
-            GUI.Label(r, new GUIContent(label, tip), st);
+            if (limits.Count == 0) return false;
+            var l = limits.FirstOrDefault(x => x.name == "5-hour") ?? limits.FirstOrDefault(x => x.name == "Week") ?? limits[0];
+            var tip = string.Join("\n", limits.Select(x => $"{x.name} {x.used}%" + (x.resets != null ? " · resets " + UsageCard.When(x.resets) : "")));
+            if (Over(r)) Box(r, hover, 7);
+            if (Paint)
+            {
+                var c = r.center; const float rad = 6.5f;
+                Vector3[] Arc(float from, float to) { int n = Mathf.Max(2, Mathf.CeilToInt((to - from) * 40)); var p = new Vector3[n + 1]; for (int i = 0; i <= n; i++) { float t = (from + (to - from) * i / n) * Mathf.PI * 2; p[i] = new Vector3(c.x + rad * Mathf.Sin(t), c.y - rad * Mathf.Cos(t)); } return p; }
+                Handles.color = line; Handles.DrawAAPolyLine(2.4f, Arc(0, 1));
+                float u = Mathf.Clamp01(l.used / 100f);
+                if (u > 0) { Handles.color = l.used >= 80 ? errText : accent; Handles.DrawAAPolyLine(2.4f, Arc(0, u)); }
+                Handles.color = Color.white;
+            }
             if (GUI.Button(r, new GUIContent("", tip), GUIStyle.none)) { LiveAgent.RefreshInfo(true); FlexMenu.Card(UsageCard.Size, UsageCard.Draw).DropDown(r, composerBox); }
+            return true;
+        }
+
+        /// A quiet chip under the box, laid out from the right: "Opus 5.5 High", "Auto"
+        bool BarChip(ref float xr, float minX, float y, string main, string sub, out Rect r)
+        {
+            var ms = new GUIStyle(sChip) { alignment = TextAnchor.MiddleLeft }; var ss = new GUIStyle(ms);
+            float mw = ms.CalcSize(new GUIContent(main)).x, sw = sub != null ? ss.CalcSize(new GUIContent(sub)).x + 5 : 0;
+            r = new Rect(xr - (mw + sw + 16), y, mw + sw + 16, 24);
+            if (r.x < minX) { r = default; return false; }
+            xr = r.x - 2;
+            bool hov = Over(r);
+            if (hov) Box(r, hover, 7);
+            ms.normal.textColor = hov ? Color.white : text; ss.normal.textColor = muted;
+            GUI.Label(new Rect(r.x + 8, y, mw + 2, 24), main, ms);
+            if (sub != null) GUI.Label(new Rect(r.x + 8 + mw + 5, y, sw, 24), sub, ss);
+            return GUI.Button(r, GUIContent.none, GUIStyle.none);
+        }
+
+        /// ↵ drawn with lines (the font may not have the glyph)
+        static void IconEnter(Rect r, Color c)
+        {
+            if (!Paint) return;
+            var o = r.center; Handles.color = c;
+            Handles.DrawAAPolyLine(2f, new Vector3(o.x + 6, o.y - 6), new Vector3(o.x + 6, o.y + 2), new Vector3(o.x - 6, o.y + 2));
+            Handles.DrawAAPolyLine(2f, new Vector3(o.x - 2.5f, o.y - 1.5f), new Vector3(o.x - 6, o.y + 2), new Vector3(o.x - 2.5f, o.y + 5.5f));
+            Handles.color = Color.white;
         }
 
         // ── what can go into the chat ──
@@ -4976,6 +5001,8 @@ foreach ($p in $all) {
             var m = new FlexMenu();
             m.AddDisabledItem(new GUIContent("Model"));
             foreach (var v in LiveAgent.Models) m.AddItem(new GUIContent(LiveAgent.ModelTitle(v)), LiveAgent.Model == v, () => LiveAgent.Model = v);
+            m.AddSeparator(""); m.AddHeader("Effort");
+            for (int i = 0; i < LiveAgent.Efforts.Length; i++) { var v = LiveAgent.Efforts[i]; m.AddItem(new GUIContent(LiveAgent.EffortTitles[i]), LiveAgent.Effort == v, () => LiveAgent.Effort = v); }
             m.AddSeparator("");
             m.AddItem(new GUIContent("Helpers for big tasks"), LiveAgent.BigHelpers, () => LiveAgent.BigHelpers = !LiveAgent.BigHelpers);
             m.AddItem(new GUIContent("Suggest next step"), AgentSuggest.On, () => AgentSuggest.On = !AgentSuggest.On);
@@ -4990,13 +5017,6 @@ foreach ($p in $all) {
             var m = new FlexMenu { numbered = true }; m.AddHeader("Mode");
             for (int i = 0; i < LiveAgent.Accesses.Length; i++)
             { var v = LiveAgent.Accesses[i]; m.AddItem(LiveAgent.AccessTitles[i], LiveAgent.Access == v, () => LiveAgent.Access = v, sub: LiveAgent.AccessTips[i], badge: i == 0 ? "Recommended" : null); }
-            m.DropDown(r);
-        }
-        static void EffortMenu(Rect r)
-        {
-            var m = new FlexMenu();
-            m.AddDisabledItem(new GUIContent("Effort"));
-            for (int i = 0; i < LiveAgent.Efforts.Length; i++) { var v = LiveAgent.Efforts[i]; m.AddItem(new GUIContent(LiveAgent.EffortTitles[i]), LiveAgent.Effort == v, () => LiveAgent.Effort = v); }
             m.DropDown(r);
         }
 

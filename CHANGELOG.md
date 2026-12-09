@@ -1,5 +1,9 @@
 # What's new in FlexLab
 
+## 0.6.91 — 2026-12-09
+- The message box looks like Claude Code's. Inside it: + on the left, then the text, then send and the mic on the right. Send is a plain ↵ and shows only when there is something to send. While dictating, the mic lights up in an orange rounded square.
+- Under the box, on the right: "Opus 5.5 High" (one menu for model and effort), the mode ("Auto", "Bypass permissions"…), and a ring for the plan's limit. The ring shows the 5-hour limit, or the week when the plan has no 5-hour limit. A click opens all the limits. On the left: dictation status, the chat's context and Play.
+
 ## 0.6.90 — 2026-12-09
 - The limits card is back to its own size by the chip, and its bottom is level with the bottom of the message box.
 - Chat text is 1 pt smaller, and lines inside a paragraph sit a little closer. The space between paragraphs stays the same.
