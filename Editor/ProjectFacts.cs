@@ -583,9 +583,13 @@ namespace FlexLab.Live
                     var hit = full.Count > 0 ? full : m.Value.Split('.').Where(x => x.Length >= 3 && byName.ContainsKey(x)).SelectMany(x => byName[x]).ToList();
                     foreach (var t in hit) if (!seedTypes.Contains(t) && Mine(t)) seedTypes.Add(t);
                 }
+                // plain words ("the plane's flaps") name no type: the project's own types whose name parts are the request's words
+                var wordTypes = seedTypes.Count >= 3 ? new List<(Type t, string w)>() : WordTypes(request, p.types.Where(t => !AgentApi.HotSuffix.IsMatch(t.Name) && !seedTypes.Contains(t) && Mine(t))).Take(3 - seedTypes.Count).ToList();
                 var all = Loaded().SelectMany(x => x.GetRootGameObjects()).SelectMany(r => r.GetComponentsInChildren<Transform>(true)).Select(t => t.gameObject).ToList();
                 var seedNames = all.GroupBy(o => o.name).Where(g => g.Key.Length >= 3 && Literal(request, g.Key)).ToList();
-                if (seedTypes.Count == 0 && seedNames.Count == 0) return "";
+                if (seedTypes.Count == 0 && seedNames.Count == 0 && wordTypes.Count == 0) return "";
+                var wordWhy = wordTypes.ToDictionary(x => x.t, x => $"word “{x.w}”");
+                seedTypes.AddRange(wordTypes.Select(x => x.t));
 
                 // the objects: named ones, and those that carry a named component type
                 var objs = new List<(GameObject go, string why)>();
@@ -599,7 +603,7 @@ namespace FlexLab.Live
 
                 var cards = new List<(Type t, int level, string why)>();
                 void Add(Type t, int level, string why) { if (t != null && !cards.Any(c => c.t == t) && Mine(t)) cards.Add((t, level, why)); }
-                foreach (var t in seedTypes.Take(6)) Add(t, 0, "named");
+                foreach (var t in seedTypes.Take(6)) Add(t, 0, wordWhy.TryGetValue(t, out var ww) ? ww : "named");
                 foreach (var (go, _) in objs)
                     foreach (var c in go.GetComponents<Component>()) if (c) Add(c.GetType(), 1, "on " + go.name);
                 // element types of the list/array fields of the types so far (ToolBelt.tools → HeldTool)
@@ -641,8 +645,8 @@ namespace FlexLab.Live
                 }
                 var dropped = new List<string>();
                 while (entries.Count > 1 && Size() > Room) { dropped.Insert(0, entries[^1].name); entries.RemoveAt(entries.Count - 1); }
-                var named = seedTypes.Select(t => t.Name).Concat(seedNames.Select(g => "\"" + g.Key + "\"")).Distinct();
-                var sb = new StringBuilder("Around what the request names (facts from the open editor and the project's code; exact names found in the request: " +
+                var named = seedTypes.Where(t => !wordWhy.ContainsKey(t)).Select(t => t.Name).Concat(seedNames.Select(g => "\"" + g.Key + "\"")).Concat(wordWhy.Select(x => $"{x.Key.Name} ({x.Value})")).Distinct();
+                var sb = new StringBuilder("Around what the request names (facts from the open editor and the project's code; names found in the request: " +
                     string.Join(", ", named) + "; then the objects carrying them, their components, element types of list fields, derived types, the camera's " +
                     "renderer features — signatures with file:line, no bodies):\n");
                 foreach (var e in entries) sb.Append("- " + e.full + "\n");
@@ -650,6 +654,28 @@ namespace FlexLab.Live
                 return sb.Append('\n').ToString();
             }
             catch (Exception e) { return "(facts around the request unavailable: " + e.Message + ")\n\n"; }
+        }
+
+        // the request's English words against the parts of the project's type names (FlapController ← "flaps"): most words matched first
+        static readonly HashSet<string> stopWords = new(StringComparer.OrdinalIgnoreCase) { "this", "that", "with", "from", "make", "when", "should", "there", "have", "what",
+            "into", "then", "than", "them", "they", "your", "some", "more", "does", "will", "just", "like", "also", "only", "test", "check", "game", "work", "works",
+            "unity", "scene", "script", "code", "class", "value", "thing", "please", "need", "want", "fix", "add", "after", "before", "about", "over", "under" };
+        static string Stem(string w) { w = w.ToLowerInvariant(); foreach (var e in new[] { "ing", "es", "ed", "s" }) if (w.EndsWith(e) && w.Length - e.Length >= 4) return w.Substring(0, w.Length - e.Length); return w; }
+        static IEnumerable<(Type t, string w)> WordTypes(string request, IEnumerable<Type> types)
+        {
+            var words = Regex.Matches(request, @"(?<![A-Za-z0-9_.])[A-Za-z]{4,}(?![A-Za-z0-9_])").Cast<Match>().Select(m => m.Value).Where(w => !stopWords.Contains(w))
+                .GroupBy(Stem).ToDictionary(g => g.Key, g => g.First());
+            if (words.Count == 0) yield break;
+            var scored = new List<(Type t, string w, int n, int parts)>();
+            foreach (var t in types)
+            {
+                if (t.IsNested || t.Name.Contains('<') || t.Name.Contains('`')) continue;
+                var parts = Regex.Matches(t.Name, @"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+").Cast<Match>().Select(m => Stem(m.Value)).ToList();
+                var hit = words.Where(kv => parts.Contains(kv.Key)).Select(kv => kv.Value).ToList();
+                if (hit.Count > 0) scored.Add((t, string.Join(", ", hit), hit.Count, parts.Count));
+            }
+            foreach (var x in scored.OrderByDescending(x => x.n).ThenBy(x => typeof(Component).IsAssignableFrom(x.t) ? 0 : 1).ThenBy(x => x.parts).ThenBy(x => x.t.Name.Length))
+                yield return (x.t, x.w);
         }
 
         static (string full, string brief, string name) Card(AgentApi.Project p, Type t, string why, int members)

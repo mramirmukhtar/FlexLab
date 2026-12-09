@@ -1,5 +1,15 @@
 # What's new in FlexLab
 
+## 0.6.87 — 2026-12-09
+- A check that runs past 50 s answers "still running" before the client cuts the call (60 s in Claude Desktop, Cursor and HTTP clients). The check goes on, and the next `run {}` gives its outcome.
+- A wait that times out keeps watching a little (up to 3x its time, at most 30 s more). The row still fails, and the result says when the condition became true ("became true at 7.2 s"), so the agent fixes the wait instead of rerunning to find it.
+- The `time:` line covers the whole call, including the wait for Unity's turn, Play and saved scripts before the check, and the work after it.
+- The agent gets the project's types that match the request's plain English words ("flaps" → `FlapController`), with file:line, in FlexLab AI and with every message from Claude Code outside Unity. Fewer searches before the first edit.
+- A Play restart right after an edit that already applied to the running game says it wasn't needed for the code.
+- `run {done:"task"}` marks that task completed in FlexLab AI's plan when all its rows pass. No separate `tasks` call is needed.
+- Long waits are no longer kept at 1x by a script that only stamps the time (`DateTime.Now.ToString`, a seed, a log line).
+- A click on the limits ("5-hour 4% · Week 28%") opens a card with each limit, when it resets and a bar, like in Claude Desktop. The send button and the bars are orange.
+
 ## 0.6.86 — 2026-12-09
 - A failed check explains itself in one `why:` block: what it tried, what its wait was reading (each part of the condition: last value, nearest value and when), the steps before, input the game didn't take, the game's own types it named with their objects and which of their methods ran this Play (`×0 never ran`), and the console and lag around that moment. Fewer reruns spent guessing.
 - The console is read while the check runs: each new error comes with its moment, file and line, the caller, the wait it came in and the row it came before. A check that passes while logging a new error says so and isn't saved. Errors from before the check are counted, not repeated.

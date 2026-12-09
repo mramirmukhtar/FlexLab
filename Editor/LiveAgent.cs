@@ -1813,51 +1813,7 @@ foreach ($p in $all) {
                         {   // the plan, like in Claude Code: one checklist per request, updated in place; pinned above the chat while
                             // something is left; each task it finishes is said in the chat ("Finished: …")
                             var todos = (b["input"]["todos"] ?? b["input"]["tasks"]) as JArray;
-                            string Txt(JToken t) => ((string)t["text"] ?? ((string)t["status"] == "in_progress" ? (string)t["activeForm"] ?? (string)t["content"] : (string)t["content"]) ?? "").Replace("\n", " ").Trim();
-                            var planText = string.Join("\n", todos.Select(t => (string)t["status"] + "|" + Txt(t)));
-                            var lastMe = chat.lines.FindLastIndex(x => x.kind == Kind.Me && !x.queued && !x.midRun);
-                            var plan = chat.lines.FindLastIndex(x => x.kind == Kind.Plan);
-                            var before = plan > lastMe ? chat.lines[plan].text.Split('\n').Where(x => x.StartsWith("completed|")).Select(x => x.Substring(10)).ToHashSet() : new HashSet<string>();
-                            var mark = planMark.TryGetValue(chat.id, out var pm) && plan > lastMe ? pm : Math.Max(0, lastMe);
-                            var proof = ProofSince(chat, mark);
-                            Line planLine;
-                            if (plan > lastMe) { planLine = chat.lines[plan]; planLine.text = planText; Save(chat); Changed?.Invoke(); } else planLine = Add(chat, Kind.Plan, planText);
-                            // how long each task took: from when it went in progress (else from the last finished one, else from the request)
-                            long nowT = DateTime.Now.Ticks;
-                            long since = Math.Max(lastMe >= 0 ? chat.lines[lastMe].ticks : 0, lastDone.TryGetValue(chat.id, out var ld) ? ld : 0);
-                            foreach (var t in todos)
-                                if ((string)t["status"] == "in_progress") { taskStart.TryAdd(chat.id + "\u0001" + Txt(t), nowT); taskLine.TryAdd(chat.id + "\u0001" + Txt(t), mark); }
-                            foreach (var t in todos)
-                                if ((string)t["status"] == "completed" && !before.Contains(Txt(t)))
-                                {
-                                    long st = taskStart.TryGetValue(chat.id + "\u0001" + Txt(t), out var ts0) ? ts0 : since;
-                                    if (st == since) since = nowT;   // several marked done at once: the time goes to the first, not to each again
-                                    taskStart.Remove(chat.id + "\u0001" + Txt(t));
-                                    if (planLine != null && st > 0 && nowT - st >= 1e7)
-                                    {
-                                        planLine.took.RemoveAll(x => x.StartsWith(Txt(t) + "\u0001"));
-                                        planLine.took.Add(Txt(t) + "\u0001" + Math.Max(0, (int)Math.Round((nowT - st) / 1e7)));
-                                        lastDone[chat.id] = nowT;
-                                    }
-                                }
-                            bool proofGiven = false;
-                            foreach (var t in todos)
-                                if ((string)t["status"] == "completed" && !before.Contains(Txt(t)))
-                                {   // each task finished, with what proved it (or plainly: not checked). Its own checks: those since it went
-                                    // in progress; several marked done at once without their own start share one proof — it goes to the first only
-                                    var key = chat.id + "\u0001" + Txt(t);
-                                    var own = taskLine.TryGetValue(key, out var tl) ? ProofSince(chat, tl) : proofGiven ? null : proof;
-                                    if (!taskLine.ContainsKey(key)) proofGiven = true;
-                                    taskLine.Remove(key);
-                                    planLine?.proof.RemoveAll(x => x.StartsWith(Txt(t) + "\u0001"));
-                                    planLine?.proof.Add(Txt(t) + "\u0001" + (own ?? "not checked"));
-                                    if (plan > lastMe) Add(chat, Kind.Done, "Finished: " + Txt(t) + "  · " + (own ?? "not checked"));
-                                }
-                            planMark[chat.id] = chat.lines.Count;
-                            SaveMarks();
-                            var cur = todos.FirstOrDefault(t => (string)t["status"] == "in_progress");
-                            run.now = cur != null ? Txt(cur) : "makes a plan";
-                            planSteps[chat.id] = 0;
+                            ApplyPlan(run, chat, todos);
                         }
                         else if ((string)b["type"] == "tool_use")
                         {
@@ -1996,6 +1952,77 @@ foreach ($p in $all) {
         }
         static string Diff(string old, string now) =>
             string.Join("\n", (old ?? "").Split('\n').Select(l => "- " + l)) + "\n" + string.Join("\n", (now ?? "").Split('\n').Select(l => "+ " + l));
+
+        /// The plan, like in Claude Code: one checklist per request, updated in place (a `tasks` call, or a passing `run {done}`).
+        static void ApplyPlan(Run run, Chat chat, JArray todos)
+        {
+            string Txt(JToken t) => ((string)t["text"] ?? ((string)t["status"] == "in_progress" ? (string)t["activeForm"] ?? (string)t["content"] : (string)t["content"]) ?? "").Replace("\n", " ").Trim();
+            var planText = string.Join("\n", todos.Select(t => (string)t["status"] + "|" + Txt(t)));
+            var lastMe = chat.lines.FindLastIndex(x => x.kind == Kind.Me && !x.queued && !x.midRun);
+            var plan = chat.lines.FindLastIndex(x => x.kind == Kind.Plan);
+            var before = plan > lastMe ? chat.lines[plan].text.Split('\n').Where(x => x.StartsWith("completed|")).Select(x => x.Substring(10)).ToHashSet() : new HashSet<string>();
+            var mark = planMark.TryGetValue(chat.id, out var pm) && plan > lastMe ? pm : Math.Max(0, lastMe);
+            var proof = ProofSince(chat, mark);
+            Line planLine;
+            if (plan > lastMe) { planLine = chat.lines[plan]; planLine.text = planText; Save(chat); Changed?.Invoke(); } else planLine = Add(chat, Kind.Plan, planText);
+            // how long each task took: from when it went in progress (else from the last finished one, else from the request)
+            long nowT = DateTime.Now.Ticks;
+            long since = Math.Max(lastMe >= 0 ? chat.lines[lastMe].ticks : 0, lastDone.TryGetValue(chat.id, out var ld) ? ld : 0);
+            foreach (var t in todos)
+                if ((string)t["status"] == "in_progress") { taskStart.TryAdd(chat.id + "\u0001" + Txt(t), nowT); taskLine.TryAdd(chat.id + "\u0001" + Txt(t), mark); }
+            foreach (var t in todos)
+                if ((string)t["status"] == "completed" && !before.Contains(Txt(t)))
+                {
+                    long st = taskStart.TryGetValue(chat.id + "\u0001" + Txt(t), out var ts0) ? ts0 : since;
+                    if (st == since) since = nowT;   // several marked done at once: the time goes to the first, not to each again
+                    taskStart.Remove(chat.id + "\u0001" + Txt(t));
+                    if (planLine != null && st > 0 && nowT - st >= 1e7)
+                    {
+                        planLine.took.RemoveAll(x => x.StartsWith(Txt(t) + "\u0001"));
+                        planLine.took.Add(Txt(t) + "\u0001" + Math.Max(0, (int)Math.Round((nowT - st) / 1e7)));
+                        lastDone[chat.id] = nowT;
+                    }
+                }
+            bool proofGiven = false;
+            foreach (var t in todos)
+                if ((string)t["status"] == "completed" && !before.Contains(Txt(t)))
+                {   // each task finished, with what proved it (or plainly: not checked). Its own checks: those since it went
+                    // in progress; several marked done at once without their own start share one proof — it goes to the first only
+                    var key = chat.id + "\u0001" + Txt(t);
+                    var own = taskLine.TryGetValue(key, out var tl) ? ProofSince(chat, tl) : proofGiven ? null : proof;
+                    if (!taskLine.ContainsKey(key)) proofGiven = true;
+                    taskLine.Remove(key);
+                    planLine?.proof.RemoveAll(x => x.StartsWith(Txt(t) + "\u0001"));
+                    planLine?.proof.Add(Txt(t) + "\u0001" + (own ?? "not checked"));
+                    if (plan > lastMe) Add(chat, Kind.Done, "Finished: " + Txt(t) + "  · " + (own ?? "not checked"));
+                }
+            planMark[chat.id] = chat.lines.Count;
+            SaveMarks();
+            var cur = todos.FirstOrDefault(t => (string)t["status"] == "in_progress");
+            if (run != null) run.now = cur != null ? Txt(cur) : "makes a plan";
+            planSteps[chat.id] = 0;
+        }
+
+        /// run {done:"task"} whose rows all passed: that task is marked completed and the next pending one goes in progress.
+        /// Null when the request has no plan; else what was marked (or that no task matches).
+        internal static string MarkDone(string chatId, string done)
+        {
+            if (string.IsNullOrWhiteSpace(done) || chatId == null || !All.TryGetValue(chatId, out var chat)) return null;
+            var lastMe = chat.lines.FindLastIndex(x => x.kind == Kind.Me && !x.queued && !x.midRun);
+            var plan = chat.lines.FindLastIndex(x => x.kind == Kind.Plan);
+            if (plan <= lastMe) return null;
+            var todos = new JArray(chat.lines[plan].text.Split('\n').Where(l => l.Contains('|')).Select(l => new JObject { ["status"] = l.Substring(0, l.IndexOf('|')), ["text"] = l.Substring(l.IndexOf('|') + 1) }));
+            var d = done.Trim();
+            var hit = todos.FirstOrDefault(t => string.Equals((string)t["text"], d, StringComparison.OrdinalIgnoreCase))
+                   ?? todos.FirstOrDefault(t => ((string)t["text"]).IndexOf(d, StringComparison.OrdinalIgnoreCase) >= 0 || d.IndexOf((string)t["text"], StringComparison.OrdinalIgnoreCase) >= 0);
+            if (hit == null) return $"done: no task is “{d}” — the tasks are: " + string.Join(" · ", todos.Select(t => (string)t["text"]));
+            if ((string)hit["status"] == "completed") return null;
+            hit["status"] = "completed";
+            if (!todos.Any(t => (string)t["status"] == "in_progress") && todos.FirstOrDefault(t => (string)t["status"] == "pending") is JToken next) next["status"] = "in_progress";
+            ApplyPlan(RunOf(chat), chat, todos);
+            var now = todos.FirstOrDefault(t => (string)t["status"] == "in_progress");
+            return $"task “{hit["text"]}” marked completed" + (now != null ? $"; now in progress: “{now["text"]}”" : "; all tasks completed");
+        }
 
         /// A step's result (from the "user" event's tool_result, by tool_use_id): its text, whether it failed, a check's pictures.
         static void StepResult(Chat chat, string id, JToken content, bool isError)
@@ -2199,6 +2226,28 @@ foreach ($p in $all) {
             var inspector = typeof(Editor).Assembly.GetType("UnityEditor.InspectorWindow");
             var w = inspector != null ? EditorWindow.GetWindow<LiveAgentWindow>("FlexLab AI", false, inspector) : EditorWindow.GetWindow<LiveAgentWindow>("FlexLab AI", false);
             w.minSize = new Vector2(280, 300);
+        }
+    }
+
+    /// The limits card (a click on "5-hour 4% · Week 28%"), like Claude Desktop's: each limit, when it resets, how much is used.
+    sealed class UsageCard : PopupWindowContent
+    {
+        /// "Dec 12 at 5pm (Asia/Baku)" → "Dec 12 at 5pm": the time zone is the user's own
+        internal static string When(string resets) => Regex.Replace(resets, @"\s*\([^)]*/[^)]*\)$", "");
+        public override Vector2 GetWindowSize() => new Vector2(320, 16 + 40 * Math.Max(1, LiveAgent.Limits.Count));
+        public override void OnGUI(Rect r)
+        {
+            Box(r, bg, 0);
+            var name = S(12, text, false, FontStyle.Normal, TextAnchor.MiddleLeft); var right = S(11, muted, false, FontStyle.Normal, TextAnchor.MiddleRight);
+            float y = 10;
+            foreach (var l in LiveAgent.Limits)
+            {
+                GUI.Label(new Rect(14, y, 130, 18), l.name, name);
+                GUI.Label(new Rect(140, y, 166, 18), (l.resets != null ? "Resets " + When(l.resets) + "   " : "") + l.used + "%", right);
+                Box(new Rect(14, y + 22, 292, 4), line, 2);
+                Box(new Rect(14, y + 22, 292 * Mathf.Clamp01(l.used / 100f), 4), accent, 2);
+                y += 40;
+            }
         }
     }
 
@@ -4087,8 +4136,9 @@ foreach ($p in $all) {
             else
             {
                 bool hov = Over(sb) && can;
-                Box(sb, can ? (hov ? Color.Lerp(accent, Color.white, 0.12f) : accent) : new Color(muted.r, muted.g, muted.b, 0.3f), ButtonRadius + 1);
-                GUI.Label(new Rect(sb.x, sb.y - 1, sb.width, sb.height), "↑", sArrow);
+                // nothing to send yet: the same orange, faded (a pale button with an orange arrow)
+                Box(sb, can ? (hov ? Color.Lerp(accent, Color.white, 0.12f) : accent) : new Color(accent.r, accent.g, accent.b, 0.18f), ButtonRadius + 1);
+                GUI.Label(new Rect(sb.x, sb.y - 1, sb.width, sb.height), "↑", can ? sArrow : new GUIStyle(sArrow) { normal = { textColor = accent } });
                 if (GUI.Button(sb, new GUIContent("", "Send"), GUIStyle.none) && can) Send();
             }
             var mic = new Rect(sb.x - 34, rowY + 2, 26, 26);
@@ -4313,12 +4363,13 @@ foreach ($p in $all) {
             m.ShowAsContext();
         }
 
-        /// "5-hour 4% · Week 28%" — the details (when each resets) in the tooltip; a click refreshes.
+        /// "5-hour 4% · Week 28%" — a click lists every limit with when it resets (like Claude Desktop) and refreshes them.
         void Usage(Rect r)
         {
             var limits = LiveAgent.Limits;
             if (limits.Count == 0 || r.width < 40) return;
-            var tip = string.Join("\n", limits.Select(l => $"{l.name} {l.used}%"));
+            string Line(LiveAgent.Limit l) => $"{l.name} {l.used}%" + (l.resets != null ? " · resets " + UsageCard.When(l.resets) : "");
+            var tip = string.Join("\n", limits.Select(Line));
             var main = limits.Where(l => l.name == "5-hour" || l.name == "Week").ToList(); if (main.Count == 0) main = limits.Take(1).ToList();
             var full = string.Join(" · ", main.Select(l => $"{l.name} {l.used}%"));
             var worst = limits.Max(l => l.used);
@@ -4326,7 +4377,7 @@ foreach ($p in $all) {
             var label = st.CalcSize(new GUIContent(full)).x <= r.width ? full : worst + "%";
             if (st.CalcSize(new GUIContent(label)).x > r.width) return;
             GUI.Label(r, new GUIContent(label, tip), st);
-            if (GUI.Button(r, new GUIContent("", tip), GUIStyle.none)) LiveAgent.RefreshInfo(true);
+            if (GUI.Button(r, new GUIContent("", tip), GUIStyle.none)) { LiveAgent.RefreshInfo(true); PopupWindow.Show(r, new UsageCard()); }
         }
 
         // ── what can go into the chat ──

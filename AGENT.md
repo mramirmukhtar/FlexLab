@@ -90,7 +90,7 @@ topic (read only the topic you need).
 
 ## FlexLab AI's own tools (MCP)
 - `tasks {tasks:[{text,status}]}`: your FIRST call on any request that is more than a question or one tiny edit — every thing asked, in their words (one bug or feature = one line; not your steps — reading, a Play check, notes), then ONE at a time:
-  in_progress → do it and check it → completed (the person sees "Finished: …") → the next. Send the whole list each time.
+  in_progress → do it and check it → completed (the person sees "Finished: …") → the next: `run {done:"<task>"}` does that when its rows pass.
   Never mark several completed at once at the end: each gets only its own checks as proof, so a batch shows "not checked". A task you
   can't check (a look, a sound) — still check what you can, then say in the answer what the person should look at.
 - While you work, keep the person in the picture like Claude Code does: a short line in the chat (1–2 sentences, their language) whenever

@@ -853,7 +853,26 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
                 bool gameClock = untilGame0 >= 0 && EditorApplication.isPlaying;   // a stepped wait counts game time
                 var el = gameClock ? Time.timeAsDouble - untilGame0 : EditorApplication.timeSinceStartup - waitStarted;
                 if (gameClock && EditorApplication.timeSinceStartup - waitStarted > u.Timeout) el = Math.Max(el, u.Timeout + 1e-3);   // a game that paused itself: real time ends it
-                if (u.Leaves != null) foreach (var lf in u.Leaves) lf.Read(global::Hot.World.T);
+                bool over = overEnd >= 0;
+                if (u.Leaves != null && !over) foreach (var lf in u.Leaves) lf.Read(global::Hot.World.T);
+                // the row fails at its timeout; in Play the wait watches on a little (to 3x, at most 30 s more) so the result
+                // tells the time it really needs, instead of a rerun to find it. The why block keeps the values at the timeout.
+                if (!ok && !over && el > u.Timeout && EditorApplication.isPlaying && u.Timeout > 0)
+                {
+                    global::Hot.Did($"until \"{u.What ?? "condition"}\" NOT reached");
+                    if (failWait == null) { failWait = u; failWhat = $"until \"{u.What ?? u.Text ?? "condition"}\" NOT reached in {u.Timeout:0.##} s"; failT = global::Hot.World.T; failF = global::Hot.World.F; }
+                    overEnd = Math.Min(u.Timeout * 3, u.Timeout + 30); return false;
+                }
+                if (over && (ok || el > overEnd || EditorApplication.timeSinceStartup - waitStarted > overEnd))
+                {
+                    var how0 = gameClock ? " of game time, stepped" : "";
+                    global::Hot.Ok = false; overEnd = -1;
+                    if (ok && failWait == u) failWhat += $"; it became true at {el:F2} s";
+                    global::Hot.Out.Add($"until: {u.What ?? "condition"} — NOT reached in {u.Timeout:0.##} s; " + (ok ? $"it became true at {el:F2} s{how0}" : $"still not true at {el:F1} s{how0}") +
+                        $" (FlexLab watched on to tell the time it needs; the check went on from there, {Time.frameCount - untilFrame0} frames)");
+                    waitToken = null; return true;
+                }
+                if (over) return false;
                 if (ok || el > u.Timeout)
                 {
                     global::Hot.Ok = ok;
@@ -879,7 +898,7 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
             }
             return true;
         }
-        static int untilFrame0;
+        static int untilFrame0; static double overEnd = -1;   // a failed Until watching on past its timeout, up to this many seconds
         static double untilGame0 = -1, fastSlowAt = -1, waitGame0; static bool fastPending; static int fastPendFrame;   // a fast Until's game-time start; a fast seconds wait goes back to 1x for its last second
         // real time spent in `yield return null` loops (a hand-made wait): over 10 s the result points at Hot.Until / Hot.Wait
         static double handS, nullAt = -1; static int handLine;
@@ -910,7 +929,7 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
                 var c = running.Current; waited = true;
                 if (c is global::Hot.UntilWait || c is global::Hot.StepWait || c is global::Hot.FilmWait)
                 {
-                    waitToken = c; waitStarted = EditorApplication.timeSinceStartup; untilFrame0 = Time.frameCount;
+                    waitToken = c; waitStarted = EditorApplication.timeSinceStartup; untilFrame0 = Time.frameCount; overEnd = -1;
                     waitWhat = c is global::Hot.UntilWait uw0 ? $"until \"{uw0.What ?? "condition"}\"" : c is global::Hot.StepWait sw0 ? $"Hot.Step({sw0.Frames})" : "a film";
                     if (c is global::Hot.StepWait sw) { pausedAtStep = EditorApplication.isPaused; stepsLeft = Time.frameCount + sw.Frames; EditorApplication.isPaused = false; }
                     if (c is global::Hot.UntilWait uw && Stepped(uw.Fast, uw.Timeout) && EditorApplication.isPlaying) { fastPending = true; fastPendFrame = Time.frameCount; waitGame0 = Time.timeAsDouble; }
@@ -2125,9 +2144,15 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
         public const string StatusFile = "Library/FlexLabLive/hot-status.txt";
         /// kind: OK — applied; RESTART — applied except the RESTART lines (needs a Play restart: RestartFile);
         /// ERROR — did not compile (the game keeps running the old code); then come errors and notes.
+        /// When an edit last applied to the running game, and when this Play began: a restart after such an edit isn't needed for the code.
+        internal static DateTime LiveAppliedAt, PlayEnteredAt;
+        [InitializeOnLoadMethod] static void NotePlay() => EditorApplication.playModeStateChanged += st => { if (st == PlayModeStateChange.EnteredPlayMode) PlayEnteredAt = DateTime.UtcNow; };
+        internal static bool EditLiveThisPlay => EditorApplication.isPlaying && LiveAppliedAt > PlayEnteredAt && !StatusText().Split('\n')[0].Contains(" RESTART");
+
         internal static void Report(string kind, string status, IEnumerable<string> lines)
         {
             lastHead = $"{DateTime.Now:HH:mm:ss} {kind} {status}";
+            if (kind == "OK" && EditorApplication.isPlaying) LiveAppliedAt = DateTime.UtcNow;
             lastLines = lines.ToList();
             WriteStatus();
         }

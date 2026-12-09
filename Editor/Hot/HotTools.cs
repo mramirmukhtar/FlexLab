@@ -659,7 +659,7 @@ public static partial class Hot
         if (Time.timeScale == 0) return "the game is paused (timeScale 0)";
         if (FlexLab.Live.AgentVideo.On) return "a video is being recorded";
         foreach (var n in new[] { "FishNet.Managing.NetworkManager, FishNet.Runtime", "Mirror.NetworkManager, Mirror", "Unity.Netcode.NetworkManager, Unity.Netcode.Runtime" })
-            if (System.Type.GetType(n) is System.Type nt && Object.FindFirstObjectByType(nt)) return "the game is networked (" + nt.FullName + "): other players run in real time";
+            if (System.Type.GetType(n) is System.Type nt && Object.FindFirstObjectByType(nt)) return "the game is networked (" + nt.FullName + "): its ticks and other players run in real time";
         // a live project script that reads real time would see the wait go by faster
         if (RealTimeReader() is string reader) return reader;
         double frameMs = World.RecentFrameMs();
@@ -668,7 +668,9 @@ public static partial class Hot
     }
     static string RealTimeReader()
     {
+        // unscaledTime / unscaledDeltaTime are real time under captureDeltaTime too (measured: 1.7 s of them in 19 s of stepped game time)
         var rx = new System.Text.RegularExpressions.Regex(@"WaitForSecondsRealtime|realtimeSinceStartup|unscaledTime|unscaledDeltaTime|Task\.Delay|dspTime|Stopwatch|DateTime\.(Utc)?Now");
+        var stamp = new System.Text.RegularExpressions.Regex(@"ToString\(|ToBinary\(|[Ss]eed|Debug\.Log|Log(Warning|Error)?\(");
         var types = new HashSet<System.Type>();
         foreach (var mb in Object.FindObjectsByType<MonoBehaviour>(FindObjectsSortMode.None))
             if (mb && mb.isActiveAndEnabled) types.Add(mb.GetType());
@@ -682,8 +684,11 @@ public static partial class Hot
                     var mb = (MonoBehaviour)Object.FindFirstObjectByType(t);
                     var ms = mb ? UnityEditor.MonoScript.FromMonoBehaviour(mb) : null;
                     var path = ms ? UnityEditor.AssetDatabase.GetAssetPath(ms) : null;
-                    if (!string.IsNullOrEmpty(path) && path.StartsWith("Assets/") && rx.Match(File.ReadAllText(path)) is var m && m.Success)
-                        hit = $"{System.IO.Path.GetFileName(path)} reads real time ({m.Value})";
+                    // a time stamp, a seed or a log line isn't timing
+                    if (!string.IsNullOrEmpty(path) && path.StartsWith("Assets/"))
+                        foreach (var line in File.ReadLines(path))
+                            if (rx.Match(line) is var m && m.Success && !stamp.IsMatch(line) && !line.TrimStart().StartsWith("//"))
+                            { hit = $"{System.IO.Path.GetFileName(path)} reads real time ({m.Value})"; break; }
                 }
                 catch { }
                 realReads[t] = hit;

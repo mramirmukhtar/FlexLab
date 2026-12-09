@@ -425,10 +425,33 @@ namespace FlexLab.Live
         // errors that the agent's next file usually fixes (a type or member it hasn't written yet): not worth an interruption
         static readonly System.Text.RegularExpressions.Regex notYet = new(@"error CS(0246|0234|0103|1061|0117):");
 
+        // the time line covers the whole call: what ran before the check (its turn, Play, saved scripts) and after it
+        static DateTime checkT0;
+        static void WholeTime(JObject res, DateTime callT0)
+        {
+            if (checkT0 < callT0 || !(res?["content"] is JArray c) || !(c.FirstOrDefault(x => (string)x["type"] == "text") is JObject first)) return;
+            var text = (string)first["text"];
+            var m = System.Text.RegularExpressions.Regex.Match(text, @"(?m)^(time: .*) = ([\d.]+) s$");
+            if (!m.Success || !double.TryParse(m.Groups[2].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var check)) return;
+            double before = (checkT0 - callT0).TotalSeconds, after = Math.Max(0, (DateTime.UtcNow - checkT0).TotalSeconds - check), whole = (DateTime.UtcNow - callT0).TotalSeconds;
+            if (before + after < 0.3) return;
+            var ci = System.Globalization.CultureInfo.InvariantCulture;
+            first["text"] = text.Substring(0, m.Index) + m.Groups[1].Value + string.Format(ci, " · before the check {0:0.0} (turn, Play, saved scripts) · after {1:0.0} = {2:0.0} s", before, after, whole) + text.Substring(m.Index + m.Length);
+        }
+
+        // runs that answered "still running" (past LateAfter), by caller: the caller's next run gives the outcome
+        static readonly ConcurrentDictionary<string, (Task<JObject> task, DateTime at)> late = new();
+        internal static double LateTest;   // self-tests: a short answer time
+        static double LateAfter => LateTest > 0 ? LateTest : 50;
+        static string StillRunning(DateTime at) =>
+            $"Still running after {(DateTime.UtcNow - at).TotalSeconds + LateAfter:0} s ({AgentTraffic.Describe()}) — the run goes on in Unity. Call run {{}} (no arguments) " +
+            $"for its outcome: it waits up to {LateAfter:0} s more. Meanwhile read or edit files; any other run waits for this one.";
+
         // tool calls being answered now: no background compile starts during one (a run compiles what it needs itself)
         static int calls;
         static async Task<JToken> Counted(string name, JObject a)
         {
+            var callT0 = DateTime.UtcNow;
             System.Threading.Interlocked.Increment(ref calls);
             try
             {
@@ -447,11 +470,33 @@ namespace FlexLab.Live
                 string note = null;
                 if (name == "run")
                 {
+                    // a run that answered "still running": this call waits for it and gives its outcome
+                    var lkey = PlayKey(request.Value.c);
+                    if (late.TryGetValue(lkey, out var prev))
+                    {
+                        if (await Task.WhenAny(prev.task, Task.Delay(TimeSpan.FromSeconds(LateAfter))) != prev.task) return Text(StillRunning(prev.at), false);
+                        late.TryRemove(lkey, out _);
+                        bool bare = string.IsNullOrWhiteSpace((string)a["code"]) && a["play"] == null && a["recheck"] == null;
+                        return AgentCompile.WithNote(await prev.task, $"the run of {prev.at.ToLocalTime():HH:mm:ss} that answered \"still running\" finished — its outcome:" +
+                            (bare ? "" : " (this call was not run: send it again)"));
+                    }
                     var (patched, error, said) = await Main(() => Patch(a));   // SessionState: main thread only
                     if (error != null) return Text(error, true);
                     a = patched; note = said;
                 }
-                var res = await Call(name, a);
+                checkT0 = DateTime.MinValue;
+                var work = Call(name, a);
+                // past ~50 s a run answers before the client cuts the call (60 s in Claude Desktop, Cursor and HTTP MCP clients); the check
+                // goes on, and the caller's next run gets its outcome. A call carried over a script reload is answered after the reload.
+                if (name == "run" && request.Value.c is HttpListenerContext lc && await Task.WhenAny(work, Task.Delay(TimeSpan.FromSeconds(LateAfter))) != work && open.ContainsKey(lc))
+                {
+                    var at = DateTime.UtcNow; var said0 = note;
+                    late[PlayKey(lc)] = (work.ContinueWith(t => (JObject)AgentCompile.WithNote(t.Result, said0)), at);
+                    if (turn) { turn = false; _ = work.ContinueWith(_ => Main(() => { AgentTurns.End(); return true; })); }
+                    return Text(StillRunning(at), false);
+                }
+                var res = await work;
+                if (name == "run") WholeTime(res, callT0);
                 return note != null ? AgentCompile.WithNote(res, note) : res;
                 }
                 finally { if (turn) await Main(() => { AgentTurns.End(); return true; }); }
@@ -773,8 +818,12 @@ namespace FlexLab.Live
                         await Answer(c, new JObject { ["decision"] = "block", ["reason"] = "FlexLab AI is still answering in Unity after 20 minutes. Send this again when it's done there, or stop it there." }.ToString(Newtonsoft.Json.Formatting.None));
                         return;
                     }
-                    string more = null;
+                    string more = null, around = null;
                     try { more = await MainOr(() => LiveAgent.Meanwhile(session), null); } catch { }
+                    // the project's types and objects the message names or describes, with file:line — fewer searches before the first edit
+                    try { around = await MainOr(() => ProjectFacts.Around((string)ev["prompt"]), null); } catch { }
+                    if (string.IsNullOrWhiteSpace(around) || around.StartsWith("(facts around")) around = null;
+                    more = more == null ? around : around == null ? more : more + "\n\n" + around;
                     await Answer(c, more == null ? "{}" : Context(more));
                 }
                 finally { _ = Main(() => { LiveAgent.DoneWaiting(session); return 0; }).ContinueWith(t => { var _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted); }
@@ -1158,6 +1207,7 @@ namespace FlexLab.Live
                         ["file"] = new JObject { ["type"] = "string", ["description"] = "or a path to a file with these lines" },
                         ["fresh"] = new JObject { ["type"] = "boolean", ["description"] = "put the scene back to the savepoint (Hot.Save) before running; the first fresh run takes the savepoint. Default: on for a check with Hot.Expect in Play, off otherwise" },
                         ["name"] = new JObject { ["type"] = "string", ["description"] = "keep this check under a name, so `run {recheck:true}` can rerun it; once it fully passes in Play it is saved to FlexLabChecks/<name>.check for later Plays and teammates" },
+                        ["done"] = new JObject { ["type"] = "string", ["description"] = "FlexLab AI: the task (its text in `tasks`) this check proves — marked completed when all its rows pass, the next one goes in progress; no `tasks` call needed" },
                         ["stage"] = new JObject { ["type"] = "string", ["description"] = "save `code` as a stage — a named state checks start from (`yield return Hot.Stage(\"name\");`): run fresh; saved when it ends OK with a Hot.Require that held. Its first // line describes the state" },
                         ["patch"] = new JObject { ["type"] = "array", ["items"] = new JObject { ["type"] = "object", ["properties"] = new JObject { ["old"] = new JObject { ["type"] = "string" }, ["new"] = new JObject { ["type"] = "string" } } },
                             ["description"] = "instead of code: [{old, new}] exact text replacements applied to the last run's code (or to the check kept as `name`), then it runs — fix a small error without sending the whole check again; `old` must be found once" },
@@ -1409,7 +1459,13 @@ namespace FlexLab.Live
             var sharedWith = await Main(() => AgentPlay.OthersIn(playKey));
             if (restart && sharedWith != null) note = (note == null ? "" : note + "\n") + $"Play was not restarted: {sharedWith} uses it now — this check ran in the running game.";
             else if (restart && c0 != null && await Main(() => EditorApplication.isPlaying))
+            {
+                // a restart right after an edit that already applied to the running game: ~10 s for nothing the code needed — said, once per call
+                if (await Main(() => HotReload.EditLiveThisPlay))
+                    note = (note == null ? "" : note + "\n") + "Play was restarted as asked, but the last code edit had already applied to the running game: a check alone runs the new code, " +
+                        "and a check with Hot.Expect rows starts from the savepoint (fresh) — no restart needed for either. Restart only for start-up code (Awake/Start, scene load) or a full clean game.";
                 return await await Main(() => AgentPlay.StartRun(a, c0, id0, note, state: "restart"));
+            }
             // play:true outside Play: into Play, the check, out again (over the script reload entering Play brings)
             if ((bool?)a["play"] == true && c0 != null && !await Main(() => EditorApplication.isPlayingOrWillChangePlaymode))
                 return await await Main(() => AgentPlay.StartRun(a, c0, id0, note));
@@ -1456,6 +1512,14 @@ namespace FlexLab.Live
                     if (back != null) res = AgentCompile.WithNote(res, $"{shared} uses this Play too: after this fresh check the game was put back as it was before it ({back}). Script fields (health, ammo, timers) aren't put back.");
                 }
                 if ((DateTime.UtcNow - undoFrom).TotalSeconds < 10) await Main(() => { Undo.CollapseUndoOperations(undoGroup); return true; }); if (scope != null) busy = await Main(() => RequestChanges.EndRun(scope)); if (outside) LastOutsideCheck = DateTime.UtcNow; }
+            // run {done:"task"}: a check whose rows all pass closes its task in the plan (no separate `tasks` call)
+            if ((string)a["done"] is string doneTask && !outside && chatId != null && res?["content"] is JArray rc && rc.FirstOrDefault(x => (string)x["type"] == "text") is JObject rt)
+            {
+                var txt = (string)rt["text"]; var rows = System.Text.RegularExpressions.Regex.Match(txt, @"Checks: (\d+)/(\d+) pass");
+                bool pass = rows.Success && rows.Groups[1].Value == rows.Groups[2].Value && rows.Groups[2].Value != "0" && !txt.Split('\n')[0].Contains(" ERROR") && (bool?)res["isError"] != true;
+                var said = pass ? await Main(() => LiveAgent.MarkDone(chatId, doneTask)) : $"task “{doneTask}” not marked: " + (rows.Success ? "not every row passed" : "no Hot.Expect rows ran");
+                if (said != null) rt["text"] = txt.TrimEnd() + "\n" + said;
+            }
             return busy == null ? res : AgentCompile.WithNote(res, busy);
             } finally { turn.Dispose(); }
         }
@@ -1519,7 +1583,7 @@ namespace FlexLab.Live
         static async Task<JObject> CheckNow(string code, bool fresh, string checkName, string stage = null)
         {
             // code just saved is applied first; a new outcome of that edit that isn't OK comes on top
-            var t0 = DateTime.UtcNow;
+            var t0 = DateTime.UtcNow; checkT0 = t0;
             var status = await Settle(30);
             var applyS = (DateTime.UtcNow - t0).TotalSeconds;
             var stamp = Stamp();
