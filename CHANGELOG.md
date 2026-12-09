@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.102 — 2026-12-09
+- The FlexLab MCP window lists the Scene's pins, paths and areas with the other attachments, and the list updates as they are placed. They always went with the copied message, but the window didn't show them. The × on a mark removes it from the Scene.
+
 ## 0.6.101 — 2026-12-09
 - A message typed in the Claude app now shows in the FlexLab AI chat. The Claude app puts its own reminder block before the person's words, and FlexLab skipped the whole message as Claude Code's own text. Now it reads past the reminder.
 - The pictures attached in FlexLab AI go in the message itself, before its text. The conversation opened in the Claude app shows them on the message, and the model sees them right away instead of reading each file. Other attachments (documents, scene objects, pins) stay in the context. Pictures over 3.5 MB, or of kinds the model doesn't take (TGA, BMP), are still read from the file.

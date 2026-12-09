@@ -41,8 +41,8 @@ namespace FlexLab.Live
             return w;
         }
 
-        void OnEnable() => EditorApplication.update += Tick;
-        void OnDisable() { EditorApplication.update -= Tick; ClearThumbs(); }
+        void OnEnable() { EditorApplication.update += Tick; ScenePins.Changed += Repaint; }   // a pin or sketch placed in the Scene shows in the list at once
+        void OnDisable() { EditorApplication.update -= Tick; ScenePins.Changed -= Repaint; ClearThumbs(); }
         void Tick() => OutsideTasks.Poll(Repaint);
 
         // ── the connected agent's task list (OutsideTasks): the most recently active session, or the one picked from the head ──
@@ -134,7 +134,10 @@ namespace FlexLab.Live
             const float chipH = 30, bar = 40;
             float below = pad + (said ? 20 : 0), room = H - top - below;
             var ts = new GUIStyle(FlexUI.sInput) { fontSize = 13, wordWrap = true };
-            float chipsH = items.Count == 0 ? 0 : Mathf.Min(items.Count, 3.5f) * chipH + 4;
+            // the Scene's pins and sketches go with the message too (DoCopy): listed under the other attachments
+            var marks = ScenePins.Marks.ToList();
+            int rows = items.Count + marks.Count;
+            float chipsH = rows == 0 ? 0 : Mathf.Min(rows, 3.5f) * chipH + 4;
             float textH = Mathf.Clamp(ts.CalcHeight(new GUIContent(text.Length > 0 ? text : "x\nx"), w - 24) + 6, 44, Mathf.Max(44, Mathf.Min(room * 0.6f, room - chipsH - bar - 16)));
             float boxH = Mathf.Min(room, 8 + chipsH + textH + bar);
             var box = new Rect(x, H - below - boxH, w, boxH);
@@ -165,10 +168,10 @@ namespace FlexLab.Live
 
             // attachments on top, the message under them, + and Copy at the bottom
             float iy = box.y + 8;
-            if (items.Count > 0)
+            if (rows > 0)
             {
                 var ca = new Rect(box.x + 6, iy, box.width - 12, chipsH - 4);
-                var cv = new Rect(0, 0, ca.width - (items.Count * chipH > ca.height ? 14 : 0), items.Count * chipH);
+                var cv = new Rect(0, 0, ca.width - (rows * chipH > ca.height ? 14 : 0), rows * chipH);
                 scroll = GUI.BeginScrollView(ca, scroll, cv, false, false, GUIStyle.none, GUI.skin.verticalScrollbar);
                 for (int i = 0; i < items.Count; i++)
                 {
@@ -184,12 +187,26 @@ namespace FlexLab.Live
                     GUI.Label(new Rect(ir.x + 30, ir.y, nw, ir.height), new GUIContent(FlexUI.Fit(name, FlexUI.sSideSub, nw), LiveAgent.AttachInfo(it)), new GUIStyle(FlexUI.sSideSub) { alignment = TextAnchor.MiddleLeft, normal = { textColor = FlexUI.text } });
                     if (FlexUI.IconButton(new Rect(ir.xMax - 25, ir.y + 1, 24, 24), FlexUI.IconClose, "Remove")) { items.RemoveAt(i); GUIUtility.ExitGUI(); }
                 }
+                for (int j = 0; j < marks.Count; j++)
+                {
+                    var m = marks[j];
+                    var ir = new Rect(0, (items.Count + j) * chipH, cv.width, chipH - 4);
+                    FlexUI.Box(ir, FlexUI.Over(ir) ? FlexUI.sel : FlexUI.bubble, 8);
+                    FlexUI.IconPin(new Rect(ir.x + 4, ir.y + 3, 20, 20), ScenePins.Tint(m));
+                    float nw = ir.width - 30 - 28;
+                    var nm = ScenePins.Name(m);
+                    var name = char.ToUpper(nm[0]) + nm.Substring(1) + "  ·  " + (m.sketch ? m.area ? "area" : "path" : "pin") + " in the Scene";
+                    var r0 = ScenePins.Ref(m);
+                    GUI.Label(new Rect(ir.x + 30, ir.y, nw, ir.height), new GUIContent(FlexUI.Fit(name, FlexUI.sSideSub, nw), ScenePins.Info(r0)),
+                        new GUIStyle(FlexUI.sSideSub) { alignment = TextAnchor.MiddleLeft, normal = { textColor = FlexUI.text } });
+                    if (FlexUI.IconButton(new Rect(ir.xMax - 25, ir.y + 1, 24, 24), FlexUI.IconClose, "Remove from the Scene")) { ScenePins.Remove(m); GUIUtility.ExitGUI(); }
+                }
                 GUI.EndScrollView();
                 iy += chipsH;
             }
             var ta = new Rect(box.x + 12, iy, box.width - 24, Mathf.Max(20, box.yMax - bar - iy));
             if (text.Length == 0)
-                GUI.Label(ta, items.Count == 0 ? "What should your agent do?" : "What should it do with this?",
+                GUI.Label(ta, rows == 0 ? "What should your agent do?" : "What should it do with this?",
                     new GUIStyle(FlexUI.sHint) { fontSize = 13, wordWrap = true });
             GUI.SetNextControlName("sendText");
             text = EditorGUI.TextArea(ta, text, ts);
