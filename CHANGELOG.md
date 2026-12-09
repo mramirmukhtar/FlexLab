@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.89 — 2026-12-09
+- The limits card opens just above the message box and as wide as it, lined up with the chat, instead of over the box.
+
 ## 0.6.88 — 2026-12-09
 - Every menu in FlexLab AI's window (model, effort, mode, +, the chat's and a picture's menus, context, language, the limits card) is drawn in the window: rounded corners, the dark card background, the chat's font. Checks are orange, and "Recommended" is an orange tag.
 - More colour in the chat, kept quiet: `code` in the text is warm orange, list bullets and numbers are orange, quote bars are orange.
