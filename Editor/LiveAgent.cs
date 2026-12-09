@@ -164,8 +164,6 @@ namespace FlexLab.Live
             }
             set => EditorPrefs.SetString("FlexLab.Live.AgentAccess", value);
         }
-        /// Big new mechanics are split into parts that helper agents build at the same time — faster, costs more tokens.
-        public static bool BigHelpers { get => EditorPrefs.GetBool("FlexLab.Live.BigHelpers", false); set => EditorPrefs.SetBool("FlexLab.Live.BigHelpers", value); }
 
         // Each chat has its own Claude Code process, and several chats can work at once. The process stays while the chat is in use:
         // the next request and anything written while it works go straight into it (stream-json on its input), with no restart.
@@ -1124,20 +1122,6 @@ namespace FlexLab.Live
             if (RulesFile() is string rules)
             {
                 args.Add("--append-system-prompt-file"); args.Add(rules);
-                // helpers for parallel parts start fresh: a FlexLab helper reads the same rules first (they aren't in CLAUDE.md)
-                args.Add("--agents"); args.Add(Cfg("agents", new JObject
-                {
-                    ["flexlab-helper"] = new JObject
-                    {
-                        ["description"] = "A FlexLab AI helper for one independent part of a bigger task (its own files, a scene part, an asset) in this Unity project, worked on at the same time as other parts.",
-                        ["prompt"] = $"You help FlexLab AI with one part of a task in this Unity project, at the same time as other helpers. First read the FlexLab rules: {rules} (and the project's CLAUDE.md/AGENTS.md if the part needs them). " +
-                            "If the task names a contract (Library/FlexLabLive/agent/plan.md), follow its public API exactly — the other parts are written against it. " +
-                            "Don't run checks in the game: save your part and make it compile (mcp__flexlab__run with no code shows its errors) — the main agent checks everything together. " +
-                            "Other helpers work on the other parts at the same time: change only the files of your part; if your part needs a change in someone else's file, " +
-                            "don't make it — say so in your report. A file another FlexLab AI chat is changing is refused by FlexLab: leave it and report. " +
-                            "Changes in the scene/assets and quick checks go through mcp__flexlab__run (checks wait their turn). Finish with what you changed and how you checked it, in a few lines.",
-                    },
-                }.ToString(Newtonsoft.Json.Formatting.None)));
             }
             if (Array.IndexOf(Efforts, Effort) >= 0) { args.Add("--effort"); args.Add(Effort); }
             if (setup.EndsWith("|suggest")) args.Add("--prompt-suggestions");   // after each turn: a guess at the next request, for the input (AgentSuggest)
@@ -1265,11 +1249,6 @@ namespace FlexLab.Live
             var facts = ProjectFacts.Describe();
             var around = ProjectFacts.Around(text) + AgentContext.For(chat?.id);   // per request: never part of the facts diffed between requests
             var request = RequestChanges.TakeNote(chat?.id) + StillOpen(chat) + Speak(text) + "Request: " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : SkillAsk(text) is var ask && ask != text ? ask : "the person's message above.") +
-                (BigHelpers ? "\n(If this is a big new mechanic or system of several files, or several separate parts, do it in parallel: after reading the rules, " +
-                    "write the contract to Library/FlexLabLive/agent/plan.md — the files, each class's public members and who " +
-                    "calls what, how it attaches to the scene, the requirements each part must meet. In ONE message start one flexlab-helper per part but one " +
-                    "(each writes only its part from the contract), do the remaining part yourself and write the one check of all requirements while they work; " +
-                    "when they report, read their files once, fix the seams, run the check.)" : "") +
                 (files.Count == 0 ? "" : "\n\nAttached (files: look with Read; pictures are screenshots or references; scene objects are what the person selected in Unity):\n" +
                     string.Join("\n", files.Select(f => "- " + AttachInfo(f))));
             bool resumed = chat != null && !string.IsNullOrEmpty(chat.session) && chat.facts != null;
@@ -4999,7 +4978,6 @@ foreach ($p in $all) {
             m.AddSeparator(""); m.AddHeader("Effort");
             for (int i = 0; i < LiveAgent.Efforts.Length; i++) { var v = LiveAgent.Efforts[i]; m.AddItem(new GUIContent(LiveAgent.EffortTitles[i]), LiveAgent.Effort == v, () => LiveAgent.Effort = v); }
             m.AddSeparator("");
-            m.AddItem(new GUIContent("Helpers for big tasks"), LiveAgent.BigHelpers, () => LiveAgent.BigHelpers = !LiveAgent.BigHelpers);
             m.AddItem(new GUIContent("Suggest next step"), AgentSuggest.On, () => AgentSuggest.On = !AgentSuggest.On);
             var older = LiveAgent.OlderModels();
             if (older.Count > 0) m.AddSeparator("");
