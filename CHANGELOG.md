@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.97 — 2026-12-09
+- "Suggest next step" is always on, and its switch is gone from the model menu. The grey guess still shows only when it fits: after a turn, in an empty input, with no question waiting.
+
 ## 0.6.96 — 2026-12-09
 - Removed "Helpers for big tasks" (the model menu switch, the helper agent and its paragraph in requests). It sped up only the file writing, a small part of a run, and added a plan, extra rule reads and seam fixes. Agents rarely used it, and no run measured a gain. Independent tasks still run in parallel as sub-chats.
 

@@ -14,15 +14,12 @@ namespace FlexLab.Live
     /// The guess is Claude Code's own (`--prompt-suggestions`: a `prompt_suggestion` line after the turn's result). Claude Code
     /// makes it with the chat's model reading the conversation once more (mostly from its cache), after the answer is out, so the
     /// chat never waits for it; a new request cancels one still being made. Its cost is the session's total right after it
-    /// (`get_usage`) less the total at the turn's result. Per chat; off in the model menu.
+    /// (`get_usage`) less the total at the turn's result. Per chat; always on.
     public static class AgentSuggest
     {
-        const string Key = "FlexLab.Live.AgentSuggest", StateKey = "FlexLab.Live.AgentSuggestState", CostId = "flexlab-suggest-cost";
-        public static bool On
-        {
-            get => EditorPrefs.GetBool(Key, true);
-            set { EditorPrefs.SetBool(Key, value); if (!value) { State.Clear(); Save(); } }   // off: no process asks for one again (its setup changes)
-        }
+        const string StateKey = "FlexLab.Live.AgentSuggestState", CostId = "flexlab-suggest-cost";
+        /// Always on, no switch: the guess shows only when it fits (after a turn, in an empty input, no question waiting)
+        public static bool On => true;
 
         /// Goes into a chat process's command line: on, and this Claude Code knows the option (an older one would refuse to start).
         public static bool Flag => On && Supported();

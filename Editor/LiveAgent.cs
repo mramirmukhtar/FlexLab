@@ -4977,8 +4977,6 @@ foreach ($p in $all) {
             foreach (var v in LiveAgent.Models) m.AddItem(new GUIContent(LiveAgent.ModelTitle(v)), LiveAgent.Model == v, () => LiveAgent.Model = v);
             m.AddSeparator(""); m.AddHeader("Effort");
             for (int i = 0; i < LiveAgent.Efforts.Length; i++) { var v = LiveAgent.Efforts[i]; m.AddItem(new GUIContent(LiveAgent.EffortTitles[i]), LiveAgent.Effort == v, () => LiveAgent.Effort = v); }
-            m.AddSeparator("");
-            m.AddItem(new GUIContent("Suggest next step"), AgentSuggest.On, () => AgentSuggest.On = !AgentSuggest.On);
             var older = LiveAgent.OlderModels();
             if (older.Count > 0) m.AddSeparator("");
             if (older.Count > 0) m.AddHeader("More models");
