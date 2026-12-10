@@ -11,6 +11,8 @@ namespace FlexLab.Live
     /// old code, and the prompt comes back once at its next `run` (or the person's next edit that needs a restart).
     /// The countdown is a static editor timer (not the window's Update): it runs out with Unity unfocused, behind a maximized view
     /// or with the window gone; the window only shows it. A utility window: above the main window in every layout, never modal.
+    /// Only in a Play the person started: in the Play an agent started for its checks nobody is playing, and its next `run`
+    /// restarts Play by itself before the check (AgentMcp), so there is no window.
     [InitializeOnLoad]
     public class RestartPrompt : EditorWindow
     {
@@ -61,7 +63,7 @@ namespace FlexLab.Live
             var first = text.Split('\n')[0];
             if (first == lastStatus) return;
             lastStatus = first;
-            if (first.Contains(" RESTART ") && !first.Contains("postponed")) Ask(Reason(text));
+            if (first.Contains(" RESTART ") && !first.Contains("postponed") && !AgentsPlay) Ask(Reason(text));
         }
 
         // the first RESTART line of the status, short: "Start() of HUD changed — objects already in the game ran the old one"
@@ -75,7 +77,7 @@ namespace FlexLab.Live
         public static void Ask(string reason)
         {
             if (!EditorApplication.isPlaying) return;
-            if (Application.isBatchMode) { RestartNow(); return; }   // no one to ask (tests, CI): restart without a window on someone's screen
+            if (Application.isBatchMode || AgentsPlay) { RestartNow(); return; }   // no one to ask (tests, CI, an agent's own Play): restart without a window
             why = reason ?? "";
             var i = why.IndexOf(" changed — ");
             what = i > 0 ? why.Substring(0, i) : "code (" + why.TrimEnd('.') + ")";
@@ -83,6 +85,9 @@ namespace FlexLab.Live
             Hot.HotReload.Wake();   // without focus the editor would barely tick (App Nap, throttling): the countdown must still run out
             Show();
         }
+
+        /// Play an agent entered for its checks (FlexLab leaves it when the agent's request ends), not one the person is playing.
+        static bool AgentsPlay => SessionState.GetBool(AgentPlay.AgentPlayKey, false);
 
         static void Show()
         {

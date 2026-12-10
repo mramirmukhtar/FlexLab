@@ -1,5 +1,8 @@
 # What's new in FlexLab
 
+## 0.6.105 — 2026-12-10
+- The "New code needs a restart" window no longer comes up in a Play the agent started for its checks. Nobody plays there, and the agent's next check restarts Play by itself. In a Play you started yourself it still asks.
+
 ## 0.6.104 — 2026-12-10
 - `Hot.Shot(name, target)` is one picture of the thing itself, framed close from its open side, not a 2×2 sheet; its result line says whether the game camera sees it (how much of the view, or what hides it). It frames the meshes the game camera draws: particles, trails, lines, shadow-only parts and trigger zones no longer pull the camera hundreds of metres away so the thing is a dot. `Hot.Shot(name, cam: c)` now really shows that camera's view.
 - A sound changed on disk during Play is reloaded with the game's sources that play it stopped first and resumed after, from where they were: Unity's audio thread no longer plays a clip while it is being replaced.
