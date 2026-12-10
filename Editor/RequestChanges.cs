@@ -190,7 +190,7 @@ namespace FlexLab.Live
                 AgentContext.AgentActs++;   // what this run changes is the agent's, not the person's
                 return new RunScope { req = req, chat = chat, at = DateTime.UtcNow, before = Autosave.Checkpoint(RunRef, "before a FlexLab AI step", scenes: false), scenes = scenes ? SceneTexts() : null, scenesPre = scenes ? ScenesBefore() : null };
             }
-            catch (Exception e) { Debug.LogWarning("[flexlab] request changes: " + e.Message); return null; }
+            catch (Exception e) { FlexLog.LogWarning("[flexlab] request changes: " + e.Message); return null; }
         }
 
         /// Files on disk only, without counting what changes meanwhile as the agent's (the person may work too): an outside agent's
@@ -199,7 +199,7 @@ namespace FlexLab.Live
         {
             if (req == 0) return null;
             try { Open(req, chat, title); return new RunScope { req = req, chat = chat, at = at ?? DateTime.UtcNow, acts = false, before = before ?? Autosave.Checkpoint(RunRef, "before an outside agent's step", scenes: false) }; }
-            catch (Exception e) { Debug.LogWarning("[flexlab] request changes: " + e.Message); return null; }
+            catch (Exception e) { FlexLog.LogWarning("[flexlab] request changes: " + e.Message); return null; }
         }
 
         /// After the call: what it changed — files on disk (snapshot against snapshot) and the open scenes in memory.
@@ -236,7 +236,7 @@ namespace FlexLab.Live
                         "Don't change those objects now and don't wait or poll: do the other parts of your task, write down the exact change you will make to them, " +
                         "then end your turn saying what is left. FlexLab continues you automatically when that chat finishes.";
                     LiveAgent.WaitFor(s.chat, holder, theirs[0].name);
-                    Debug.Log($"[live] FlexLab AI scene objects {string.Join(", ", theirs.Select(t => t.name))}: chat {s.chat} refused (another chat holds them)" + (undo ? ", its scene changes undone" : ""));
+                    FlexLog.Log($"[live] FlexLab AI scene objects {string.Join(", ", theirs.Select(t => t.name))}: chat {s.chat} refused (another chat holds them)" + (undo ? ", its scene changes undone" : ""));
                     if (undo) { scenesAfter = SceneTexts(); mine.Clear(); }
                 }
                 foreach (var m in mine) AgentMcp.ClaimObject(m.key, m.name, s.chat);
@@ -264,7 +264,7 @@ namespace FlexLab.Live
                     lock (gate) touched[rel] = (s.req, DateTime.UtcNow);
                 }
             }
-            catch (Exception e) { Debug.LogWarning("[flexlab] request changes: " + e.Message); }
+            catch (Exception e) { FlexLog.LogWarning("[flexlab] request changes: " + e.Message); }
             return busy;
         }
 

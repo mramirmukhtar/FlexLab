@@ -26,7 +26,7 @@ namespace FlexLab.Live.Hot
                 Write(src, jump);
                 return true;
             }
-            catch (Exception e) { LastError = e.Message; Debug.LogWarning($"[hot] could not swap {from.DeclaringType?.Name}.{from.Name}: {e.Message}"); return false; }
+            catch (Exception e) { LastError = e.Message; FlexLog.LogWarning($"[hot] could not swap {from.DeclaringType?.Name}.{from.Name}: {e.Message}"); return false; }
         }
 
         /// A swap that can be undone: undo restores the original bytes (for temporary swaps, e.g. the cursor in checks).
@@ -43,10 +43,10 @@ namespace FlexLab.Live.Hot
                 var orig = new byte[jump.Length];
                 Marshal.Copy(src, orig, 0, orig.Length);
                 Write(src, jump);
-                undo = () => { try { Write(src, orig); } catch (Exception e) { Debug.LogWarning("[hot] could not restore " + from.Name + ": " + e.Message); } };
+                undo = () => { try { Write(src, orig); } catch (Exception e) { FlexLog.LogWarning("[hot] could not restore " + from.Name + ": " + e.Message); } };
                 return true;
             }
-            catch (Exception e) { LastError = e.Message; Debug.LogWarning($"[hot] could not swap {from.DeclaringType?.Name}.{from.Name}: {e.Message}"); return false; }
+            catch (Exception e) { LastError = e.Message; FlexLog.LogWarning($"[hot] could not swap {from.DeclaringType?.Name}.{from.Name}: {e.Message}"); return false; }
         }
 
         static bool Arm64 => RuntimeInformation.ProcessArchitecture == Architecture.Arm64;

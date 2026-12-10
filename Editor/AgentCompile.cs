@@ -258,7 +258,7 @@ namespace FlexLab.Live
             var json = new JObject { ["jsonrpc"] = "2.0", ["id"] = id != null ? JToken.Parse(id) : null, ["result"] = result }.ToString(Newtonsoft.Json.Formatting.None);
             var body = Encoding.UTF8.GetBytes(json);
             var head = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
-            try { AgentPlay.Carried.Write(fd, head.Concat(body).ToArray()); } catch (Exception e) { Debug.LogWarning("[live] FlexLab AI run: could not answer after the script reload: " + e.Message); }
+            try { AgentPlay.Carried.Write(fd, head.Concat(body).ToArray()); } catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI run: could not answer after the script reload: " + e.Message); }
         }
 
         /// Right before scripts reload (AgentMcp calls it before closing its server): keep the waiting request's socket.
@@ -272,7 +272,7 @@ namespace FlexLab.Live
             if (live != null && liveCtx != null)
             {
                 long fd = -1;
-                try { fd = AgentPlay.Carried.Take(liveCtx); } catch (Exception e) { Debug.LogWarning("[live] FlexLab AI run: the request can't wait over the script reload: " + e.Message); }
+                try { fd = AgentPlay.Carried.Take(liveCtx); } catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI run: the request can't wait over the script reload: " + e.Message); }
                 if (fd >= 0) op["fd"] = fd;
                 else
                 {

@@ -20,7 +20,7 @@ namespace FlexLab.Live
         {
             lock (gate)
                 try { Directory.CreateDirectory(Path.GetDirectoryName(file)); File.AppendAllText(file, ev.ToString(Newtonsoft.Json.Formatting.None) + "\n"); }
-                catch (Exception e) { Debug.LogWarning("[flexlab] hook queue: " + e.Message); }
+                catch (Exception e) { FlexLog.LogWarning("[flexlab] hook queue: " + e.Message); }
         }
 
         static double nextLook;
@@ -56,7 +56,7 @@ namespace FlexLab.Live
                     }
                     else RequestChanges.AfterTool(session, AgentMcp.WrittenFiles(ev));
                 }
-                catch (Exception e) { Debug.LogWarning("[flexlab] request changes: " + e.Message); }
+                catch (Exception e) { FlexLog.LogWarning("[flexlab] request changes: " + e.Message); }
         }
     }
 }

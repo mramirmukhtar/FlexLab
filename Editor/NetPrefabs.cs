@@ -80,12 +80,12 @@ namespace FlexLab.Live
                 if (!HotKeep.TemplateReady((string)x["json"], out var missing)) { pendingAt = EditorApplication.timeSinceStartup + 0.5; return; }
                 var lost = new List<string>();
                 var go = HotKeep.BuildTemplate((string)x["json"], lost);
-                if (go == null) { Debug.LogWarning("[live] could not build network prefab " + name); continue; }
+                if (go == null) { FlexLog.LogWarning("[live] could not build network prefab " + name); continue; }
                 go.name = name;
                 var err = (string)Call("Register", go, name);
-                if (err != null) { Debug.LogWarning("[live] network prefab " + name + ": " + err); pendingAt = EditorApplication.timeSinceStartup + 1; return; }
+                if (err != null) { FlexLog.LogWarning("[live] network prefab " + name + ": " + err); pendingAt = EditorApplication.timeSinceStartup + 1; return; }
                 registered.Add(name);
-                foreach (var l in lost) Debug.LogWarning("[live] prefab " + name + ": could not carry over " + l);
+                foreach (var l in lost) FlexLog.LogWarning("[live] prefab " + name + ": could not carry over " + l);
                 LiveSession.Note("network prefab \"" + name + "\" is ready");
                 if (LiveSession.Active && !LiveSession.IsHost) LiveSession.Net.Send(new JObject { ["op"] = "net.prefab.ok", ["name"] = name });
             }

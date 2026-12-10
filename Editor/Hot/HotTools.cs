@@ -41,7 +41,7 @@ public static partial class Hot
         // Unity without graphics (-nographics): rendering a camera crashes the editor — don't capture.
         if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
             return "screenshot unavailable: Unity is running without graphics (-nographics) — check with numbers instead (positions, values)";
-        if (ui && !Application.isBatchMode)
+        if (ui && !cam && !Application.isBatchMode)   // a camera named: that camera's view (no UI)
         {
             if (File.Exists(path)) File.Delete(path);
             ScreenCapture.CaptureScreenshot(path);   // written at the end of the frame — the check waits for the file
@@ -63,18 +63,19 @@ public static partial class Hot
         return path;
     }
 
-    /// A short "film" of the game as ONE image: `frames` camera shots over `seconds`, in a grid (left→right, top→bottom) — to see
-    /// movement, a jump, an animation at a glance instead of many screenshots: yield return Hot.Film("jump", 2);
-    /// The result gets a line "film jump: … → <path>" (open the .png). Camera only, no UI. In Play.
-    /// A target seen from where it can be seen, without moving the player: an object (its renderers and colliders), a point or bounds,
-    /// one image (2×2) of this very moment, its path in the result as `shot:`. The views come from the open side: nothing between
-    /// them and the target, and for a thing lying on a surface (a bullet hole, a sign, a decal) from in front of that surface — never
-    /// from inside a wall or a hull. Tiles: the game camera when it sees the target (else a wide view from the open side), straight
-    /// on close, at an angle, and a wider view for where it is. Hot.ShotOf(portal, "portal"); Hot.ShotOf(new Vector3(0, 1, 30), "spot", size: 6);
+    /// The thing itself, not the player's view: an object, a point or bounds, framed close from its open side without moving the player;
+    /// one picture of this very moment, its path in the result as `shot:`. Nothing between the camera and it; a thing lying on a surface
+    /// (a bullet hole, a sign, a decal) from in front of that surface — never from inside a wall or a hull. An object is framed by the
+    /// meshes the game camera draws (not its particles, trails, lines, shadow-only parts; its colliders only when it has no mesh).
+    /// The result line also says whether the game camera sees it (how much of the view, or what hides it). The player's view is
+    /// Hot.Shot("name"). Two views of one thing = two calls (they come as one sheet).
+    /// Hot.ShotOf(portal, "portal"); Hot.ShotOf(new Vector3(0, 1, 30), "spot", size: 6);
     public static string ShotOf(object target, string name = "view", float size = 0)
     {
         if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
             return "screenshot unavailable: Unity is running without graphics (-nographics) — check with numbers instead (positions, values)";
+        Physics.SyncTransforms();
+        var main = Camera.main ? Camera.main : Object.FindFirstObjectByType<Camera>();
         Bounds b; GameObject tgo = null;
         if (target is Bounds tb) b = tb;
         else if (target is Vector3 v) b = new Bounds(v, Vector3.one * (size > 0 ? size : 4));
@@ -82,13 +83,16 @@ public static partial class Hot
         {
             tgo = target is Component c ? c.gameObject : target as GameObject;
             if (!tgo) return "ShotOf: no such object";
-            var parts = tgo.GetComponentsInChildren<Renderer>().Where(r => r.enabled).Select(r => r.bounds)
-                .Concat(tgo.GetComponentsInChildren<Collider>().Where(x => x.enabled).Select(x => x.bounds)).ToList();
+            // renderers only: on a moving body colliders lag the drawn meshes by a physics step
+            bool Body(Renderer r) => r.enabled && r.gameObject.activeInHierarchy && !r.forceRenderingOff && r is not ParticleSystemRenderer && r is not TrailRenderer
+                && r is not LineRenderer && r.shadowCastingMode != UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly && (!main || (main.cullingMask & (1 << r.gameObject.layer)) != 0);
+            var parts = tgo.GetComponentsInChildren<Renderer>().Where(Body).Select(r => r.bounds).ToList();
+            if (parts.Count == 0) parts = tgo.GetComponentsInChildren<Collider>().Where(x => x.enabled && !x.isTrigger).Select(x => x.bounds).ToList();
+            if (parts.Count == 0) parts = tgo.GetComponentsInChildren<Renderer>().Where(r => r.enabled).Select(r => r.bounds).ToList();
             b = parts.Count > 0 ? parts[0] : new Bounds(tgo.transform.position, Vector3.one);
             foreach (var x in parts) b.Encapsulate(x);
             if (size > 0) b.size = Vector3.one * size;
         }
-        var main = Camera.main ? Camera.main : Object.FindFirstObjectByType<Camera>();
         float radius = Mathf.Max(b.extents.magnitude, 0.25f);
         const float Fov = 50;
         float near = radius / Mathf.Sin(Fov * 0.5f * Mathf.Deg2Rad) * 1.15f;
@@ -121,52 +125,55 @@ public static partial class Hot
         }
         var side = (pool.Where(d => Vector3.Angle(d, face) >= 35 && Vector3.Angle(d, face) <= 70).OrderByDescending(d => Vector3.Dot(d, toCam)).FirstOrDefault());
         if (side == Vector3.zero) side = Vector3.Slerp(face, Vector3.Cross(face, Mathf.Abs(face.y) > 0.9f ? Vector3.forward : Vector3.up).normalized, 0.5f).normalized;
-        // does the game camera see it: in view, not hidden, not too far for the target to show
-        bool camSees = false;
+        // does the game camera see it: how much of its view, or why not (words only: the picture is the thing itself)
+        string seen = "no game camera";
         if (main)
         {
-            var vp = main.WorldToViewportPoint(b.center);
-            float dist = Vector3.Distance(main.transform.position, b.center);
-            bool hidden = Physics.Linecast(main.transform.position, b.center + toCam * radius * 0.3f, out var lh, ~0, QueryTriggerInteraction.Ignore) && !Own(lh.collider);
-            camSees = vp.z > 0 && vp.x > 0 && vp.x < 1 && vp.y > 0 && vp.y < 1 && radius / dist > 0.02f && !hidden;
+            var from = main.transform.position; var planes = GeometryUtility.CalculateFrustumPlanes(main);
+            float x0 = 1, y0 = 1, x1 = 0, y1 = 0; bool front = false;
+            for (int i = 0; i < 8; i++)
+            {
+                var p = main.WorldToViewportPoint(b.center + Vector3.Scale(b.extents, new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1)));
+                if (p.z <= 0) continue;
+                front = true; x0 = Mathf.Min(x0, p.x); y0 = Mathf.Min(y0, p.y); x1 = Mathf.Max(x1, p.x); y1 = Mathf.Max(y1, p.y);
+            }
+            float area = front ? Mathf.Max(0, Mathf.Clamp01(x1) - Mathf.Clamp01(x0)) * Mathf.Max(0, Mathf.Clamp01(y1) - Mathf.Clamp01(y0)) : 0;
+            var to = b.center - from;
+            bool hit = Physics.Raycast(from, to.normalized, out var h, Mathf.Max(0, to.magnitude - radius * 0.3f), main.cullingMask, QueryTriggerInteraction.Ignore) && !Own(h.collider)
+                && !(tgo && tgo.transform.IsChildOf(h.transform));
+            if (b.Contains(from)) seen = "the game camera is inside it";
+            else if (!GeometryUtility.TestPlanesAABB(planes, b)) seen = "the game camera doesn't see it (out of its view)";
+            else if (hit) seen = $"the game camera doesn't see it (behind {PathOf(h.collider.gameObject)}, {to.magnitude:0.#} m away)";
+            else seen = $"the game camera sees it ({area * 100:0.#}% of view, {to.magnitude:0.#} m away)";
         }
-        const int W = 640, Hh = 360;
-        var sheet = new Texture2D(W * 2, Hh * 2, TextureFormat.RGB24, false);
+        const int W = 960, Hh = 540;
+        var pic = new Texture2D(W, Hh, TextureFormat.RGB24, false);
         var rt = new RenderTexture(W, Hh, 24);
         var tmp = new GameObject("FlexLab ShotOf") { hideFlags = HideFlags.HideAndDontSave };
         var cam = tmp.AddComponent<Camera>();
         try
         {
-            var views = new (Vector3 dir, float dist, Camera from)[] {
-                camSees ? (default, 0, main) : (face, near * 4, null), (face, near, null), (side, near * 1.3f, null), (face, near * 3, null) };
-            for (int i = 0; i < 4; i++)
-            {
-                var c = views[i].from;
-                if (c == null)
-                {
-                    if (main) cam.CopyFrom(main);
-                    cam.fieldOfView = Fov; cam.nearClipPlane = Mathf.Min(0.05f, radius * 0.1f); cam.farClipPlane = Mathf.Max(radius * 40, 200);
-                    var d = views[i].dir.normalized;
-                    cam.transform.position = b.center + d * Mathf.Max(radius * 0.6f, Clear(d, views[i].dist));
-                    cam.transform.LookAt(b.center, Mathf.Abs(d.y) > 0.9f ? (main ? main.transform.forward : Vector3.forward) : Vector3.up);
-                    c = cam;
-                }
-                var prev = c.targetTexture; var prevAspect = c.aspect;
-                c.targetTexture = rt; c.aspect = (float)W / Hh; c.Render(); c.targetTexture = prev; c.aspect = prevAspect; c.ResetAspect();
-                var was = RenderTexture.active; RenderTexture.active = rt;
-                sheet.ReadPixels(new Rect(0, 0, W, Hh), (i % 2) * W, (1 - i / 2) * Hh);
-                RenderTexture.active = was;
-            }
-            sheet.Apply();
+            // on a surface: straight on from in front of it; a free thing: at an angle, to show its shape
+            if (main) cam.CopyFrom(main);
+            cam.fieldOfView = Fov; cam.nearClipPlane = Mathf.Min(0.05f, radius * 0.1f); cam.farClipPlane = Mathf.Max(radius * 40, 200);
+            var d = (open.Any(o => o.front) ? face : side).normalized;
+            float away = Mathf.Max(radius * 0.6f, Clear(d, near * 1.3f));
+            cam.transform.position = b.center + d * away;
+            cam.transform.LookAt(b.center, Mathf.Abs(d.y) > 0.9f ? (main ? main.transform.forward : Vector3.forward) : Vector3.up);
+            var c = cam;
+            var prev = c.targetTexture; var prevAspect = c.aspect;
+            c.targetTexture = rt; c.aspect = (float)W / Hh; c.Render(); c.targetTexture = prev; c.aspect = prevAspect; c.ResetAspect();
+            var was = RenderTexture.active; RenderTexture.active = rt;
+            pic.ReadPixels(new Rect(0, 0, W, Hh), 0, 0); pic.Apply();
+            RenderTexture.active = was;
             var dir = Path.Combine("Library", "FlexLabLive", "shots"); Directory.CreateDirectory(dir);
             var path = Path.GetFullPath(Path.Combine(dir, name + ".png"));
-            File.WriteAllBytes(path, sheet.EncodeToPNG());
+            File.WriteAllBytes(path, pic.EncodeToPNG());
             Shots.Add(path);
-            Say($"shot {name}: " + (camSees ? "top left the game camera" : "top left wide (the game camera doesn't see it)") +
-                ", top right straight on, bottom left at an angle, bottom right wider");
+            Say($"shot {name}: framed from its open side, {away:0.#} m from its centre" + (away < radius ? $" (cramped: the view is inside its bounds, {radius:0.#} m round)" : "") + "; " + seen);
             return path;
         }
-        finally { Object.DestroyImmediate(tmp); Object.DestroyImmediate(sheet); rt.Release(); Object.DestroyImmediate(rt); }
+        finally { Object.DestroyImmediate(tmp); Object.DestroyImmediate(pic); rt.Release(); Object.DestroyImmediate(rt); }
     }
 
     /// The game view framed on a target, without moving the player: Hot.Shot("door", door) = Hot.ShotOf(door, "door").
@@ -462,6 +469,9 @@ public static partial class Hot
         finally { foreach (var t in tiles) Object.DestroyImmediate(t); }
     }
 
+    /// A short "film" of the game as ONE image: `frames` camera shots over `seconds`, in a grid (left→right, top→bottom) — to see
+    /// movement, a jump, an animation at a glance instead of many screenshots: yield return Hot.Film("jump", 2);
+    /// The result gets a line "film jump: … → <path>" (open the .png). Camera only, no UI. In Play.
     public static object Film(string name = "film", float seconds = 2, int frames = 9, Camera cam = null)
     {
         if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null) { Say("film unavailable: Unity is running without graphics — check with numbers"); return null; }
@@ -543,7 +553,7 @@ public static partial class Hot
 
     // ── a tick that runs in Play even when Unity isn't focused: the editor update stops then, game frames don't ──
     static event System.Action FrameTick;
-    internal static void RaiseFrame() { try { FrameTick?.Invoke(); } catch (System.Exception e) { Debug.LogException(e); } }
+    internal static void RaiseFrame() { try { FrameTick?.Invoke(); } catch (System.Exception e) { FlexLab.Live.FlexLog.LogException(e); } }
     static readonly Dictionary<System.Action, UnityEditor.EditorApplication.CallbackFunction> ticks = new();
     static void OnTick(System.Action a, bool on)
     {

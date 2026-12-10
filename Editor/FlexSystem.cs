@@ -79,7 +79,7 @@ function run(argv){
                     // -EncodedCommand: no quoting troubles with paths/quotes; PowerShell + WinForms can take several seconds to start cold
                     var enc = Convert.ToBase64String(Encoding.Unicode.GetBytes(ps));
                     outText = Run("powershell", new[] { "-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc }, 20000);
-                    if (string.IsNullOrWhiteSpace(outText)) UnityEngine.Debug.LogWarning("[flexlab] couldn't read files/picture from the clipboard (PowerShell gave nothing)");
+                    if (string.IsNullOrWhiteSpace(outText)) FlexLog.LogWarning("[flexlab] couldn't read files/picture from the clipboard (PowerShell gave nothing)");
                 }
             }
             catch { }

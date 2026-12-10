@@ -112,7 +112,7 @@ namespace FlexLab.Live
                 LiveSession.Net.Send(new JObject { ["op"] = "git.done", ["text"] = r });
         }
 
-        static void Set(string s) { Last = s; Debug.Log("[flexlab] " + s); Changed?.Invoke(); }
+        static void Set(string s) { Last = s; FlexLog.Log("[flexlab] " + s); Changed?.Invoke(); }
 
         /// Room messages: the host tells guests what it saved.
         internal static void OnMessage(JObject m)

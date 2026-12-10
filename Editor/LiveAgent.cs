@@ -1078,7 +1078,7 @@ namespace FlexLab.Live
         static void NotePrep(Stopwatch sw, double tCheck)
         {
             if (sw.Elapsed.TotalSeconds < 1) return;
-            UnityEngine.Debug.Log($"[live] FlexLab AI: the request took {sw.Elapsed.TotalSeconds:0.0} s to prepare (checkpoint {tCheck:0.0} s, {prepNote})");
+            FlexLog.Log($"[live] FlexLab AI: the request took {sw.Elapsed.TotalSeconds:0.0} s to prepare (checkpoint {tCheck:0.0} s, {prepNote})");
         }
         static void Start(Chat chat, string text, List<string> files, bool raw)
         {
@@ -1503,9 +1503,9 @@ foreach ($p in $all) {
                             { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
                         using var p = Process.Start(psi);
                         var said = p.StandardOutput.ReadToEnd(); p.WaitForExit(30000);
-                        if (said.Trim().Length > 0) Debug.Log("[live] FlexLab AI: ended processes earlier chats left running (they held Unity's ports):\n" + said.Trim());
+                        if (said.Trim().Length > 0) FlexLog.Log("[live] FlexLab AI: ended processes earlier chats left running (they held Unity's ports):\n" + said.Trim());
                     }
-                    catch (Exception e) { Debug.LogWarning("[live] FlexLab AI: couldn't look for processes earlier chats left: " + e.Message); }
+                    catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI: couldn't look for processes earlier chats left: " + e.Message); }
                     FlexDictation.EndOldBrowser();
                 });
             };
@@ -1528,7 +1528,7 @@ foreach ($p in $all) {
             if (AgentMcp.HookCommand() == null) { Send(run, Prompt(text, files, chat), files); return; }   // no hooks for this run: as one message, as before
             var ctx = "(FlexLab AI's context for the person's message above: from the Unity editor, the person doesn't see it.)\n" + Prompt(text, files, chat);
             try { File.WriteAllText(CtxFile(Path.GetFileNameWithoutExtension(run.inFile).Substring(3)), ctx, new UTF8Encoding(false)); }
-            catch (Exception e) { Debug.LogWarning("[live] FlexLab AI: the context goes with the message: " + e.Message); Send(run, ctx, files); return; }
+            catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI: the context goes with the message: " + e.Message); Send(run, ctx, files); return; }
             Send(run, string.IsNullOrWhiteSpace(text) ? "look at the attached files" : text, files);
         }
         /// For the hook (AgentMcp): part `i` of run `run`'s context for its latest message; null when there's no such part.
@@ -1575,7 +1575,7 @@ foreach ($p in $all) {
             var content = new JArray();
             foreach (var f in pics)
                 try { content.Add(new JObject { ["type"] = "image", ["source"] = new JObject { ["type"] = "base64", ["media_type"] = Mime(f), ["data"] = Convert.ToBase64String(File.ReadAllBytes(f)) } }); }
-                catch (Exception e) { Debug.LogWarning("[live] FlexLab AI: a picture stays out of the message: " + e.Message); }
+                catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI: a picture stays out of the message: " + e.Message); }
             content.Add(new JObject { ["type"] = "text", ["text"] = text });
             SentOwn(text);   // the check before a message sees its text only
             SendJson(run, new JObject { ["type"] = "user", ["message"] = new JObject { ["role"] = "user", ["content"] = content } });
@@ -1593,7 +1593,7 @@ foreach ($p in $all) {
             // plain ASCII (\uXXXX for the rest): PowerShell's pipe on Windows re-encodes text, Russian and "—" would arrive garbled
             var json = Newtonsoft.Json.JsonConvert.SerializeObject(msg, new Newtonsoft.Json.JsonSerializerSettings { StringEscapeHandling = Newtonsoft.Json.StringEscapeHandling.EscapeNonAscii });
             try { File.AppendAllText(run.inFile, json + "\n", new UTF8Encoding(false)); }
-            catch (Exception e) { Debug.LogWarning("[live] FlexLab AI: couldn't send the message: " + e.Message); }
+            catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI: couldn't send the message: " + e.Message); }
         }
 
         /// Text of queued messages that never went out (the run was stopped) — the window puts it back into the input.
@@ -1670,7 +1670,7 @@ foreach ($p in $all) {
             if (All.TryGetValue(run.chat, out var doneChat)) doneChat.doneAt = DateTime.Now.Ticks;
             if (!Runs.Values.Any(r => r.working && r != run)) AgentGate.Release();   // Unity's refresh, held while the project didn't compile
             All.TryGetValue(run.chat, out var chat);
-            try { var (_, req, _) = RequestOf(null, run.chat); RequestChanges.End(req); } catch (Exception e) { Debug.LogWarning("[flexlab] request changes: " + e.Message); }
+            try { var (_, req, _) = RequestOf(null, run.chat); RequestChanges.End(req); } catch (Exception e) { FlexLog.LogWarning("[flexlab] request changes: " + e.Message); }
             run.working = false;
             // the request is done: the game stops for good (no paused game left loading the machine) — the Play FlexLab AI entered for
             // its checks, and a Play left paused (its checks pause the game after them); only a game the person is playing (running) stays
@@ -1687,12 +1687,12 @@ foreach ($p in $all) {
             if (run.pid == 0) Forget(run);
             SaveRuns();
             limitsAt = -999;   // a run used some of the limit — show the new numbers
-            try { AfterOwnTurn(chat); } catch (Exception e) { Debug.LogWarning("[flexlab] the Claude app's side: " + e.Message); }
+            try { AfterOwnTurn(chat); } catch (Exception e) { FlexLog.LogWarning("[flexlab] the Claude app's side: " + e.Message); }
             if (chat != null) Save(chat);
             if (!UnityEditorInternal.InternalEditorUtility.isApplicationActive) EditorApplication.Beep();   // done while you were elsewhere
             // chats waiting for this one's files go on now; this chat, if it waited and its holder is done, goes on too (at once)
             foreach (var w in waiting.Where(w => w.Value.holder == run.chat || w.Key == run.chat).ToList()) ResumeIfFree(w.Key);
-            try { Report(chat, error); } catch (Exception e) { Debug.LogWarning("[flexlab] sub-chat report: " + e.Message); }
+            try { Report(chat, error); } catch (Exception e) { FlexLog.LogWarning("[flexlab] sub-chat report: " + e.Message); }
             Changed?.Invoke();
         }
 
@@ -1703,6 +1703,7 @@ foreach ($p in $all) {
             Sweep();
             ApplyInfo();
             CheckHeld();
+            CheckRedate();
             if (Runs.Count == 0) return;
             var now = EditorApplication.timeSinceStartup;
             if (now < nextTick) return;
@@ -3712,7 +3713,7 @@ foreach ($p in $all) {
                 }
                 else if (Application.platform == RuntimePlatform.WindowsEditor) FlashTaskbar();
             }
-            catch (Exception e) { Debug.LogWarning("[live] FlexLab AI: couldn't show a notice: " + e.Message); }
+            catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI: couldn't show a notice: " + e.Message); }
         }
 #if UNITY_EDITOR_WIN
         [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
@@ -4170,7 +4171,7 @@ foreach ($p in $all) {
                     m.AddItem(new GUIContent("Save image"), false, () =>
                     {
                         var to = EditorUtility.SaveFilePanel("Save image", Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Path.GetFileName(f), Path.GetExtension(f).TrimStart('.'));
-                        if (!string.IsNullOrEmpty(to)) try { File.Copy(f, to, true); } catch (Exception ex) { Debug.LogWarning("[live] couldn't save the image: " + ex.Message); }
+                        if (!string.IsNullOrEmpty(to)) try { File.Copy(f, to, true); } catch (Exception ex) { FlexLog.LogWarning("[live] couldn't save the image: " + ex.Message); }
                     });
                     m.ShowAsContext(); e.Use(); break;
                 }
@@ -4196,7 +4197,7 @@ foreach ($p in $all) {
                 psi.UseShellExecute = false; psi.CreateNoWindow = true;
                 System.Diagnostics.Process.Start(psi);
             }
-            catch (Exception ex) { Debug.LogWarning("[live] couldn't copy the picture: " + ex.Message); }
+            catch (Exception ex) { FlexLog.LogWarning("[live] couldn't copy the picture: " + ex.Message); }
         }
         static string QuoteArg(string a) => "\"" + a.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
         static Color CodeBg => EditorGUIUtility.isProSkin ? Hex("#212121") : Hex("#F1EFE8");

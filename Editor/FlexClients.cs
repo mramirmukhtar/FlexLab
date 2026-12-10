@@ -95,7 +95,7 @@ namespace FlexLab.Live
                     if (c.id == "codex") WriteToml(c.file, null);
                     else EditJson(c.file, servers => servers.Remove(Name));
                 }
-                catch (Exception e) { Debug.LogWarning($"[flexlab] {c.title}: FlexLab's entry not removed: {e.Message}"); }
+                catch (Exception e) { FlexLog.LogWarning($"[flexlab] {c.title}: FlexLab's entry not removed: {e.Message}"); }
             cache = null;
         }
 

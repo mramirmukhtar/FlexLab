@@ -169,7 +169,7 @@ namespace FlexLab.Live
                 MarkLast(to, id); chat.seen = Length(to); Save(chat);
                 return true;
             }
-            catch (Exception e) { Debug.LogWarning("[flexlab] couldn't move the conversation into this project: " + e.Message); return false; }
+            catch (Exception e) { FlexLog.LogWarning("[flexlab] couldn't move the conversation into this project: " + e.Message); return false; }
         }
 
         // ── turns added outside FlexLab come into the chat ──
@@ -240,7 +240,7 @@ namespace FlexLab.Live
         public static string TakeBack(Chat chat, bool send = false)
         {
             try { return TakeBackNow(chat, send); }
-            catch (Exception e) { Debug.LogWarning("[flexlab] the Claude app's turns: " + e.Message); return null; }
+            catch (Exception e) { FlexLog.LogWarning("[flexlab] the Claude app's turns: " + e.Message); return null; }
         }
         static string TakeBackNow(Chat chat, bool send)
         {
@@ -385,6 +385,94 @@ namespace FlexLab.Live
         }
         public static bool BusyIn(string session) => ChatOf(session) is Chat chat && BusyIn(chat);
         public static void DoneWaiting(string session) => appWaiting.Remove(session);
+
+        // A message that waited is dated by Claude Code when it was sent, before the FlexLab AI answer it waited for, and the Claude app
+        // shows a conversation by date: it would stand above that answer, and its own answer would read as the end of FlexLab AI's.
+        // Once it is written it gets the moment it was let go as its date (in place: same length, the file is only ever appended to).
+        // Only that message: the first one from the Claude app or a terminal written after the transcript's length at that moment.
+        const string RedateKey = "FlexLab.Live.Redate";   // rows: "<session> <let go, UTC ticks> <transcript length then> <length last looked at>"
+        public static void Released(string session)
+        {
+            if (TranscriptOf(session) is not string f) return;
+            var len = Length(f);
+            var rows = SessionState.GetString(RedateKey, "").Split('\n').Where(r => r.Length > 0 && !r.StartsWith(session + " ")).ToList();
+            rows.Add($"{session} {DateTime.UtcNow.Ticks} {len} {len}");
+            SessionState.SetString(RedateKey, string.Join("\n", rows));
+        }
+        static double nextRedate;
+        static void CheckRedate()
+        {
+            var all = SessionState.GetString(RedateKey, "");
+            if (all.Length == 0 || EditorApplication.timeSinceStartup < nextRedate) return;
+            nextRedate = EditorApplication.timeSinceStartup + 1;
+            var keep = new List<string>();
+            foreach (var row in all.Split('\n'))
+            {
+                var p = row.Split(' ');
+                if (p.Length != 4 || !long.TryParse(p[1], out var at) || !long.TryParse(p[2], out var from) || !long.TryParse(p[3], out var seen)) continue;
+                if (DateTime.UtcNow.Ticks - at > TimeSpan.TicksPerMinute * 3) continue;   // never written (the window closed first): let go
+                var f = TranscriptOf(p[0]); var len = f == null ? 0 : Length(f);
+                if (f == null) continue;
+                if (len == seen) { keep.Add(row); continue; }   // nothing new: no reading
+                bool done;
+                try { done = Redate(f, new DateTime(at, DateTimeKind.Utc), from); }
+                catch (Exception e) { FlexLog.LogWarning("[flexlab] couldn't place a message that waited: " + e.Message); done = true; }
+                if (!done) keep.Add($"{p[0]} {p[1]} {p[2]} {len}");
+            }
+            SessionState.SetString(RedateKey, string.Join("\n", keep));
+        }
+        /// The first message from the Claude app or a terminal written at `from` or later: dated before `at`, it gets `at`. True once
+        /// that message is found (whether or not it needed it).
+        static bool Redate(string f, DateTime at, long from)
+        {
+            byte[] b;
+            using (var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                if (fs.Length <= from) return false;
+                b = new byte[Math.Min(fs.Length - from, 1L << 20)]; fs.Seek(from, SeekOrigin.Begin);
+                int n = 0; while (n < b.Length) { int r = fs.Read(b, n, b.Length - n); if (r <= 0) break; n += r; }
+            }
+            int start = 0;
+            while (start < b.Length)
+            {
+                int nl = Array.IndexOf(b, (byte)'\n', start); if (nl < 0) return false;   // a line still being written
+                int s = start; start = nl + 1;
+                var line = Encoding.UTF8.GetString(b, s, nl - s);
+                if (!line.Contains("\"type\":\"user\"") || line.Contains("\"entrypoint\":\"sdk-cli\"")) continue;
+                JObject o; try { o = JObject.Parse(line); } catch { continue; }
+                var content = o["message"]?["content"];
+                bool said = (string)o["type"] == "user" && (bool?)o["isSidechain"] != true && (bool?)o["isMeta"] != true
+                    && (content?.Type == JTokenType.String || content is JArray a && a.Any(x => (string)x["type"] == "text") && !a.Any(x => (string)x["type"] == "tool_result"));
+                if (!said) continue;
+                var m = Regex.Match(line, "\"timestamp\":\"([^\"]+)\"");
+                if (!m.Success || !DateTime.TryParse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var t)) return true;
+                if (t >= at) return true;
+                var was = m.Groups[1].Value;
+                var now = at.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture);
+                var key = Encoding.ASCII.GetBytes("\"timestamp\":\"" + was + "\"");
+                int k = IndexOf(b, key, s, nl);
+                if (k < 0 || now.Length != was.Length) return true;
+                long pos = from + k + 13;   // after "timestamp":"
+                var wasBytes = Encoding.ASCII.GetBytes(was); var nowBytes = Encoding.ASCII.GetBytes(now);
+                using (var w = new FileStream(f, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+                {   // the bytes there are still that date (read again on the handle that writes)
+                    var here = new byte[wasBytes.Length]; w.Seek(pos, SeekOrigin.Begin);
+                    int n = 0; while (n < here.Length) { int r = w.Read(here, n, here.Length - n); if (r <= 0) break; n += r; }
+                    if (n == here.Length && here.SequenceEqual(wasBytes)) { w.Seek(pos, SeekOrigin.Begin); w.Write(nowBytes, 0, nowBytes.Length); }
+                }
+                return true;
+            }
+            return false;
+        }
+        static int IndexOf(byte[] b, byte[] what, int from, int to)
+        {
+            for (int i = from; i <= to - what.Length; i++)
+            {
+                int j = 0; while (j < what.Length && b[i + j] == what[j]) j++;
+                if (j == what.Length) return i;
+            }
+            return -1;
+        }
 
         /// What FlexLab AI said in this conversation since the window sending now loaded it (its process's start), from the transcript:
         /// each request and answer, the newest kept when it's long. Null when that window knows it all.

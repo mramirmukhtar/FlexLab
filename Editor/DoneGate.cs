@@ -67,7 +67,7 @@ namespace FlexLab.Live
                         baseline[sc.path] = new HashSet<string>(RequestChanges.Broken(SceneObjects(sc), sc.path));
                 }
             }
-            catch (Exception e) { Debug.LogWarning("[flexlab] done check: " + e.Message); }
+            catch (Exception e) { FlexLog.LogWarning("[flexlab] done check: " + e.Message); }
         }
 
         // the notes that weren't there before the request; with no record of before (a prefab), each says it may be older

@@ -30,7 +30,7 @@ namespace FlexLab.Live.Hot
 
         static void OnLog(string message, string stack, LogType type)
         {
-            if (message.StartsWith("[hot]") || message.StartsWith("[live]")) return;
+            if (FlexLog.Replaying || message.StartsWith("[hot]") || message.StartsWith("[live]") || message.StartsWith("[flexlab]", System.StringComparison.OrdinalIgnoreCase)) return;   // FlexLab's own, not the game's
             var first = message.Split('\n')[0];
             bool running = HotReload.CheckOn;
             if (type == LogType.Log)

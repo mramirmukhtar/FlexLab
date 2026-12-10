@@ -77,14 +77,14 @@ namespace FlexLab.Live
                 if (EditorPrefs.GetString(HintSeenKey, "") == t) return;
                 EditorPrefs.SetString(HintSeenKey, t);
                 var m = Regex.Match(File.ReadAllText(HintFile), @"""path""\s*:\s*""((?:[^""\\]|\\.)*)""");
-                if (!m.Success) { Debug.LogWarning("[live] " + HintFile + " has no \"path\""); return; }
+                if (!m.Success) { FlexLog.LogWarning("[live] " + HintFile + " has no \"path\""); return; }
                 var path = Regex.Unescape(m.Groups[1].Value).Trim();
                 if (path == chosen && File.Exists(path)) return;
-                Debug.Log("[live] your Claude Code connected FlexLab: " + path);
+                FlexLog.Log("[live] your Claude Code connected FlexLab: " + path);
                 Use(path);   // checked with --version, then remembered like a chosen file
                 EditorApplication.delayCall += () => FlexConnect.Auto("your Claude Code connected");   // and it gets FlexLab's tools in this project
             }
-            catch (Exception e) { Debug.LogWarning("[live] couldn't read " + HintFile + ": " + e.Message); }
+            catch (Exception e) { FlexLog.LogWarning("[live] couldn't read " + HintFile + ": " + e.Message); }
         }
 
         static void Tick()
@@ -311,7 +311,7 @@ namespace FlexLab.Live
             if (SessionState.GetBool(LoggedKey, false)) return;
             if (r.path == null && !r.shells) return;   // the shells are still to answer
             SessionState.SetBool(LoggedKey, true);
-            Debug.Log(r.path != null
+            FlexLog.Log(r.path != null
                 ? "[live] Claude Code found: " + r.path + " (" + r.via + ")"
                 : "[live] Claude Code not found on this computer. Looked at:\n  " + string.Join("\n  ", r.report));
         }
@@ -345,7 +345,7 @@ namespace FlexLab.Live
                     if (code == 0 && output.Contains("Claude Code"))
                     {
                         chosen = file; EditorPrefs.SetString(ChosenKey, file); ChooseNote = "";
-                        Again(); Debug.Log("[live] Claude Code chosen: " + file + " (" + last + ")");
+                        Again(); FlexLog.Log("[live] Claude Code chosen: " + file + " (" + last + ")");
                     }
                     else ChooseNote = "that file isn't Claude Code" + (last.Length > 0 ? ": " + last : code == -1 ? " (it didn't start)" : "");
                     LiveAgent.Recheck(); FlexSetup.Refresh();

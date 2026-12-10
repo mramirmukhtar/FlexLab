@@ -43,7 +43,7 @@ namespace FlexLab.Live
                          && (System.DateTime.UtcNow - AgentPlay.LastUse).TotalMinutes > 10 && (System.DateTime.UtcNow - AgentMcp.LastOutsideCheck).TotalMinutes > 10)
                 {
                     Ours = false; SessionState.SetBool(AgentMcp.PausedKey, false); EditorApplication.isPaused = false; EditorApplication.ExitPlaymode();
-                    UnityEngine.Debug.Log("[flexlab] left Play: no agent used it for 10 minutes");
+                    FlexLog.Log("[flexlab] left Play: no agent used it for 10 minutes");
                 }
                 return;
             }

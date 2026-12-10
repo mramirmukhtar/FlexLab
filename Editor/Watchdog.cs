@@ -44,7 +44,7 @@ namespace FlexLab.Live
                 { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = false, RedirectStandardError = false };
                 Process.Start(psi);
             }
-            catch (Exception e) { UnityEngine.Debug.LogWarning("[live] FlexLab watchdog didn't start: " + e.Message); }
+            catch (Exception e) { FlexLog.LogWarning("[live] FlexLab watchdog didn't start: " + e.Message); }
         }
 
         const string Script = @"#!/bin/bash

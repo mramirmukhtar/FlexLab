@@ -58,7 +58,7 @@ namespace FlexLab.Live
                     l.Add((rel, Path.GetFullPath(copy)));
                 }
             }
-            catch (Exception e) { Debug.LogWarning("[live] scene autosave: " + e.Message); }
+            catch (Exception e) { FlexLog.LogWarning("[live] scene autosave: " + e.Message); }
             return l;
         }
 
@@ -132,7 +132,7 @@ namespace FlexLab.Live
             if (!FindRepo()) return null;
             if (running != null && !running.IsCompleted) running.Wait(30000);
             var copies = scenes ? SceneCopies() : new List<(string, string)>();
-            try { Make(reason, LiveSession.Name, reff, copies); } catch (Exception e) { Debug.LogWarning("[flexlab] checkpoint: " + e.Message); return null; }
+            try { Make(reason, LiveSession.Name, reff, copies); } catch (Exception e) { FlexLog.LogWarning("[flexlab] checkpoint: " + e.Message); return null; }
             var c = Git(root, null, "rev-parse -q --verify " + reff).outp.Trim();
             return c.Length >= 40 ? c : null;
         }

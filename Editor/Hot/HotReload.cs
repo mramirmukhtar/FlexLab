@@ -104,7 +104,7 @@ namespace FlexLab.Live.Hot
                 var opt = new[] { on ? "--optimize=inline" : "--optimize=-inline" };
                 if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) MonoWin(1, opt); else MonoUnix(1, opt);
             }
-            catch (Exception e) { Debug.LogWarning("[hot] could not switch Mono inlining: " + e.Message); }
+            catch (Exception e) { FlexLog.LogWarning("[hot] could not switch Mono inlining: " + e.Message); }
         }
         [DllImport("mono-2.0-bdwgc", EntryPoint = "mono_jit_parse_options")] static extern void MonoWin(int argc, string[] argv);
         [DllImport("libmonobdwgc-2.0", EntryPoint = "mono_jit_parse_options")] static extern void MonoUnix(int argc, string[] argv);
@@ -124,7 +124,7 @@ namespace FlexLab.Live.Hot
                     UnityEditor.SceneManagement.EditorSceneManager.SaveScene(sc, Path.Combine(SceneBackupDir, name), true);
                 }
             }
-            catch (Exception e) { Debug.LogWarning("[hot] scene backup before Play: " + e.Message); }
+            catch (Exception e) { FlexLog.LogWarning("[hot] scene backup before Play: " + e.Message); }
         }
 
         // ── the game doesn't freeze without focus: the editor ticks (SignalTick), Run In Background — during Play ──
@@ -244,7 +244,7 @@ namespace FlexLab.Live.Hot
                 watcher.Renamed += (_, e) => queue.Enqueue(e.FullPath);
                 watcher.EnableRaisingEvents = true;
             }
-            catch (Exception e) { Debug.LogWarning("[hot] not watching files: " + e.Message); }
+            catch (Exception e) { FlexLog.LogWarning("[hot] not watching files: " + e.Message); }
             EditorApplication.update += Tick;
             Application.logMessageReceivedThreaded += OnLog;
             InstallLoop(true);
@@ -278,7 +278,7 @@ namespace FlexLab.Live.Hot
             if (SessionState.GetBool(LockKey, false)) { SessionState.SetBool(LockKey, false); EditorApplication.UnlockReloadAssemblies(); }
             if (had)
             {
-                Debug.Log("[hot] Play ended — Unity will compile the changed code as usual");
+                FlexLog.Log("[hot] Play ended — Unity will compile the changed code as usual");
                 // Without focus (agent) and in batchmode Unity won't notice changed files by itself — ask it to compile right away.
                 // (End runs while Play is still exiting — wait until it has fully exited, then ask)
                 EditorApplication.CallbackFunction after = null;
@@ -1222,11 +1222,30 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
         static void ReimportAssets()
         {
             var list = assetsChanged.ToList(); assetsChanged.Clear();
+            // a sound reimported while the game plays it: Unity's audio mixer thread may still read the clip being replaced
+            // (Dear-Passanger, 2026-12-10: thousands of ALLOC_TEMP_AUDIO errors after .wav reimports in Play, then a crash).
+            // Sources that have that clip under way (playing or paused partway) stop first and are put back after, as they were.
+            // Not covered: a PlayOneShot of the clip on a source whose own clip is another one (Unity doesn't tell which clip a
+            // one-shot plays); a source playing only a one-shot, or scheduled and not yet started, is left alone.
+            var clips = new HashSet<string>(list.Where(a => AssetDatabase.GetMainAssetTypeAtPath(a) == typeof(AudioClip)));
+            var held = new List<(AudioSource s, int at, bool paused)>();
+            if (clips.Count > 0 && EditorApplication.isPlaying)
+                foreach (var s in UnityEngine.Object.FindObjectsByType<AudioSource>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+                    if (s.clip != null && s.timeSamples > 0 && clips.Contains(AssetDatabase.GetAssetPath(s.clip)))
+                    { held.Add((s, s.timeSamples, !s.isPlaying)); s.Stop(); }
             foreach (var a in list)
-                try { AssetDatabase.ImportAsset(a, ImportAssetOptions.ForceUpdate); } catch (Exception e) { Debug.LogWarning("[hot] could not reimport " + a + ": " + e.Message); }
+                try { AssetDatabase.ImportAsset(a, ImportAssetOptions.ForceUpdate); } catch (Exception e) { FlexLog.LogWarning("[hot] could not reimport " + a + ": " + e.Message); }
+            foreach (var (s, at, paused) in held)
+                try
+                {
+                    if (s == null || s.clip == null) continue;
+                    if (at >= s.clip.samples) { if (s.loop) { s.Play(); if (paused) s.Pause(); } continue; }   // shorter now: a sound that would have ended stays ended
+                    s.Play(); s.timeSamples = at; if (paused) s.Pause();
+                }
+                catch { }
             var label = string.Join(", ", list.Select(Path.GetFileName));
             Status = $"✓ data reloaded in the game: {label}";
-            Debug.Log("[hot] " + Status);
+            FlexLog.Log("[hot] " + Status);
             Report("OK", Status, new string[0]);
         }
 
@@ -1256,7 +1275,7 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
                 try { using var f = File.OpenRead(kv.Key); var b = new byte[3]; bom = f.Read(b, 0, 3) == 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF; } catch { }
                 File.WriteAllText(kv.Key, kv.Value, new System.Text.UTF8Encoding(bom)); queue.Enqueue(Path.GetFullPath(kv.Key));
             }
-            Debug.Log("[hot] undid the last edit: " + string.Join(", ", step.Keys.Select(Path.GetFileName)));
+            FlexLog.Log("[hot] undid the last edit: " + string.Join(", ", step.Keys.Select(Path.GetFileName)));
         }
 
         static void Apply()
@@ -1363,7 +1382,7 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
                     var lines = err.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
                     // a FlexLab AI chat is in the middle of changing these files: it gets the errors itself — a warning, not a red error
                     bool agentMid = files.Intersect(FlexLab.Live.AgentMcp.ProjectFiles()).Any();
-                    foreach (var line in lines) { if (agentMid) Debug.LogWarning("[hot] " + line); else Debug.LogError("[hot] " + line); }
+                    foreach (var line in lines) { if (agentMid) FlexLog.LogWarning("[hot] " + line); else FlexLog.LogError("[hot] " + line); }
                     lastErrors = lines;
                     var broken = new Dictionary<string, string>();
                     foreach (var line in lines) { var m = System.Text.RegularExpressions.Regex.Match(line, @"^(Assets/[^(]+)\("); if (m.Success && !broken.ContainsKey(m.Groups[1].Value)) broken[m.Groups[1].Value] = line; }
@@ -1443,9 +1462,9 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
                 var restart = bad.Where(b => b.StartsWith("RESTART")).Concat(notes.Where(n => n.StartsWith("RESTART"))).Select(r => r.Replace("RESTART: ", "")).ToList();
                 memoryResult = restart.Count > 0 ? string.Join("; ", restart) : null;
                 memoryPrev.Clear();
-                if (quiet) { Debug.Log($"[hot] pause point: {label} applied in memory ({methods} methods) · {sw.ElapsedMilliseconds} ms"); return; }
-                foreach (var b in bad) Debug.LogWarning("[hot] " + b);
-                foreach (var n in notes) Debug.Log("[hot] " + n);
+                if (quiet) { FlexLog.Log($"[hot] pause point: {label} applied in memory ({methods} methods) · {sw.ElapsedMilliseconds} ms"); return; }
+                foreach (var b in bad) FlexLog.LogWarning("[hot] " + b);
+                foreach (var n in notes) FlexLog.Log("[hot] " + n);
                 var newTypes = asm.GetTypes().Count(t => t.Namespace != "System.Runtime.CompilerServices" && !t.Name.Contains("__hot") && t.DeclaringType == null && !t.Name.StartsWith("<"));
                 // Brand-new network class: FishNet generates RPC/SyncVar code and registers spawning only during a Unity compile.
                 foreach (var nt in asm.GetTypes().Where(t => !t.Name.Contains("__hot") && t.DeclaringType == null && !t.Name.StartsWith("<")))
@@ -1459,7 +1478,7 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
                 Applied++;
                 foreach (var f in files) sinceRun[f] = restart.Count > 0 ? "applied, part only after restarting Play" : "applied";
                 Status = $"✓ {label}: {methods} methods in {types} classes" + (newTypes > 0 ? $", {newTypes} new classes" : "") + $" · {sw.ElapsedMilliseconds} ms";
-                Debug.Log("[hot] " + Status);
+                FlexLog.Log("[hot] " + Status);
                 if (restart.Count > 0) Status += " · some of it only after restarting Play";
                 try { FilesChecked?.Invoke(files.ToArray(), new Dictionary<string, string>()); } catch { }
                 appliedAt = EditorApplication.timeSinceStartup; newErrors = 0; firstNew = null; rollbackArmed = !undoingApplied;
@@ -1472,7 +1491,7 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
                 if (failed.Count > 0)
                 {
                     foreach (var f in failed.Where(File.Exists)) { var text = File.ReadAllText(f); sources[f] = text; hashes[f] = Hash(text); pending.Add(f); }
-                    Debug.Log("[hot] trying again what did not compile before: " + string.Join(", ", failed.Select(Path.GetFileName)));
+                    FlexLog.Log("[hot] trying again what did not compile before: " + string.Join(", ", failed.Select(Path.GetFileName)));
                     failed.Clear(); due = EditorApplication.timeSinceStartup + 0.05;
                 }
             }
@@ -1483,11 +1502,11 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
                 if (quiet) return;
                 Failed++;
                 Status = $"✗ {label}: {e.GetBaseException().Message}";
-                Debug.LogError("[hot] " + e);
+                FlexLog.LogError("[hot] " + e);
                 Report("ERROR", Status, new[] { e.ToString() });
                 Done?.Invoke(label, false);
             }
-            finally { foreach (var cb in memoryCallbacks) try { cb(memoryResult); } catch (Exception e) { Debug.LogException(e); } }
+            finally { foreach (var cb in memoryCallbacks) try { cb(memoryResult); } catch (Exception e) { FlexLog.LogException(e); } }
         }
 
         // ── pause points (AgentProbePoint): a file's text applied from memory, never written to disk ──
@@ -1543,7 +1562,7 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
                     catch { }
                 });
             }
-            catch (Exception e) { Debug.LogWarning("[hot] warm-up: " + e.Message); }
+            catch (Exception e) { FlexLog.LogWarning("[hot] warm-up: " + e.Message); }
         }
 
         static Type FindType(string name, Assembly except)
@@ -1756,7 +1775,7 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
                 if (!re.IsMatch(text)) continue;
                 sources[kv.Key] = text; hashes[kv.Key] = Hash(text); pending.Add(kv.Key); n++;
             }
-            if (n > 0) { due = EditorApplication.timeSinceStartup + 0.05; Debug.Log($"[hot] {name}: recompiling {n} more file(s) that mention it"); }
+            if (n > 0) { due = EditorApplication.timeSinceStartup + 0.05; FlexLog.Log($"[hot] {name}: recompiling {n} more file(s) that mention it"); }
         }
 
         // FishNet: new OnStart* on already spawned objects — call once (as Unity would at startup).
@@ -1824,7 +1843,7 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
             if (fresh && argc == 0 && startLike.TryGetValue(mn, out var cond))
                 foreach (var o in Object.FindObjectsByType(orig, FindObjectsInactive.Exclude, FindObjectsSortMode.None))
                     if (orig.GetProperty(cond)?.GetValue(o) is bool b && b)
-                        try { call.DynamicInvoke(o); } catch (Exception e) { Debug.LogException(e.InnerException ?? e, o); }
+                        try { call.DynamicInvoke(o); } catch (Exception e) { FlexLog.LogException(e.InnerException ?? e, o); }
             return 1;
         }
 
@@ -1871,7 +1890,7 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
                 try { File.Delete(RestartFile); } catch { }
                 if (EditorApplication.isPlaying)
                 {
-                    try { HotState.Capture(); } catch (Exception e) { Debug.LogWarning("[hot] could not save the game state: " + e.Message); }
+                    try { HotState.Capture(); } catch (Exception e) { FlexLog.LogWarning("[hot] could not save the game state: " + e.Message); }
                     SessionState.SetBool(ReenterKey, true);
                     SessionState.SetBool(ReenterAgentKey, SessionState.GetBool(AgentPlay.AgentPlayKey, false));   // FlexLab's own Play stays its own
                     Report("RESTARTING", "restarting Play: exiting, Unity compiles the code, entering again", new string[0]);
@@ -1976,7 +1995,7 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
         static void Call(Action<object, object> a, object target, object arg)
         {
             try { a(target, arg); }
-            catch (Exception e) { if (EditorApplication.timeSinceStartup - lastError > 1) { lastError = EditorApplication.timeSinceStartup; Debug.LogException(e, target as Object); } }
+            catch (Exception e) { if (EditorApplication.timeSinceStartup - lastError > 1) { lastError = EditorApplication.timeSinceStartup; FlexLog.LogException(e, target as Object); } }
         }
 
         // ── UI event relays (Compiler~/HotEvents.cs): one hidden component per EventSystems interface a class got in Play ──
@@ -1997,11 +2016,11 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
                     {
                         Roslyn.Load();
                         var err = Roslyn.Build(src, Roslyn.With(References()), dll, "FlexLabHotEvents");
-                        if (err != null) { Debug.LogWarning("[hot] UI event relay did not compile: " + err); return null; }
+                        if (err != null) { FlexLog.LogWarning("[hot] UI event relay did not compile: " + err); return null; }
                     }
                     eventsAsm = Assembly.Load(File.ReadAllBytes(dll));
                 }
-                catch (Exception e) { Debug.LogWarning("[hot] UI event relay: " + e.Message); }
+                catch (Exception e) { FlexLog.LogWarning("[hot] UI event relay: " + e.Message); }
             }
             return eventsAsm?.GetType("FlexLab.Live.HotRuntime.HotEvt_" + iface);
         }
@@ -2061,13 +2080,13 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
                 {
                     Roslyn.Load();
                     var err = Roslyn.Build(src, Roslyn.With(References()), dll, "FlexLabHotNet");
-                    if (err != null) { Debug.LogWarning("[hot] FishNet bridge did not compile (new RPCs need a restart): " + err); return null; }
+                    if (err != null) { FlexLog.LogWarning("[hot] FishNet bridge did not compile (new RPCs need a restart): " + err); return null; }
                 }
                 netType = Assembly.Load(File.ReadAllBytes(dll)).GetType("FlexLab.Live.HotRuntime.HotNet");
                 netDll = dll;
                 netType.GetField("Receive").SetValue(null, new Func<object, string, object, object, bool>(NetReceive));
             }
-            catch (Exception e) { Debug.LogWarning("[hot] FishNet bridge: " + e.Message); }
+            catch (Exception e) { FlexLog.LogWarning("[hot] FishNet bridge: " + e.Message); }
             return netType;
         }
 
@@ -2106,11 +2125,11 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
                 {
                     Roslyn.Load();
                     var err = Roslyn.Build(src, Roslyn.With(References()), dll, "FlexLabHotMessages");
-                    if (err != null) { Debug.LogWarning("[hot] message relay did not compile: " + err); return null; }
+                    if (err != null) { FlexLog.LogWarning("[hot] message relay did not compile: " + err); return null; }
                 }
                 proxyType = Assembly.Load(File.ReadAllBytes(dll)).GetType("FlexLab.Live.HotRuntime.HotMessages");
             }
-            catch (Exception e) { Debug.LogWarning("[hot] message relay: " + e.Message); }
+            catch (Exception e) { FlexLog.LogWarning("[hot] message relay: " + e.Message); }
             return proxyType;
         }
 
@@ -2213,7 +2232,7 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
             LastRollbackAt = EditorApplication.timeSinceStartup;
             UndoLast();
             rollbackReason = $"ROLLBACK: the edit caused errors right away ({newErrors} in {(EditorApplication.timeSinceStartup - appliedAt):F1} s) — rolled back: {why}";
-            Debug.LogWarning("[hot] " + rollbackReason);
+            FlexLog.LogWarning("[hot] " + rollbackReason);
         }
         static string rollbackReason;
         /// When the last auto-rollback happened (FlexLab doesn't send teammates an edit that triggered one).
@@ -2292,7 +2311,7 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
                     try { kv.Value(o); }
                     catch (Exception e)
                     {
-                        if (EditorApplication.timeSinceStartup - lastError > 1) { lastError = EditorApplication.timeSinceStartup; Debug.LogException(e, o); }
+                        if (EditorApplication.timeSinceStartup - lastError > 1) { lastError = EditorApplication.timeSinceStartup; FlexLog.LogException(e, o); }
                     }
                 }
             }
@@ -2326,7 +2345,7 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
                     snapshot = d;
                 });
             }
-            catch (Exception e) { Debug.LogWarning("[hot] could not snapshot sources: " + e.Message); }
+            catch (Exception e) { FlexLog.LogWarning("[hot] could not snapshot sources: " + e.Message); }
         }
 
         static bool BuildRefs(IEnumerable<string> changed)
@@ -2348,9 +2367,9 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
                 var outDll = Path.Combine(dir, n + ".dll");
                 var refs = References().Where(r => Path.GetFileNameWithoutExtension(r) != n).ToArray();
                 var err = (string)build.Invoke(null, new object[] { n, files, files.Select(f => snapshot.TryGetValue(f, out var t) ? t : "").ToArray(), refs, defines, unsafeCode, 5000, outDll });
-                if (err != null) { Debug.LogWarning($"[hot] reference assembly {n} did not compile (internal classes in new code — after Play):\n{err}"); continue; }
+                if (err != null) { FlexLog.LogWarning($"[hot] reference assembly {n} did not compile (internal classes in new code — after Play):\n{err}"); continue; }
                 refAsms[n] = outDll; any = true;
-                Debug.Log($"[hot] reference assembly {n} with internal access: {sw.ElapsedMilliseconds} ms (once per Play)");
+                FlexLog.Log($"[hot] reference assembly {n} with internal access: {sw.ElapsedMilliseconds} ms (once per Play)");
             }
             return any;
         }

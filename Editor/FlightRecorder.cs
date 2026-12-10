@@ -105,7 +105,7 @@ namespace FlexLab.Live
                 File.WriteAllText(Path.Combine(ClipDir, "clip.json"), JsonUtility.ToJson(new Clip { frames = caught }));
                 SessionState.SetBool(ClipKey, true);
             }
-            catch (Exception e) { Debug.LogWarning("[flexlab] replay clip not kept: " + e.Message); }
+            catch (Exception e) { FlexLog.LogWarning("[flexlab] replay clip not kept: " + e.Message); }
             ReplayWindow.Open();
         }
 
@@ -126,7 +126,7 @@ namespace FlexLab.Live
             if (now < next) return;
             next = now + 1 / Rate;
             if (SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null || !SystemInfo.supportsAsyncGPUReadback) return;
-            try { Capture(); } catch (Exception e) { Debug.LogWarning("[flexlab] flight recorder: " + e.Message); next = now + 5; }
+            try { Capture(); } catch (Exception e) { FlexLog.LogWarning("[flexlab] flight recorder: " + e.Message); next = now + 5; }
         }
 
         static void Capture()

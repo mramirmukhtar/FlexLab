@@ -74,7 +74,7 @@ namespace FlexLab.Live
         static void Bridge()
         {
             if (hideAsked) { hideAsked = false; HideBrowser(); }
-            while (fromPage.TryDequeue(out var m)) try { FromPage?.Invoke(m); } catch (Exception e) { UnityEngine.Debug.LogException(e); }
+            while (fromPage.TryDequeue(out var m)) try { FromPage?.Invoke(m); } catch (Exception e) { FlexLog.LogException(e); }
         }
 
         public static void Toggle() { if (Active) Stop(); else Start(); }
@@ -180,7 +180,7 @@ namespace FlexLab.Live
                 // gives Unity no sound at all: macOS does that when Unity isn't allowed to use the microphone — then Chrome
                 // dictation from now on (asking the person to allow Unity doesn't work: Unity often isn't even in that list)
                 bool mute = loud == 0 && n > 0 && Application.platform == RuntimePlatform.OSXEditor;
-                if (mute && ++silentStarts >= 2) { MicDenied = true; UnityEngine.Debug.Log("[live] dictation: Unity gets no sound from the microphone — Chrome dictation from now on"); }
+                if (mute && ++silentStarts >= 2) { MicDenied = true; FlexLog.Log("[live] dictation: Unity gets no sound from the microphone — Chrome dictation from now on"); }
                 else if (mute) { chromeOnce = true; mute = false; }   // once: try Chrome for the next click, Groq again after it
                 var why = n < micRate / 3 ? "" : mute ? "Unity gets no sound from the microphone — dictation goes through Chrome now: click the mic again"
                     : loud == 0 ? "Unity gets no sound from the microphone — check it in the system sound settings" : "didn't hear anything — is the microphone on?";
@@ -208,13 +208,13 @@ namespace FlexLab.Live
             if (!silent) return;
             Microphone.End(null); UnityEngine.Object.DestroyImmediate(micClip); micClip = null; micMode = false; Active = false;
             if (++silentStarts >= 2) ToChrome("Unity gets no sound from the microphone");
-            else { chromeOnce = true; UnityEngine.Debug.Log("[live] dictation: Unity's recording was silent — this time through Chrome, Groq again next time"); Start(); Note = "the microphone was silent — dictating through Chrome this time"; Changed?.Invoke(); }
+            else { chromeOnce = true; FlexLog.Log("[live] dictation: Unity's recording was silent — this time through Chrome, Groq again next time"); Start(); Note = "the microphone was silent — dictating through Chrome this time"; Changed?.Invoke(); }
         }
 
         static void ToChrome(string why)
         {
             MicDenied = true;
-            UnityEngine.Debug.Log("[live] dictation: " + why + " — Chrome dictation from now on");
+            FlexLog.Log("[live] dictation: " + why + " — Chrome dictation from now on");
             Start();
             Note = why + " — dictating through Chrome"; Changed?.Invoke();
         }

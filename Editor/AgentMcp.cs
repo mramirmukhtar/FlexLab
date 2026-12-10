@@ -89,7 +89,7 @@ namespace FlexLab.Live
                 var msg = FlexLab.Live.Hot.HotReload.IsDiskFull(e)
                     ? "ERROR the disk is full — Unity can't write files (" + e.Message + "). Tell the person to free disk space; nothing works until then."
                     : $"ERROR {name} failed inside Unity: {e.GetType().Name}: {e.Message}";
-                Debug.LogWarning("[live] FlexLab AI tools: " + msg);
+                FlexLog.LogWarning("[live] FlexLab AI tools: " + msg);
                 return new JObject { ["content"] = new JArray(new JObject { ["type"] = "text", ["text"] = msg }), ["isError"] = true };
             }
         }
@@ -104,10 +104,10 @@ namespace FlexLab.Live
             AssemblyReloadEvents.beforeAssemblyReload += () =>
             {
                 closing = true;
-                try { AgentPlay.BeforeReload(); } catch (Exception e) { Debug.LogException(e); }
-                try { AgentCompile.BeforeReload(); } catch (Exception e) { Debug.LogException(e); }   // a `run` waiting for saved scripts
-                try { AgentPermission.BeforeReload(); AgentTests.BeforeReload(); } catch (Exception e) { Debug.LogException(e); }   // waiting permission cards, a test run
-                try { AnswerOpen(); } catch (Exception e) { Debug.LogException(e); }   // every other call still open gets its answer now
+                try { AgentPlay.BeforeReload(); } catch (Exception e) { FlexLog.LogException(e); }
+                try { AgentCompile.BeforeReload(); } catch (Exception e) { FlexLog.LogException(e); }   // a `run` waiting for saved scripts
+                try { AgentPermission.BeforeReload(); AgentTests.BeforeReload(); } catch (Exception e) { FlexLog.LogException(e); }   // waiting permission cards, a test run
+                try { AnswerOpen(); } catch (Exception e) { FlexLog.LogException(e); }   // every other call still open gets its answer now
                 Stop();
             };
             EditorApplication.quitting += Stop;
@@ -157,7 +157,7 @@ namespace FlexLab.Live
             if (Application.platform != RuntimePlatform.WindowsEditor) return;
             var s = ListeningSocket(p);
             if (s == null || !SetHandleInformation(s.Handle, 1 /* HANDLE_FLAG_INHERIT */, 0))
-                Debug.LogWarning($"[live] FlexLab: couldn't keep the tools port {p} from programs Unity starts; after a script reload a running chat may need Stop");
+                FlexLog.LogWarning($"[live] FlexLab: couldn't keep the tools port {p} from programs Unity starts; after a script reload a running chat may need Stop");
         }
         internal static System.Net.Sockets.Socket ListeningSocket(int p)
         {
@@ -197,7 +197,7 @@ namespace FlexLab.Live
             while (frame.ElapsedMilliseconds < 8 && onMain.TryDequeue(out var a))
             {
                 UnityPhase.StepBegins();
-                try { a(); } catch (Exception e) { Debug.LogException(e); }
+                try { a(); } catch (Exception e) { FlexLog.LogException(e); }
                 UnityPhase.StepEnds();
             }
             HookQueue.Tick();
@@ -224,7 +224,7 @@ namespace FlexLab.Live
             var until = DateTime.UtcNow.AddSeconds(3);
             while (open.Values.Any(o => o.started && !o.reads && !Waits(o.name)) && DateTime.UtcNow < until)
             {
-                while (onMain.TryDequeue(out var a)) try { a(); } catch (Exception e) { Debug.LogException(e); }
+                while (onMain.TryDequeue(out var a)) try { a(); } catch (Exception e) { FlexLog.LogException(e); }
                 System.Threading.Thread.Sleep(2);
             }
             foreach (var kv in open.ToArray())
@@ -279,7 +279,7 @@ namespace FlexLab.Live
                     var o = kv.Value;
                     if (o.name == AgentPermission.Tool || o.name == "dialog") continue;   // the person's card; the dialog tool works without the main thread
                     if (!open.TryRemove(kv.Key, out Open _)) continue;
-                    Debug.LogWarning($"[live] FlexLab AI tools: `{o.name}` ended — Unity's main thread hasn't run for {silent:0} s");
+                    FlexLog.LogWarning($"[live] FlexLab AI tools: `{o.name}` ended — Unity's main thread hasn't run for {silent:0} s");
                     Reply(kv.Key, o.id, Text((o.started ? $"`{o.name}` was running when Unity stopped answering: " : $"`{o.name}` didn't start: ") + why +
                         (o.started ? "\nIt may have taken effect: look before calling it again." : "\nCall it again once Unity answers."), true));
                 }
@@ -355,7 +355,7 @@ namespace FlexLab.Live
                 await c.Response.OutputStream.WriteAsync(bytes, 0, bytes.Length);
                 c.Response.Close();
             }
-            catch (Exception e) { if (!open.TryRemove(c, out _) && closing) return; try { c.Response.StatusCode = 500; c.Response.Close(); } catch { } if (!(e is System.IO.IOException || e is ObjectDisposedException || e is HttpListenerException)) Debug.LogWarning("[live] FlexLab AI tools: " + e.Message); }   // the caller went away before the answer (a relay's short status poll while Unity was busy): nothing to report
+            catch (Exception e) { if (!open.TryRemove(c, out _) && closing) return; try { c.Response.StatusCode = 500; c.Response.Close(); } catch { } if (!(e is System.IO.IOException || e is ObjectDisposedException || e is HttpListenerException)) FlexLog.LogWarning("[live] FlexLab AI tools: " + e.Message); }   // the caller went away before the answer (a relay's short status poll while Unity was busy): nothing to report
         }
 
         /// The command Claude Code runs before each file edit (a PreToolUse hook): it asks this editor whether another chat is
@@ -597,12 +597,12 @@ namespace FlexLab.Live
                 await Main(() =>
                 {
                     if (errs != "" || w != writes || compileAt != 0 || !Quiet()) return false;
-                    Debug.Log("[live] FlexLab AI: the saved scripts compile in memory — Unity compiles them now, while the agent goes on");
+                    FlexLog.Log("[live] FlexLab AI: the saved scripts compile in memory — Unity compiles them now, while the agent goes on");
                     AssetDatabase.Refresh();
                     return true;
                 });
             }
-            catch (Exception e) { Debug.LogWarning("[live] FlexLab AI background compile: " + e.Message); }
+            catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI background compile: " + e.Message); }
         }
 
         static async Task<string> AfterWrite(JObject ev)
@@ -799,6 +799,7 @@ namespace FlexLab.Live
                     }
                 try
                 {
+                    bool waited = state == "busy";
                     var until = DateTime.UtcNow.AddMinutes(20); string stuck = null;
                     while (state == "busy" && DateTime.UtcNow < until)
                     {
@@ -819,7 +820,7 @@ namespace FlexLab.Live
                         return;
                     }
                     string more = null, around = null;
-                    try { more = await MainOr(() => LiveAgent.Meanwhile(session), null); } catch { }
+                    try { more = await MainOr(() => { if (waited) LiveAgent.Released(session); return LiveAgent.Meanwhile(session); }, null); } catch { }
                     // the project's types and objects the message names or describes, with file:line — fewer searches before the first edit
                     try { around = await MainOr(() => ProjectFacts.Around((string)ev["prompt"]), null); } catch { }
                     if (string.IsNullOrWhiteSpace(around) || around.StartsWith("(facts around")) around = null;
@@ -929,7 +930,7 @@ namespace FlexLab.Live
                     bool asked = LiveAgentWindow.AsksQuestion((string)ev["last_assistant_message"] ?? LastAnswer((string)ev["transcript_path"]) ?? "");
                     try { if (!asked) left = await Main(() => LiveAgent.UnfinishedTasks(session)); } catch { }
                     try { if (!asked) added = await Main(() => LiveAgent.MidRunUnlisted(session)); } catch { }
-                    try { broken = await Main(() => DoneGate.Audit(session)); } catch (Exception e) { onMain.Enqueue(() => Debug.LogWarning("[flexlab] done check: " + e.Message)); }
+                    try { broken = await Main(() => DoneGate.Audit(session)); } catch (Exception e) { onMain.Enqueue(() => FlexLog.LogWarning("[flexlab] done check: " + e.Message)); }
                 }
                 var reason = broken ?? "";
                 if (left != null) reason += (reason.Length > 0 ? "\n\n" : "") + "Your task list above the chat still shows these as not done: " + left + ". First call mcp__flexlab__tasks with the whole list as it " +
@@ -949,7 +950,7 @@ namespace FlexLab.Live
                     if ((string)ev["tool_name"] == "Bash") { HookQueue.Add(ev); onMain.Enqueue(HookQueue.Drain); }
                     else RequestChanges.AfterTool(session, files);
                 }
-                catch (Exception e) { onMain.Enqueue(() => Debug.LogWarning("[flexlab] request changes: " + e.Message)); }
+                catch (Exception e) { onMain.Enqueue(() => FlexLog.LogWarning("[flexlab] request changes: " + e.Message)); }
                 var after = await AfterWrite(ev);
                 var guard = files.Count > 0 ? await Main(() => FieldGuard.After(files.Select(f => { try { return Path.GetFullPath(f); } catch { return f; } }))) : null;
                 var tn = await Main(() => LiveAgent.TasksNudge(session));
@@ -1020,7 +1021,7 @@ namespace FlexLab.Live
                 }
                 var note = $"[live] FlexLab AI edit {Path.GetFileName(full)}: chat {me ?? "?"} " + (reply.Length > 0 ? "refused (another chat holds it)" : "allowed");
                 if (reply.Length > 0 && me != null && other != null) { var waiter = me; var holderChat = other; var f = full; onMain.Enqueue(() => LiveAgent.WaitFor(waiter, holderChat, f)); }
-                onMain.Enqueue(() => Debug.Log(note));
+                onMain.Enqueue(() => FlexLog.Log(note));
             }
             // a shell command's start: the .cs files it writes are checked after it (AgentGate)
             if (reply.Length == 0) AgentGate.Before(ev);
@@ -1035,7 +1036,7 @@ namespace FlexLab.Live
                     if (shell) await Main(() => { RequestChanges.BeforeShell(session, rc, rq, rt); return true; });
                     else RequestChanges.BeforeTool(session, rc, rq, rt, files);
                 }
-                catch (Exception e) { onMain.Enqueue(() => Debug.LogWarning("[flexlab] request changes: " + e.Message)); }
+                catch (Exception e) { onMain.Enqueue(() => FlexLog.LogWarning("[flexlab] request changes: " + e.Message)); }
             return reply;
         }
 
@@ -1140,7 +1141,7 @@ namespace FlexLab.Live
                     ["then"] = new JObject { ["type"] = "string", ["description"] = "C# lines run right after the replay ends, in the same check (e.g. return Hot.Find(\"Player\").transform.position;)" },
                 }));
             try { foreach (var t in ProjectTools.List()) all.Add(t); }   // the project's own [FlexLabTool] methods, for every agent
-            catch (Exception e) { Debug.LogWarning("[flexlab] project tools: " + e.Message); }
+            catch (Exception e) { FlexLog.LogWarning("[flexlab] project tools: " + e.Message); }
             if (!external) return all;
             foreach (var t in all.Where(t => (string)t["name"] is "tasks" or "chats" or "message" || (string)t["name"] == AgentPermission.Tool).ToList()) t.Remove();
             foreach (var t in ExternalTools()) all.Add(t);
@@ -1858,7 +1859,7 @@ namespace FlexLab.Live
                 var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 try { tcs.SetResult(f()); } catch (Exception e) { tcs.SetException(e); }
                 var ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000 / System.Diagnostics.Stopwatch.Frequency;
-                if (ms > SlowMs && o != null) Debug.Log($"[flexlab] the `{o.name}` call held Unity for {ms} ms");
+                if (ms > SlowMs && o != null) FlexLog.Log($"[flexlab] the `{o.name}` call held Unity for {ms} ms");
             });
             return tcs.Task;
         }

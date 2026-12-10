@@ -27,7 +27,7 @@ namespace FlexLab.Live
                 s["type"] = "stdio"; s["command"] = mono; s["args"] = new JArray(exe, url, Config); s["env"] = new JObject { ["MONO_PATH"] = lib };
                 var t = o.ToString(Newtonsoft.Json.Formatting.None); return t.Substring(1, t.Length - 2);
             }
-            catch (Exception e) { Debug.LogWarning("[live] FlexLab AI: tools go without the reload relay (" + e.Message + ")"); return entry; }
+            catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI: tools go without the reload relay (" + e.Message + ")"); return entry; }
         }
 
         /// The relay as a stdio server for an outside client's config (Claude Desktop, Cursor, Codex): command, its arguments and
@@ -70,7 +70,7 @@ namespace FlexLab.Live
                         }
                     if (!proc.HasExited) proc.Kill();   // the port is someone else's: the next one
                 }
-                catch (Exception e) { Debug.LogWarning("[live] FlexLab AI: tools front didn't start (" + e.Message + ")"); break; }
+                catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI: tools front didn't start (" + e.Message + ")"); break; }
             }
             stop();
             return 0;
@@ -152,7 +152,7 @@ namespace FlexLab.Live
                 if (!p.WaitForExit(5000) || said.Result.Trim() != "ok") throw new Exception("it didn't start");
                 exe = built;
             }
-            catch (Exception e) { Debug.LogWarning("[live] FlexLab AI: tools go without the reload relay (" + e.Message + ")"); }
+            catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI: tools go without the reload relay (" + e.Message + ")"); }
             return exe != null;
         }
 

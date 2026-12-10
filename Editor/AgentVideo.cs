@@ -94,7 +94,7 @@ namespace FlexLab.Live
                 StartInfo = new ProcessStartInfo(exe, $"-y -loglevel error -f rawvideo -pix_fmt rgba -s {w}x{h} -r {Fps} -i - {flip}-c:v libx264 -preset veryfast -pix_fmt yuv420p -movflags +faststart \"{file}\"")
                 { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardError = true, CreateNoWindow = true },
             };
-            try { ff.Start(); } catch (Exception e) { ff = null; Debug.LogWarning("[flexlab] video: ffmpeg didn't start: " + e.Message); return false; }
+            try { ff.Start(); } catch (Exception e) { ff = null; FlexLog.LogWarning("[flexlab] video: ffmpeg didn't start: " + e.Message); return false; }
             pipe = ff.StandardInput.BaseStream;
             var q = queue = new System.Collections.Concurrent.BlockingCollection<byte[]>(8); var into = pipe; dropped = 0;
             writer = new System.Threading.Thread(() =>
@@ -129,7 +129,7 @@ namespace FlexLab.Live
             {
                 inFlight--;
                 if (r.hasError || into != pipe || pipe == null || queue == null) return;
-                if (failed != null) { Debug.LogWarning("[flexlab] video: " + failed); Stop("an error"); return; }
+                if (failed != null) { FlexLog.LogWarning("[flexlab] video: " + failed); Stop("an error"); return; }
                 try { if (!queue.TryAdd(r.GetData<byte>().ToArray())) dropped++; } catch (InvalidOperationException) { }
             }));
         }
@@ -151,7 +151,7 @@ namespace FlexLab.Live
             var secs = frames / (float)Fps;
             if (!File.Exists(file) || new FileInfo(file).Length == 0) return ($"video failed ({why}): {err}", true);
             var said = $"video ({why}): {file} — {secs:0.#} s, {frames} frames{(dropped > 0 ? $" ({dropped} dropped: the encoder was slower than the game)" : "")}, {new FileInfo(file).Length / 1024} KB";
-            Debug.Log("[flexlab] " + said);
+            FlexLog.Log("[flexlab] " + said);
             lastSaid = said;
             return (said, false);
         }

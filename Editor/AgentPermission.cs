@@ -79,7 +79,7 @@ namespace FlexLab.Live
             lock (pending) { pending.Add(ask); live[ask.id] = (ctx, done); }
             _ = AgentMcp.OnMain(() =>
             {
-                Debug.Log($"[live] FlexLab AI asks to use {tool}: {ask.summary}");
+                FlexLog.Log($"[live] FlexLab AI asks to use {tool}: {ask.summary}");
                 UnityEditorInternal.InternalEditorUtility.RepaintAllViews();
                 return true;
             });
@@ -99,7 +99,7 @@ namespace FlexLab.Live
             Finish(ask, choice == Choice.Deny ? Deny(ask.tool == "ExitPlanMode" ? "The person wants to change the plan. Ask in one line what to change and wait for their answer; don't start the work."
                 : "The person denied this. Don't try another way around it; ask them or go on without it.") : Allow(JObject.Parse(ask.input)));
             foreach (var o in also) Finish(o, Allow(JObject.Parse(o.input)));
-            Debug.Log($"[live] FlexLab AI permission {ask.tool}: {choice}");
+            FlexLog.Log($"[live] FlexLab AI permission {ask.tool}: {choice}");
         }
 
         /// Deny every card of a chat (the person stopped it).
@@ -126,7 +126,7 @@ namespace FlexLab.Live
                 var body = Encoding.UTF8.GetBytes(json);
                 var head = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
                 try { AgentPlay.Carried.Write(ask.fd, head.Concat(body).ToArray()); }
-                catch (Exception e) { Debug.LogWarning("[live] FlexLab AI permission: could not answer after the script reload: " + e.Message); }
+                catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI permission: could not answer after the script reload: " + e.Message); }
             }
             UnityEditorInternal.InternalEditorUtility.RepaintAllViews();
         }
@@ -140,7 +140,7 @@ namespace FlexLab.Live
                 {
                     if (!live.TryGetValue(a.id, out var l) || l.ctx == null) continue;
                     try { a.fd = AgentPlay.Carried.Take(l.ctx); }
-                    catch (Exception e) { Debug.LogWarning("[live] FlexLab AI permission: the card can't wait over the script reload: " + e.Message); }
+                    catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI permission: the card can't wait over the script reload: " + e.Message); }
                 }
                 live.Clear();
                 SessionState.SetString(PendingKey, JsonConvert.SerializeObject(pending.Where(a => a.fd >= 0).ToList()));

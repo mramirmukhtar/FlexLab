@@ -343,7 +343,7 @@ namespace FlexLab.Live
             if (string.IsNullOrEmpty(text)) return;
             Log.Add(DateTime.Now.ToString("HH:mm:ss") + "  " + text);
             if (Log.Count > 50) Log.RemoveAt(0);
-            Debug.Log("[live] " + text);
+            FlexLog.Log("[live] " + text);
             Changed?.Invoke();
         }
 
@@ -377,7 +377,7 @@ namespace FlexLab.Live
         {
             if (!LiveSession.Active || LiveSession.IsHost) return paths;
             var kept = paths.Where(p => !p.EndsWith(".unity")).ToArray();
-            if (kept.Length != paths.Length) Debug.Log("[live] in a live session the host saves the scene, not saving it here");
+            if (kept.Length != paths.Length) FlexLog.Log("[live] in a live session the host saves the scene, not saving it here");
             return kept;
         }
     }

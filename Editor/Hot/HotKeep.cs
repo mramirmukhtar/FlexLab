@@ -70,7 +70,7 @@ namespace FlexLab.Live.Hot
                         // New classes aren't compiled yet (code changed in Play) — cancel this Play entry: compile, keep what was made, enter again.
                         EditorApplication.isPlaying = false;
                         SessionState.SetBool(ReenterKey, true);
-                        Debug.Log("[hot] compiling code to keep what was made in Play in the scene — Play will start by itself");
+                        FlexLog.Log("[hot] compiling code to keep what was made in Play in the scene — Play will start by itself");
                         Later.Run(() => AssetDatabase.Refresh());
                     }
                 }
@@ -80,7 +80,7 @@ namespace FlexLab.Live.Hot
             // Unity crashed in Play (or before applying): the journal exists but memory is empty → apply on startup.
             if (!EditorApplication.isPlayingOrWillChangePlaymode && File.Exists(Journal) && SessionState.GetString(Key, "").Length == 0)
             {
-                try { SessionState.SetString(Key, File.ReadAllText(Journal)); Debug.Log("[hot] Unity closed before Play ended — restoring what was made in Play from the journal"); } catch { }
+                try { SessionState.SetString(Key, File.ReadAllText(Journal)); FlexLog.Log("[hot] Unity closed before Play ended — restoring what was made in Play from the journal"); } catch { }
             }
             // After a script reload (new classes now exist) — apply what was postponed.
             if (!EditorApplication.isPlayingOrWillChangePlaymode && SessionState.GetString(Key, "").Length > 0)
@@ -130,7 +130,7 @@ namespace FlexLab.Live.Hot
                 else { EditorSceneManager.CloseScene(SceneManager.GetSceneByPath(path), true); EditorSceneManager.OpenScene(path, OpenSceneMode.Additive); }
             }
             var msg = "scene changed on disk during Play — reloaded it from disk: " + string.Join(", ", changed.Select(System.IO.Path.GetFileNameWithoutExtension));
-            Debug.Log("[hot] " + msg);
+            FlexLog.Log("[hot] " + msg);
             HotReload.Report("OK", msg, new string[0]);
         }
 
@@ -152,7 +152,7 @@ namespace FlexLab.Live.Hot
         }
         static void Forget() { original.Clear(); keep.Clear(); fieldEdits.Clear(); }
         /// Called from HotReload when leaving Play — before the values of new fields are reset.
-        internal static void Exiting() { try { if (Enabled) Save(); } catch (Exception e) { Debug.LogWarning("[hot] could not record what was made in Play: " + e.Message); Receipt("NOT kept — could not record what was made in Play: " + e.Message); } Forget(); }
+        internal static void Exiting() { try { if (Enabled) Save(); } catch (Exception e) { FlexLog.LogWarning("[hot] could not record what was made in Play: " + e.Message); Receipt("NOT kept — could not record what was made in Play: " + e.Message); } Forget(); }
 
         /// Keep after Play: an object created in the game (whole, with children) or a component added in the game.
         /// prefab — path to a prefab: added components (and their values) go into it (for spawned objects); a prefab that
@@ -189,7 +189,7 @@ namespace FlexLab.Live.Hot
             line = "after Play: " + line;
             SessionState.SetString(ReceiptKey, (SessionState.GetString(ReceiptKey, "") + "\n" + line).Trim());
             try { if (File.Exists(HotReload.RunResult)) File.AppendAllText(HotReload.RunResult, line + "\n"); } catch { }
-            try { Kept?.Invoke(line); } catch (Exception e) { Debug.LogException(e); }
+            try { Kept?.Invoke(line); } catch (Exception e) { FlexLog.LogException(e); }
         }
         internal static string TakeReceipt() { var s = SessionState.GetString(ReceiptKey, ""); if (s.Length > 0) SessionState.EraseString(ReceiptKey); return s; }
 
@@ -550,8 +550,8 @@ namespace FlexLab.Live.Hot
                 var saved = touched.All(s => !s.isDirty);
                 var msg = $"kept what was made in Play ({report.Count}): {string.Join(", ", report.Distinct().Take(10))}" +
                           (touched.Count == 0 ? "" : saved ? " — scene saved" : " — scene changed, please save it");
-                Debug.Log("[hot] " + msg);
-                foreach (var l in lost) Debug.LogWarning("[hot] could not carry over from Play: " + l);
+                FlexLog.Log("[hot] " + msg);
+                foreach (var l in lost) FlexLog.LogWarning("[hot] could not carry over from Play: " + l);
                 HotReload.Report(lost.Count > 0 && report.Count == 0 ? "ERROR" : "OK", msg, lost.Select(l => "KEEP: could not carry over " + l));
                 Receipt(msg + (lost.Count > 0 ? "; could NOT carry over: " + string.Join("; ", lost.Take(5)) : ""));
             }

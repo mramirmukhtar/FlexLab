@@ -83,7 +83,7 @@ namespace FlexLab.Live
             if (waiting != null && waitingCtx != null)
             {
                 try { op["fd"] = AgentPlay.Carried.Take(waitingCtx); }
-                catch (Exception e) { Debug.LogWarning("[live] FlexLab AI tests: the request can't wait over the script reload: " + e.Message); }
+                catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI tests: the request can't wait over the script reload: " + e.Message); }
                 waiting = null; waitingCtx = null;
             }
             SessionState.SetString(OpKey, op.ToString(Formatting.None));
@@ -102,7 +102,7 @@ namespace FlexLab.Live
             var body = Encoding.UTF8.GetBytes(json);
             var head = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
             try { AgentPlay.Carried.Write(fd, head.Concat(body).ToArray()); }
-            catch (Exception e) { Debug.LogWarning("[live] FlexLab AI tests: could not answer after the script reload: " + e.Message); }
+            catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI tests: could not answer after the script reload: " + e.Message); }
         }
 
         static JObject Text(string text, bool error) => new JObject

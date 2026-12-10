@@ -302,7 +302,7 @@ namespace FlexLab.Live
                 echo["move:" + to] = "1";
                 Directory.CreateDirectory(Path.GetDirectoryName(to));
                 var err = AssetDatabase.MoveAsset(from, to);
-                if (!string.IsNullOrEmpty(err)) Debug.LogWarning("[live] could not move " + from + ": " + err);
+                if (!string.IsNullOrEmpty(err)) FlexLog.LogWarning("[live] could not move " + from + ": " + err);
                 Received++;
             }
         }

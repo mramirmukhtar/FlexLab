@@ -263,7 +263,7 @@ namespace FlexLab.Live
 
         static void Tick()
         {
-            while (main.TryDequeue(out var a)) try { a(); } catch (Exception e) { Debug.LogException(e); }
+            while (main.TryDequeue(out var a)) try { a(); } catch (Exception e) { FlexLog.LogException(e); }
             WatchAdd();
             var now = EditorApplication.timeSinceStartup;
             if (now - checkedAt > 5)
@@ -335,7 +335,7 @@ namespace FlexLab.Live
                     else { p.WaitForExit(); code = p.ExitCode; }
                 }
                 catch (Exception e) { OnMain(() => row.lines.Add(e.Message)); }
-                OnMain(() => { row.busy = false; row.failed = code != 0; try { done?.Invoke(code == 0); } catch (Exception e) { Debug.LogException(e); } Changed?.Invoke(); });
+                OnMain(() => { row.busy = false; row.failed = code != 0; try { done?.Invoke(code == 0); } catch (Exception e) { FlexLog.LogException(e); } Changed?.Invoke(); });
             });
         }
 
@@ -369,11 +369,11 @@ namespace FlexLab.Live
             Stream(row, psi, ok =>
             {
                 var cli = UnityCli;
-                if (cli != null) { row.failed = false; Note = "Unity CLI installed: " + cli; Debug.Log("[flexlab] " + Note); AddPipeline(row); return; }
+                if (cli != null) { row.failed = false; Note = "Unity CLI installed: " + cli; FlexLog.Log("[flexlab] " + Note); AddPipeline(row); return; }
                 row.failed = true;
                 var last = row.lines.LastOrDefault(l => Regex.IsMatch(l, "error|fail|denied|could not|cannot|unable", RegexOptions.IgnoreCase)) ?? row.lines.LastOrDefault() ?? "no output";
                 Note = ok ? "the installer finished, but there's no unity in " + string.Join(" or ", CliDirs().Take(2)) + " — " + last : "the Unity CLI didn't install: " + last;
-                Debug.LogWarning("[flexlab] " + Note + "\n" + string.Join("\n", row.lines));
+                FlexLog.LogWarning("[flexlab] " + Note + "\n" + string.Join("\n", row.lines));
             });
             Changed?.Invoke();
         }
@@ -394,7 +394,7 @@ namespace FlexLab.Live
             if (adding.Status == StatusCode.Failure)
             {
                 row.failed = true; Note = "couldn't add " + PipelinePackage + ": " + (adding.Error?.message ?? "Package Manager failed");
-                row.lines.Add(Note); Debug.LogWarning("[flexlab] " + Note);
+                row.lines.Add(Note); FlexLog.LogWarning("[flexlab] " + Note);
             }
             else Note = PipelinePackage + " " + adding.Result?.version + " added";
             adding = null; Changed?.Invoke();
@@ -470,7 +470,7 @@ namespace FlexLab.Live
                     else Process.Start(new ProcessStartInfo("/usr/bin/open", "-a Terminal " + Q(f)) { UseShellExecute = false });
                 }
             }
-            catch (Exception e) { Debug.LogWarning("[flexlab] couldn't open a terminal: " + e.Message); }
+            catch (Exception e) { FlexLog.LogWarning("[flexlab] couldn't open a terminal: " + e.Message); }
         }
 
         static string WhereOnPath(string exe)

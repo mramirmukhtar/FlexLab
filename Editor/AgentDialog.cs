@@ -181,7 +181,7 @@ namespace FlexLab.Live
             var mode = Marshal.ReadIntPtr(dlsym(dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", 1), "kCFRunLoopDefaultMode"));
             var until = DateTime.UtcNow.AddSeconds(2);
             while (System.Threading.Volatile.Read(ref queued) > 0 && DateTime.UtcNow < until) CFRunLoopRunInMode(mode, 0.01, 1);
-            if (queued > 0) Debug.LogWarning($"[FlexLab] {queued} dialog read(s) still queued at a script reload");
+            if (queued > 0) FlexLog.LogWarning($"[FlexLab] {queued} dialog read(s) still queued at a script reload");
         }
 
         static T OnMain<T>(Func<T> f, int ms = 3000)

@@ -32,7 +32,7 @@ namespace FlexLab.Live
         static Task working;
 
         internal static JObject Read() { try { return System.IO.File.Exists(File) ? JObject.Parse(System.IO.File.ReadAllText(File)) : new JObject(); } catch { return new JObject(); } }
-        internal static void Write(JObject j) { try { Directory.CreateDirectory(Path.GetDirectoryName(File)); System.IO.File.WriteAllText(File, j.ToString()); } catch (Exception e) { Debug.LogWarning("[flexlab] " + e.Message); } }
+        internal static void Write(JObject j) { try { Directory.CreateDirectory(Path.GetDirectoryName(File)); System.IO.File.WriteAllText(File, j.ToString()); } catch (Exception e) { FlexLog.LogWarning("[flexlab] " + e.Message); } }
         public static bool Connected => (bool?)Read()["connected"] == true;
 
         /// This project's token (made once and kept) and the ports to try in order: the saved one, the project's own (from a
@@ -46,7 +46,7 @@ namespace FlexLab.Live
             var made = (string)j["project"];
             if (made != null ? made != here : j["port"] != null && (int?)j["port"] != OwnPort())
             {
-                if (j.HasValues) Debug.Log("[flexlab] FlexLab's address here came from another folder (a copied project): making this project its own");
+                if (j.HasValues) FlexLog.Log("[flexlab] FlexLab's address here came from another folder (a copied project): making this project its own");
                 j = new JObject();
             }
             if (made != here) { j["project"] = here; Write(j); }
@@ -86,7 +86,7 @@ namespace FlexLab.Live
             {
                 // also when an earlier FlexLab registered Claude Code through the stdio relay: the plain address waits over reloads now (the front)
                 bool relayMoved = LiveAgent.ClaudePath.Length > 0 && j["claudeRelay"] != null;
-                if ((int?)j["registeredPort"] != port || (string)j["registeredToken"] != token || relayMoved) { Debug.Log("[flexlab] FlexLab tools moved to port " + port + ": registering them again"); Connect(FlexClients.All().Any(c => c.Has)); }
+                if ((int?)j["registeredPort"] != port || (string)j["registeredToken"] != token || relayMoved) { FlexLog.Log("[flexlab] FlexLab tools moved to port " + port + ": registering them again"); Connect(FlexClients.All().Any(c => c.Has)); }
                 else EditorApplication.delayCall += () =>
                 {
                     // Claude Code's own config can lose the entry (a running Claude Code writes its whole file back from memory):
@@ -95,21 +95,21 @@ namespace FlexLab.Live
                     if (want != null && LiveAgent.ClaudePath.Length > 0)
                         System.Threading.Tasks.Task.Run(() => ClaudeKnows(root, want, win)).ContinueWith(t =>
                         {
-                            if (t.Result == false) FlexSetup.OnMain(() => { Debug.Log("[flexlab] Claude Code's entry for this project points elsewhere: registering FlexLab's tools again"); Connect(false); });
+                            if (t.Result == false) FlexSetup.OnMain(() => { FlexLog.Log("[flexlab] Claude Code's entry for this project points elsewhere: registering FlexLab's tools again"); Connect(false); });
                         });
                     try { WriteRules(); } catch { }   // keeps the rules the same as this FlexLab version's
-                    try { WriteAppGuard(); } catch (Exception e) { Debug.LogWarning("[flexlab] .claude/settings.local.json: " + e.Message); }
+                    try { WriteAppGuard(); } catch (Exception e) { FlexLog.LogWarning("[flexlab] .claude/settings.local.json: " + e.Message); }
                     // the other agents start the relay by its path: a new Unity version or FlexLab update builds a new one
                     try
                     {
                         if (FlexClients.All().Any(c => c.Has) && McpRelay.Stdio(Url)?.args[0] is string exe && exe != (string)Read()["registeredRelay"])
                         {
-                            Debug.Log("[flexlab] FlexLab's relay changed: updating the other agents' entries");
+                            FlexLog.Log("[flexlab] FlexLab's relay changed: updating the other agents' entries");
                             FlexClients.Connect(Url);
                             var j2 = Read(); j2["registeredRelay"] = exe; Write(j2);
                         }
                     }
-                    catch (Exception e) { Debug.LogWarning("[flexlab] other agents: " + e.Message); }
+                    catch (Exception e) { FlexLog.LogWarning("[flexlab] other agents: " + e.Message); }
                 };
             }
             else if (j["auto"] == null && !Application.isBatchMode)
@@ -122,7 +122,7 @@ namespace FlexLab.Live
         {
             if (Busy || Connected || Url == null || LiveAgent.ClaudePath.Length == 0) return;
             var j = Read(); j["auto"] = true; Write(j);
-            Debug.Log("[flexlab] " + why + ": giving your Claude Code FlexLab's tools in this project");
+            FlexLog.Log("[flexlab] " + why + ": giving your Claude Code FlexLab's tools in this project");
             Connect(false);   // Claude Code only: the other agents' files in the person's home are written only from the Connect button
         }
 
@@ -225,7 +225,7 @@ namespace FlexLab.Live
             if (others)
             {
                 try { said = FlexClients.Connect(url); } catch (Exception e) { said.Add("other agents: " + e.Message); }
-                foreach (var s in said) Debug.Log("[flexlab] " + s);   // names and steps only: the address (its token) never goes to the log
+                foreach (var s in said) FlexLog.Log("[flexlab] " + s);   // names and steps only: the address (its token) never goes to the log
                 var relayExe = McpRelay.Stdio(url)?.args[0];
                 if (relayExe != null) { var jr = Read(); jr["registeredRelay"] = relayExe; Write(jr); }
             }
@@ -256,7 +256,7 @@ namespace FlexLab.Live
                 {
                     if (code != 0)
                     {
-                        Note = "Claude Code: couldn't connect: " + Last(output) + Others(); Debug.LogWarning("[flexlab] claude mcp add failed (exit " + code + ")");
+                        Note = "Claude Code: couldn't connect: " + Last(output) + Others(); FlexLog.LogWarning("[flexlab] claude mcp add failed (exit " + code + ")");
                         if (othersOk) { var jo = Read(); jo["connected"] = true; jo["registeredPort"] = port; jo["registeredToken"] = token; Write(jo); }
                     }
                     else
@@ -264,10 +264,10 @@ namespace FlexLab.Live
                         var j = Read(); j["connected"] = true; j["registeredPort"] = port; j["registeredToken"] = token;
                         j.Remove("claudeRelay");
                         Write(j);
-                        try { WriteAppGuard(); } catch (Exception e) { Debug.LogWarning("[flexlab] .claude/settings.local.json: " + e.Message); }
+                        try { WriteAppGuard(); } catch (Exception e) { FlexLog.LogWarning("[flexlab] .claude/settings.local.json: " + e.Message); }
                         try { WriteRules(); Note = "connected — start Claude Code in this project's folder" + Others(); }
                         catch (Exception e) { Note = "connected, but CLAUDE.local.md couldn't be written: " + e.Message; }
-                        Debug.Log("[flexlab] FlexLab tools registered for Claude Code in this project (" + Name + " → port " + port + (shared ? ", this folder's .mcp.json: a git worktree" : "") + ")");
+                        FlexLog.Log("[flexlab] FlexLab tools registered for Claude Code in this project (" + Name + " → port " + port + (shared ? ", this folder's .mcp.json: a git worktree" : "") + ")");
                     }
                     Changed?.Invoke(); FlexSetup.Refresh();
                 });
@@ -289,11 +289,11 @@ namespace FlexLab.Live
             {
                 FlexSetup.OnMain(() =>
                 {
-                    try { RemoveMcpJson(Path.GetFullPath(".")); } catch (Exception e) { Debug.LogWarning("[flexlab] .mcp.json: " + e.Message); }
+                    try { RemoveMcpJson(Path.GetFullPath(".")); } catch (Exception e) { FlexLog.LogWarning("[flexlab] .mcp.json: " + e.Message); }
                     var j = Read(); j["connected"] = false; j.Remove("registeredPort"); j.Remove("registeredToken"); j.Remove("registeredRelay"); Write(j);
-                    try { RemoveRules(); } catch (Exception e) { Debug.LogWarning("[flexlab] CLAUDE.local.md: " + e.Message); }
-                    try { RemoveAppGuard(); } catch (Exception e) { Debug.LogWarning("[flexlab] .claude/settings.local.json: " + e.Message); }
-                    Note = "disconnected"; Debug.Log("[flexlab] FlexLab tools removed from Claude Code in this project");
+                    try { RemoveRules(); } catch (Exception e) { FlexLog.LogWarning("[flexlab] CLAUDE.local.md: " + e.Message); }
+                    try { RemoveAppGuard(); } catch (Exception e) { FlexLog.LogWarning("[flexlab] .claude/settings.local.json: " + e.Message); }
+                    Note = "disconnected"; FlexLog.Log("[flexlab] FlexLab tools removed from Claude Code in this project");
                     Changed?.Invoke(); FlexSetup.Refresh();
                 });
             });

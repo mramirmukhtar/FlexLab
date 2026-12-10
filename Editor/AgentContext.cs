@@ -152,7 +152,7 @@ namespace FlexLab.Live
                 sb.Append(Selected());
                 return sb.Length == 0 ? "" : sb.Append('\n').ToString();
             }
-            catch (Exception e) { Debug.LogWarning("[flexlab] request context: " + e.Message); return ""; }
+            catch (Exception e) { FlexLog.LogWarning("[flexlab] request context: " + e.Message); return ""; }
         }
 
         /// What the person has selected in Unity now: objects with their components; one object or asset with its real values.

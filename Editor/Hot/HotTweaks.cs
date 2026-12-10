@@ -222,7 +222,7 @@ namespace FlexLab.Live.Hot
                 bool saved = true;
                 foreach (var kv in cleanBefore) { var sc = SceneManager.GetSceneByPath(kv.Key); if (kv.Value && sc.IsValid()) EditorSceneManager.SaveScene(sc); else saved = false; }
                 var msg = $"kept tweaks from Play ({ok}): {string.Join(", ", names.Distinct().Take(8))} — " + (saved ? "scene saved" : "scene changed, please save it");
-                Debug.Log("[hot] " + msg);
+                FlexLog.Log("[hot] " + msg);
                 HotReload.Report("OK", msg, new string[0]);
                 HotKeep.Receipt(msg);
             }

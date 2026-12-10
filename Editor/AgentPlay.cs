@@ -78,7 +78,7 @@ namespace FlexLab.Live
                 EditorApplication.update -= tick;
                 if (!SessionState.GetBool(AgentPlayKey, false) || AgentMcp.LastOutsideCheck > at || OthersIn("outside") != null) return;
                 SessionState.SetBool(AgentMcp.PausedKey, false); EditorApplication.isPaused = false; EditorApplication.ExitPlaymode();
-                Debug.Log("[flexlab] left Play: the outside agent that checked in it finished its turn");
+                FlexLog.Log("[flexlab] left Play: the outside agent that checked in it finished its turn");
             };
             EditorApplication.update += tick;
         }
@@ -187,7 +187,7 @@ namespace FlexLab.Live
                     if (ids.Count > 0) SessionState.SetString(UnfocusedKey, string.Join(",", ids));
                 }
             }
-            catch (Exception e) { Debug.LogWarning("[live] Play without focus: " + e.Message); }
+            catch (Exception e) { FlexLog.LogWarning("[live] Play without focus: " + e.Message); }
             EditorApplication.EnterPlaymode();
         }
 
@@ -207,6 +207,7 @@ namespace FlexLab.Live
 
         static void OnLog(string message, string stack, LogType type)
         {
+            if (FlexLog.Replaying) return;   // FlexLab's own message from another thread, not the game's
             if (op == null || (string)op["phase"] == "checking") return;   // a check's own log is in its result
             if (type == LogType.Warning) { op["warnings"] = (int)op["warnings"] + 1; return; }
             if (type == LogType.Log) return;
@@ -362,7 +363,7 @@ namespace FlexLab.Live
                 var json = new JObject { ["jsonrpc"] = "2.0", ["id"] = id != null ? JToken.Parse(id) : null, ["result"] = result }.ToString(Newtonsoft.Json.Formatting.None);
                 var body = Encoding.UTF8.GetBytes(json);
                 var head = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
-                try { Carried.Write(fd, head.Concat(body).ToArray()); } catch (Exception e) { Debug.LogWarning("[live] FlexLab AI play: could not answer after the reload: " + e.Message); }
+                try { Carried.Write(fd, head.Concat(body).ToArray()); } catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI play: could not answer after the reload: " + e.Message); }
             }
         }
 
@@ -373,7 +374,7 @@ namespace FlexLab.Live
             if (live != null && liveCtx != null)
             {
                 long fd = -1;
-                try { fd = Carried.Take(liveCtx); } catch (Exception e) { Debug.LogWarning("[live] FlexLab AI play: the request can't wait over the script reload: " + e.Message); }
+                try { fd = Carried.Take(liveCtx); } catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI play: the request can't wait over the script reload: " + e.Message); }
                 if (fd >= 0) op["fd"] = fd;
                 else
                 {

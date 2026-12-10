@@ -74,7 +74,7 @@ namespace FlexLab.Live
         static Task<string> fileRun;
         static void Tick()
         {
-            while (main.TryDequeue(out var a)) { try { a(); } catch (Exception e) { Debug.LogException(e); } }
+            while (main.TryDequeue(out var a)) { try { a(); } catch (Exception e) { FlexLog.LogException(e); } }
             foreach (var id in asks.Where(kv => EditorApplication.timeSinceStartup > kv.Value.until).Select(kv => kv.Key).ToList()) Finish(id);
             // File channel for agents without the Unity CLI.
             if (fileRun == null && File.Exists(File_))

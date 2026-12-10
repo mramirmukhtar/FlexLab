@@ -1,5 +1,11 @@
 # What's new in FlexLab
 
+## 0.6.104 — 2026-12-10
+- `Hot.Shot(name, target)` is one picture of the thing itself, framed close from its open side, not a 2×2 sheet; its result line says whether the game camera sees it (how much of the view, or what hides it). It frames the meshes the game camera draws: particles, trails, lines, shadow-only parts and trigger zones no longer pull the camera hundreds of metres away so the thing is a dot. `Hot.Shot(name, cam: c)` now really shows that camera's view.
+- A sound changed on disk during Play is reloaded with the game's sources that play it stopped first and resumed after, from where they were: Unity's audio thread no longer plays a clip while it is being replaced.
+- FlexLab never writes to Unity's Console from a background thread: its messages from timers, sockets and tasks wait for the main thread. One such warning (`run` ended, Unity's main thread had stopped) crashed Unity once its allocator table was full.
+- A message from the Claude app or a terminal that waited for FlexLab AI stands after the answer it waited for when the conversation is opened in the Claude app (before, it stood above that answer, and its own reply read as the end of FlexLab AI's).
+
 ## 0.6.103 — 2026-12-09
 - The FlexLab MCP window shows attachments as the same cards as FlexLab AI's input. Pictures appear as thumbnails, and objects, files, pins, paths and areas as tiles. The cards scroll sideways, a click shows the thing in Unity, and × removes it. A card dragged into the text puts its "@name" where it is dropped, with the same pill behind it. Both windows now use one shared strip (AttachStrip).
 

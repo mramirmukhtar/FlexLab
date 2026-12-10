@@ -65,9 +65,9 @@ namespace FlexLab.Live
                     }
                     AssetDatabase.ImportAsset(path);
                     seen[path] = File.GetLastWriteTimeUtc(path);
-                    Debug.Log("[live] FlexLab AI changed " + path + " on disk: opened it again" + (s.isDirty ? " (unsaved edits kept in Library/FlexLabLive/scene-backups)" : ""));
+                    FlexLog.Log("[live] FlexLab AI changed " + path + " on disk: opened it again" + (s.isDirty ? " (unsaved edits kept in Library/FlexLabLive/scene-backups)" : ""));
                 }
-                catch (Exception e) { Debug.LogWarning("[live] couldn't open " + path + " again: " + e.Message); }
+                catch (Exception e) { FlexLog.LogWarning("[live] couldn't open " + path + " again: " + e.Message); }
             }
         }
     }

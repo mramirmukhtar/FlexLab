@@ -120,7 +120,7 @@ namespace FlexLab.Live
             if (ServerStarted())
             {
                 Status = "the game became a host by itself and didn't join the room host. It needs to join via FLEXLAB_JOIN (README, \"Play together\")";
-                Debug.LogWarning("[live] " + Status);
+                FlexLog.LogWarning("[live] " + Status);
                 return;
             }
             var game = GameRelay.GuestAddress(); var i = game.LastIndexOf(':');
@@ -156,7 +156,7 @@ namespace FlexLab.Live
                 var start = cm.GetType().GetMethods().First(m => m.Name == "StartConnection" && m.GetParameters().Length == 0);
                 return start.Invoke(cm, null) is true;
             }
-            catch (Exception e) { Debug.LogWarning("[live] could not connect a client to the host's game: " + e.Message); return false; }
+            catch (Exception e) { FlexLog.LogWarning("[live] could not connect a client to the host's game: " + e.Message); return false; }
         }
     }
 }

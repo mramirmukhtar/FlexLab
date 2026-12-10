@@ -59,7 +59,7 @@ namespace FlexLab.Live
         static void OpenLocal(int port)
         {
             try { local = new UdpClient(new IPEndPoint(IPAddress.Loopback, port)); }
-            catch (Exception e) { Debug.LogWarning($"[live] play together: port {port} is busy ({e.Message})"); return; }
+            catch (Exception e) { FlexLog.LogWarning($"[live] play together: port {port} is busy ({e.Message})"); return; }
             var u = local;
             new Thread(() =>
             {

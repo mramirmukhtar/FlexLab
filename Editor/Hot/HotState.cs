@@ -106,14 +106,14 @@ namespace FlexLab.Live.Hot
             {
                 if (!byPath.TryGetValue(o.path, out var t)) continue;
                 pending.objs.Remove(o);
-                try { Apply(o, t); restored++; } catch (Exception e) { Debug.LogWarning("[hot] state " + o.path + ": " + e.Message); }
+                try { Apply(o, t); restored++; } catch (Exception e) { FlexLog.LogWarning("[hot] state " + o.path + ": " + e.Message); }
             }
             if (pending.objs.Count == 0 || EditorApplication.timeSinceStartup > until)
             {
                 EditorApplication.update -= Step;
                 var msg = $"Play restarted, game state restored ({restored} objects" + (pending.objs.Count > 0 ? $", {pending.objs.Count} not found" : "") + ")";
                 pending = null;
-                Debug.Log("[hot] " + msg);
+                FlexLog.Log("[hot] " + msg);
                 HotReload.Report("OK", msg, new string[0]);
             }
         }

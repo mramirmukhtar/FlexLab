@@ -171,7 +171,7 @@ namespace FlexLab.Live
                 EditorApplication.update -= wait; Updating = false;
                 Note = req.Status == StatusCode.Success ? "updated to " + req.Result.version : "update failed: " + req.Error?.message;
                 if (req.Status == StatusCode.Success) Available = null;
-                Debug.Log("[flexlab] " + Note); Changed?.Invoke();
+                FlexLog.Log("[flexlab] " + Note); Changed?.Invoke();
             };
             EditorApplication.update += wait;
         }

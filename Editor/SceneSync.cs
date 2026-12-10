@@ -457,7 +457,7 @@ namespace FlexLab.Live
                         }
                     }
                 }
-                catch (Exception ex) { Debug.LogWarning("[live] could not send edit: " + ex.Message); }
+                catch (Exception ex) { FlexLog.LogWarning("[live] could not send edit: " + ex.Message); }
             }
         }
 
@@ -550,10 +550,10 @@ namespace FlexLab.Live
                     }
                 }
             }
-            catch (Exception e) { Debug.LogWarning($"[live] could not apply \"{m["op"]}\": {e.Message}"); }
+            catch (Exception e) { FlexLog.LogWarning($"[live] could not apply \"{m["op"]}\": {e.Message}"); }
         }
 
-        void Miss(JObject m) { LastNote = $"You don't have this object ({m["op"]}). Are you on the same commit? Do git pull."; Debug.LogWarning("[live] " + LastNote); }
+        void Miss(JObject m) { LastNote = $"You don't have this object ({m["op"]}). Are you on the same commit? Do git pull."; FlexLog.LogWarning("[live] " + LastNote); }
 
         void ApplyComps(GameObject go, JArray comps)
         {

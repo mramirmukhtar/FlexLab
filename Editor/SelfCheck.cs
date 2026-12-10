@@ -60,7 +60,7 @@ namespace FlexLab.Live
 
         static SelfCheck() { if (SessionState.GetInt(K, 0) != 0) { EditorApplication.update -= Tick; EditorApplication.update += Tick; } }
 
-        static void Line(string s) { SessionState.SetString("FlexLab.SelfCheck.Log", SessionState.GetString("FlexLab.SelfCheck.Log", "") + s + "\n"); Debug.Log("[selfcheck] " + s); }
+        static void Line(string s) { SessionState.SetString("FlexLab.SelfCheck.Log", SessionState.GetString("FlexLab.SelfCheck.Log", "") + s + "\n"); FlexLog.Log("[selfcheck] " + s); }
         static void Check(bool ok, string s) { if (!ok) SessionState.SetInt("FlexLab.SelfCheck.Fail", SessionState.GetInt("FlexLab.SelfCheck.Fail", 0) + 1); Line((ok ? "✓ " : "✗ ") + s); }
         static Type T(string n) => AppDomain.CurrentDomain.GetAssemblies().Where(a => !a.GetName().Name.StartsWith("FlexLabHot")).Select(a => a.GetType(n, false)).FirstOrDefault(t => t != null);
         static string Status() { try { return File.Exists(HotReload.StatusFile) ? File.ReadAllText(HotReload.StatusFile) : ""; } catch { return ""; } }

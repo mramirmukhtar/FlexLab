@@ -111,7 +111,7 @@ namespace FlexLab.Live
             if (!EditorUtility.DisplayDialog($"Rewind “{log.title}”?", RequestChanges.Describe(plan), "Rewind", "Cancel")) return;
             var done = RequestChanges.Apply(log, plan, false);
             req = 0; Save();
-            Debug.Log("[flexlab] rewound the outside agent's last turn:\n" + done);
+            FlexLog.Log("[flexlab] rewound the outside agent's last turn:\n" + done);
         }
     }
 }

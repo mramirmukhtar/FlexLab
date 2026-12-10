@@ -43,11 +43,11 @@ namespace FlexLab.Live
                 var d = new Dictionary<string, Entry>();
                 foreach (var m in TypeCache.GetMethodsWithAttribute<FlexLabToolAttribute>())
                 {
-                    if (!m.IsStatic || !m.IsPublic) { Debug.LogWarning($"[flexlab] [FlexLabTool] {m.DeclaringType?.Name}.{m.Name}: make it public static to be a tool"); continue; }
+                    if (!m.IsStatic || !m.IsPublic) { FlexLog.LogWarning($"[flexlab] [FlexLabTool] {m.DeclaringType?.Name}.{m.Name}: make it public static to be a tool"); continue; }
                     var at = m.GetCustomAttribute<FlexLabToolAttribute>();
                     var name = string.IsNullOrWhiteSpace(at.Name) ? Snake(m.Name) : at.Name.Trim();
                     if (Taken.Contains(name)) name = "project_" + name;
-                    if (d.ContainsKey(name)) { Debug.LogWarning($"[flexlab] [FlexLabTool] two tools named {name}: {m.DeclaringType?.FullName}.{m.Name} is left out"); continue; }
+                    if (d.ContainsKey(name)) { FlexLog.LogWarning($"[flexlab] [FlexLabTool] two tools named {name}: {m.DeclaringType?.FullName}.{m.Name} is left out"); continue; }
                     d[name] = new Entry { name = name, description = at.Description, method = m, readOnly = at.ReadOnly, doc = DocOf(m) };
                 }
                 return tools = d;
@@ -58,7 +58,7 @@ namespace FlexLab.Live
         [InitializeOnLoadMethod] static void Reset()
         {
             tools = null;
-            try { listed = Make().ToArray(); } catch (Exception e) { Debug.LogWarning("[flexlab] project tools: " + e.Message); }
+            try { listed = Make().ToArray(); } catch (Exception e) { FlexLog.LogWarning("[flexlab] project tools: " + e.Message); }
         }
 
         static string Snake(string s) => string.Concat(s.Select((c, i) => i > 0 && char.IsUpper(c) && !char.IsUpper(s[i - 1]) ? "_" + char.ToLowerInvariant(c) : char.ToLowerInvariant(c).ToString()));

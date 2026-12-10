@@ -67,7 +67,7 @@ namespace FlexLab.Live
             broken.Clear();
             if (!holding) return;
             holding = false;
-            try { AssetDatabase.AllowAutoRefresh(); } catch (Exception e) { Debug.LogWarning("[live] FlexLab AI script check: " + e.Message); }
+            try { AssetDatabase.AllowAutoRefresh(); } catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI script check: " + e.Message); }
             Log("auto refresh released");
         }
 
@@ -75,7 +75,7 @@ namespace FlexLab.Live
         {
             if (holding) return;
             try { AssetDatabase.DisallowAutoRefresh(); holding = true; Log("auto refresh held until the project compiles"); }
-            catch (Exception e) { Debug.LogWarning("[live] FlexLab AI script check: couldn't hold auto refresh: " + e.Message); }
+            catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI script check: couldn't hold auto refresh: " + e.Message); }
         }
 
         /// Load the compiler and parse the main assembly in the background, so the agent's first write is checked in time.
@@ -101,10 +101,10 @@ namespace FlexLab.Live
                         Load(src, refs);
                         foreach (var j in jobs) baseline[j.name] = Sigs(Run(j, new string[0], AllErrors, 60000));
                     }
-                    catch (Exception e) { Debug.LogWarning("[live] FlexLab AI script check: couldn't start: " + e.Message); }
+                    catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI script check: couldn't start: " + e.Message); }
                 });
             }
-            catch (Exception e) { Debug.LogWarning("[live] FlexLab AI script check: couldn't start: " + e.Message); }
+            catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI script check: couldn't start: " + e.Message); }
         }
 
         /// PreToolUse: a shell command's start time, so the .cs files it writes are found after it. Never refuses anything.
@@ -136,7 +136,7 @@ namespace FlexLab.Live
                 var errors = await Errors(files, BudgetMs);
                 if (errors == null) return "";   // no answer: nothing held
                 if (errors.Length == 0) { AgentMcp.CompileSoon(); return ""; }
-                Debug.Log($"[live] FlexLab AI script check ({sw.ElapsedMilliseconds} ms): the project doesn't compile yet, Unity waits\n{errors}");
+                FlexLog.Log($"[live] FlexLab AI script check ({sw.ElapsedMilliseconds} ms): the project doesn't compile yet, Unity waits\n{errors}");
                 return new JObject { ["hookSpecificOutput"] = new JObject { ["hookEventName"] = "PostToolUse",
                     ["additionalContext"] = "FlexLab: the project doesn't compile yet:\n" + errors +
                         "\n— Unity waits until it does (no compile or script reload starts meanwhile), and run refuses until then. " +
@@ -258,7 +258,7 @@ namespace FlexLab.Live
             return res;
         }
 
-        static void Log(string s) => Debug.Log("[live] FlexLab AI script check: " + s);
+        static void Log(string s) => FlexLog.Log("[live] FlexLab AI script check: " + s);
 
         // what a check needs from Unity, read on the main thread: the assembly, its source files, references, defines
         sealed class Job { public string name; public string[] files, refs, defines, deps, live = new string[0]; public bool unsafeCode; }

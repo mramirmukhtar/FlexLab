@@ -402,7 +402,7 @@ namespace FlexLab.Live
                 if (op == "_lost") { Left?.Invoke(-2, null); continue; }
                 // The host forwards a member's message to the others (tagged with who sent it).
                 if (IsHost && item.from > 0 && !(bool)(item.msg["_private"] ?? false)) { item.msg["_from"] = item.from; Send(item.msg, item.from); }
-                try { Message?.Invoke(item.from, item.msg); } catch (Exception e) { Debug.LogException(e); }
+                try { Message?.Invoke(item.from, item.msg); } catch (Exception e) { FlexLog.LogException(e); }
                 if (!IsHost && item.msg["_seq"] != null) SetLastSeq(Math.Max(LastSeq(), (int)item.msg["_seq"]));
             }
         }
