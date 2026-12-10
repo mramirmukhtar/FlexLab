@@ -278,17 +278,19 @@ namespace FlexLab.Live
         static Dictionary<string, long> Held => held ??= LoadHeld();
         static Line HeldLine(Chat c, long ticks) => c?.lines.FirstOrDefault(l => l.kind == Kind.Me && l.queued && l.ticks == ticks);
         static double nextHeldCheck;
-        /// Holds the message if the conversation is busy elsewhere (true: held).
-        static bool HoldIfBusy(Chat chat, string text, List<string> files)
+        /// Holds the message (out of the chat's lines while it is handed over) if the conversation is busy elsewhere: true, it is
+        /// back in the chat as "queued" (or added to the one already waiting).
+        static bool HoldIfBusy(Chat chat, Line line)
         {
             if (Held.TryGetValue(chat.id, out var t) && HeldLine(chat, t) is Line waiting)
             {   // one more while it waits: added to the waiting message
-                waiting.text = (waiting.text + "\n" + text).Trim(); waiting.files.AddRange(files.Where(f => !waiting.files.Contains(f)));
+                waiting.text = (waiting.text + "\n" + line.text).Trim(); waiting.files.AddRange(line.files.Where(f => !waiting.files.Contains(f)));
                 Save(chat); Changed?.Invoke(); return true;
             }
             var why = TakeBack(chat, send: true);
             if (why == null) return false;
-            var line = Add(chat, Kind.Me, text, files, queued: true);
+            line.queued = true; line.send = null; line.sendWhy = null;
+            chat.lines.Add(line); Save(chat);
             Add(chat, Kind.Done, why + ": your message goes when it's done");
             Held[chat.id] = line.ticks; SaveHeld(Held);
             return true;

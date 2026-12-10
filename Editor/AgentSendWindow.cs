@@ -19,7 +19,7 @@ namespace FlexLab.Live
         string status; bool statusError; double statusUntil;
         bool focusText = true;
 
-        [MenuItem("FlexLab/FlexLab MCP (copy for my agent)", priority = 30)]
+        [MenuItem("FlexLab/FlexLab MCP", priority = 30)]
         public static void Open() => Open(null, null);
 
         // Cmd+Alt+S (Ctrl+Alt+S): open it, or back to it from anywhere in Unity (rebind in Edit → Shortcuts → FlexLab)

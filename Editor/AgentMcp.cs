@@ -152,7 +152,7 @@ namespace FlexLab.Live
         // System.Net.EndPointManager; found by its port.
         [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
         static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
-        static void NoInherit(int p)
+        internal static void NoInherit(int p)
         {
             if (Application.platform != RuntimePlatform.WindowsEditor) return;
             var s = ListeningSocket(p);
@@ -1176,7 +1176,7 @@ namespace FlexLab.Live
                     ["label"] = new JObject { ["type"] = "string", ["description"] = "with add: the caption the person reads beside it, short" },
                     ["look"] = new JObject { ["type"] = "boolean", ["description"] = "with add: turn the Scene view to it (default true)" },
                 }),
-            Tool("recorder", "The flight recorder (always on in Play: the last 20 s of the Game view, 10 frames a second, with the state of the moving things). " +
+            Tool("recorder", "The flight recorder (off by default: on only when the person turned on Replay in the FlexLab window; in a Play an agent entered it starts at the first recorder call: the last 20 s of the Game view, 10 frames a second, with the state of the moving things). " +
                 "Without arguments: the last caught clip — its frames as sheets (images, in order: left to right, top to bottom), how the fastest things on screen " +
                 "(or the ones under the person's paint) moved, the console, and the person's Replay marks if they made any (time ranges, \"what\'s wrong\", red paint, " +
                 "a crop of the paint). `action:\"clip\"`: catch the last 20 s right now (like the Clip button: the game pauses, Replay opens), then the same answer.",

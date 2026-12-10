@@ -395,7 +395,7 @@ namespace FlexLab.Live
         // ── the background Chrome ──
         static string ProfileDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FlexLab", "dictation-chrome-" + ProjectHash.ToString("x"));
 
-        static string Browser()
+        internal static string Browser()
         {
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             if (Application.platform == RuntimePlatform.OSXEditor)

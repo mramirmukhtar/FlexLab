@@ -144,16 +144,25 @@ namespace FlexLab.Live
             string head = "";
             if (action == "clip")
             {
-                if (!FlightRecorder.Enabled) return Reply("The flight recorder is off (FlexLab → Advanced): nothing was recorded. Ask the person to turn it on.", true);
+                if (!FlightRecorder.Enabled) return Reply("Replay (the Black Box) is off on this machine (it is off by default; the \"Replay\" switch in the FlexLab window), so nothing is recorded. " +
+                    "Use Hot.Shot, video or a run check instead; ask to turn it on only if the person wants a replay.", true);
                 if (!FlightRecorder.Recording && !FlightRecorder.Fresh)
-                    return Reply("Nothing recorded to catch: the recorder keeps the last 20 s of Play only while the game runs (and its last seconds after it). " +
-                        "Enter Play (run {play:\"on\"}) or ask the person to play, then call recorder {action:\"clip\"} right after the moment.", true);
+                {
+                    bool agents = EditorApplication.isPlaying && !FlightRecorder.Wanted && SessionState.GetBool(AgentPlay.AgentPlayKey, false);
+                    FlightRecorder.Wanted = EditorApplication.isPlaying;   // a Play an agent entered records from now on
+                    return Reply(agents
+                        ? "Recording starts now: in a Play an agent entered nothing is recorded until an agent asks. Make the moment happen, then call recorder {action:\"clip\"} again."
+                        : "Nothing recorded to catch: the recorder keeps the last 20 s of Play only while the game runs (and its last seconds after it). " +
+                          "Enter Play (run {play:\"on\"}) or ask the person to play, then call recorder {action:\"clip\"} right after the moment.", true);
+                }
                 bool wasPlaying = EditorApplication.isPlaying;
                 FlightRecorder.Catch();
                 head = $"Caught the last {FlightRecorder.Caught?.Count ?? 0} frames now" + (wasPlaying ? " — the game is paused, as the Clip button does; the Replay window is open for the person." : " (after Play).") + "\n\n";
             }
             else if (action.Length > 0) return Reply("action: \"clip\" (catch the last 20 s now) or none (the last caught clip)", true);
             var (files, draft, marked) = ReplayWindow.Latest();
+            if (files == null && !FlightRecorder.Enabled) return Reply("Replay (the Black Box) is off on this machine (it is off by default; the \"Replay\" switch in the FlexLab window), so nothing is recorded. " +
+                    "Use Hot.Shot, video or a run check instead; ask to turn it on only if the person wants a replay.", false);
             if (files == null)
                 return Reply(FlightRecorder.Recording ? $"No clip caught yet. Recording now ({FlightRecorder.Span:0} s kept): recorder {{action:\"clip\"}} catches it."
                     : "No clip caught yet. The recorder runs in Play: catch with recorder {action:\"clip\"} (or the person's Clip button).", false);

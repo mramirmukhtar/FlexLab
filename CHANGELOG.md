@@ -1,5 +1,12 @@
 # What's new in FlexLab
 
+## 0.6.106 — 2026-12-10
+- FlexLab → Branches: the team's branch graph (the Branch Storyline extension's own page and graph code, used where it is installed) in its own window beside Unity, current by itself, with Fetch. View only: its menu actions stay in VS Code or Rider.
+- The FlexLab MCP menu item is just "FlexLab MCP".
+- A message to FlexLab AI shows in the chat the moment you press Enter, marked "sending…"; the work before it reaches the agent (a checkpoint, project facts, starting Claude Code) runs right after, and Unity no longer sits frozen with your text gone and no message. If it doesn't get through, or Claude Code refuses it at once (sign-in, limit, a model you don't have), the message says why with Resend and Edit (Edit puts the text and its attachments back in the input).
+- A click or scroll in the FlexLab AI window holds a script reload for 2 s, so it doesn't freeze the window in the middle of what you do.
+- Replay (the Black Box) is off by default, for everyone, and its switch is in the FlexLab window itself, under the in-Play buttons (no longer in Advanced). Off means nothing at all runs: no capture, no console hook, its textures and buffers freed. On, it costs less: the moving things are found every 5 s with their paths and components taken then (not 10 times a second), frames are 960 wide. In a Play the agent entered for its checks nothing is recorded until an agent asks for the recorder, so its checks and their lag numbers aren't slowed by it. An agent asking for a replay while it is off is told so and what to use instead.
+
 ## 0.6.105 — 2026-12-10
 - The "New code needs a restart" window no longer comes up in a Play the agent started for its checks. Nobody plays there, and the agent's next check restarts Play by itself. In a Play you started yourself it still asks.
 

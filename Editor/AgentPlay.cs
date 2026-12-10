@@ -91,6 +91,9 @@ namespace FlexLab.Live
 
         /// The other agents using this Play now, by name ("FlexLab AI “Sparks”, an outside agent (FlexLab MCP)"), or null (main thread).
         /// A FlexLab AI chat uses it while its request works; an outside agent for 2 minutes after its last call.
+        /// Whether this agent (a chat id, or "outside") used the Play now running.
+        public static bool UsedBy(string who) => Users().ContainsKey(who ?? "");
+
         public static string OthersIn(string who)
         {
             if (!EditorApplication.isPlaying) return null;

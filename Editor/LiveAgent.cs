@@ -25,6 +25,9 @@ namespace FlexLab.Live
     {
         public enum Kind { Me, Ai, Step, Error, Done, Plan, Check, Files }   // Check: a check in the game — what it measured and its picture; Files: what a request changed
         [Serializable] public class Line { public Kind kind; public string text; public string at; public List<string> files = new(); public bool queued; public string checkpoint; public long ticks; public bool midRun;
+            // a message on its way: "sending" (shown at once, handed to the agent right after the window shows it), "failed" (not
+            // handed over or refused at once: sendWhy says why; Resend or Edit). Both are `queued` too, so nothing takes them for a request.
+            public string send, sendWhy;
             // a step's detail, like Claude Code's: the tool, its call id, what it was given (command, edit, check code) and what came back
             public string tool, toolId, detail, result; public bool failed;
             public List<string> proof = new();   // a task list: "task\u0001what proved it" for each task finished
@@ -982,20 +985,101 @@ namespace FlexLab.Live
             if (string.IsNullOrWhiteSpace(text) && files.Count == 0) return;
             chat ??= Current;
             if (Problem != null) { Add(chat, Kind.Error, Problem); return; }
-            files = files.Select(f => IsObjectRef(f) || ScenePins.IsRef(f) ? f : Keep(f)).ToList();   // what you send stays in the chat (and the agent reads the kept copy)
-            if (!BusyIn(chat) && HoldIfBusy(chat, text, files)) return;   // the conversation is working in the Claude app now: it waits (LiveAgentClaudeApp)
-            Add(chat, Kind.Me, text, files);
-            AgentSuggest.NewTurn(chat.id);
-            if (BusyIn(chat))
+            // the message shows in the chat at once; the work before it reaches the agent (copies, a checkpoint, project facts, starting
+            // Claude Code) runs right after the window has drawn it (Deliver)
+            var line = Add(chat, Kind.Me, text, files, queued: true);
+            line.send = "sending"; Save(chat);
+            Sending(chat, line);
+        }
+
+        // messages shown but not handed to the agent yet, in the order written
+        static readonly List<(string chat, long ticks)> sending = new();
+        static double deliverAt; static bool pumping;
+        static void Sending(Chat chat, Line line)
+        {
+            if (!sending.Contains((chat.id, line.ticks))) sending.Add((chat.id, line.ticks));
+            deliverAt = EditorApplication.timeSinceStartup + 0.08;   // a few frames: the window draws the message first
+            if (!pumping) { pumping = true; EditorApplication.update += Pump; }
+        }
+        static void Pump()
+        {
+            if (EditorApplication.timeSinceStartup < deliverAt) return;
+            while (sending.Count > 0)
             {
-                chat.lines[chat.lines.Count - 1].midRun = true;   // part of the request at work: no fork/rewind point of its own   // it is working on this chat: the message reaches it now, in the middle of the work, like typing into Claude Code
-                Send(RunOf(chat), "(The person adds while you work — a correction: just follow it; a new thing: into `tasks`, then yours after the current one, or its own sub-chat if independent and big.) " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : text) +
-                    (files.Count == 0 ? "" : "\nAttached:\n" + string.Join("\n", files.Select(f => "- " + AttachInfo(f)))));
-                return;
+                var (id, ticks) = sending[0]; sending.RemoveAt(0);
+                if (All.TryGetValue(id, out var chat) && chat.lines.FirstOrDefault(x => x.ticks == ticks && x.kind == Kind.Me && x.send == "sending") is Line line) Deliver(chat, line);
+                if (EditorApplication.timeSinceStartup >= deliverAt + 5) break;   // a slow one: the rest on the next frames
             }
-            Start(chat, text, files);
-            var task = text.Trim().Split('\n')[0];
-            RoomHistory.Mine("asked FlexLab AI: " + (task.Length > 70 ? task.Substring(0, 70) + "…" : task), "ai:" + chat.id);
+            if (sending.Count == 0) { EditorApplication.update -= Pump; pumping = false; }
+        }
+        /// A message drawn as "sending" that nothing is handing over (a script reload or a Unity restart came between): it goes now.
+        public static void StillSending(Chat chat, Line line)
+        {
+            if (chat != null && line != null && line.send == "sending" && !sending.Contains((chat.id, line.ticks))) Sending(chat, line);
+        }
+
+        /// Hands a shown message to the agent: a new request, or a word to the one at work, or it waits for the Claude app.
+        static void Deliver(Chat chat, Line line)
+        {
+            var text = line.text;
+            try
+            {
+                var files = line.files.Select(f => IsObjectRef(f) || ScenePins.IsRef(f) ? f : Keep(f)).ToList();   // what you send stays in the chat (and the agent reads the kept copy)
+                line.files = files;
+                chat.lines.Remove(line);   // what came from the Claude app meanwhile goes before it (TakeBack)
+                if (!BusyIn(chat) && HoldIfBusy(chat, line)) return;   // the conversation is working in the Claude app now: it waits (LiveAgentClaudeApp)
+                chat.lines.Add(line); line.queued = false; line.send = null; line.sendWhy = null;
+                chat.updated = DateTime.Now.Ticks; Save(chat); Changed?.Invoke();
+                AgentSuggest.NewTurn(chat.id);
+                if (BusyIn(chat))
+                {
+                    line.midRun = true; Save(chat);   // part of the request at work: no fork/rewind point of its own   // it is working on this chat: the message reaches it now, in the middle of the work, like typing into Claude Code
+                    if (!Send(RunOf(chat), "(The person adds while you work — a correction: just follow it; a new thing: into `tasks`, then yours after the current one, or its own sub-chat if independent and big.) " + (string.IsNullOrWhiteSpace(text) ? "look at the attached files." : text) +
+                        (files.Count == 0 ? "" : "\nAttached:\n" + string.Join("\n", files.Select(f => "- " + AttachInfo(f))))))
+                        Failed(chat, line, "couldn't pass it to the agent at work");
+                    return;
+                }
+                Start(chat, text, files);
+                if (!string.IsNullOrEmpty(line.send)) return;
+                var task = text.Trim().Split('\n')[0];
+                RoomHistory.Mine("asked FlexLab AI: " + (task.Length > 70 ? task.Substring(0, 70) + "…" : task), "ai:" + chat.id);
+            }
+            catch (Exception e)
+            {
+                if (!chat.lines.Contains(line)) chat.lines.Add(line);
+                Failed(chat, line, e.Message);
+            }
+        }
+
+        /// The message didn't reach the agent, or it was refused before any answer: the message shows why, with Resend and Edit.
+        static void Failed(Chat chat, Line line, string why)
+        {
+            line.send = "failed"; line.sendWhy = (why ?? "").Trim(); line.queued = true; line.midRun = false;
+            FlexReport.Agent(line.sendWhy);
+            Save(chat); Changed?.Invoke();
+        }
+        /// A refusal or failure at the end of a turn: on the request's own message when nothing came back for it (true), else false.
+        static bool FailedAtOnce(Chat chat, string why)
+        {
+            if (chat == null) return false;
+            int me = chat.lines.FindLastIndex(x => x.kind == Kind.Me && !x.queued && !x.midRun);
+            if (me < 0 || chat.lines.Skip(me + 1).Any(x => x.kind == Kind.Ai || x.kind == Kind.Step || x.kind == Kind.Plan || x.kind == Kind.Check || x.kind == Kind.Files)) return false;
+            Failed(chat, chat.lines[me], why); return true;
+        }
+        /// Resend a message that failed: the same message, the same attachments.
+        public static void Resend(Chat chat, Line line)
+        {
+            if (chat == null || line == null || line.send != "failed") return;
+            line.send = "sending"; line.sendWhy = null; Save(chat); Changed?.Invoke();
+            Sending(chat, line);
+        }
+        /// Edit a message that failed: it leaves the chat, its text and attachments go back into the input.
+        public static void EditFailed(Chat chat, Line line)
+        {
+            if (chat == null || line == null || line.send != "failed") return;
+            chat.lines.Remove(line); Save(chat);
+            Unsent = line.text; UnsentFiles = line.files.Where(f => !ScenePins.IsRef(f)).ToList();
+            Changed?.Invoke();
         }
 
         // ── scene objects in a message ──
@@ -1096,7 +1180,7 @@ namespace FlexLab.Live
             {   // its process is still there (the chat was used a moment ago): the request goes straight into it
                 run.working = true; run.gotResult = false; run.answeredEarly = false; run.lastRaw = null; run.now = "thinking"; run.stopping = 0; run.thinkTok = 0; run.outTok = run.msgTok = 0; run.partial = null;
                 run.startedAt = (float)EditorApplication.timeSinceStartup; SaveRuns();
-                SendAsk(run, text, files, chat, raw);
+                if (!SendAsk(run, text, files, chat, raw)) { run.working = false; run.now = null; SaveRuns(); throw new IOException("couldn't write the message where Claude Code reads it"); }
                 NotePrep(prep, tCheck);
                 Hot.HotReload.KeepAwakeForAgent(); Changed?.Invoke();
                 return;
@@ -1107,7 +1191,7 @@ namespace FlexLab.Live
             var outp = Path.GetFullPath(Path.Combine(Dir, $"run-{stamp}.jsonl"));
             File.WriteAllText(inp, "", new UTF8Encoding(false));
             run = new Run { chat = chat.id, inFile = inp, outFile = outp, setup = setup, working = true, now = "thinking", startedAt = (float)EditorApplication.timeSinceStartup, clean = true };
-            SendAsk(run, text, files, chat, raw);
+            if (!SendAsk(run, text, files, chat, raw)) throw new IOException("couldn't write the message where Claude Code reads it");
             var args = new List<string> { "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--model", model };
             // FlexLab's own tools (checks in the game with their pictures in the reply) as an MCP server in this editor
             // JSON options go as files, not in the command line: no quoting trouble in cmd.exe on Windows
@@ -1191,7 +1275,7 @@ namespace FlexLab.Live
                 CleanOldRuns();
                 Changed?.Invoke();
             }
-            catch (Exception e) { Add(chat, Kind.Error, "Couldn't start Claude Code: " + e.Message); }
+            catch (Exception e) { if (!FailedAtOnce(chat, "Couldn't start Claude Code: " + e.Message)) Add(chat, Kind.Error, "Couldn't start Claude Code: " + e.Message); }
         }
 
         /// Windows: starts the chat's process without handing it Unity's handles. Process.Start (UseShellExecute = false) gives every
@@ -1522,14 +1606,14 @@ foreach ($p in $all) {
         // agent through the run's UserPromptSubmit hooks (additionalContext), from ctx-<run>.txt, a part of up to 9,000 characters per hook.
         const int CtxPart = 9000, CtxParts = 8;
         static string CtxFile(string run) => Path.Combine(Dir, $"ctx-{run}.txt");
-        static void SendAsk(Run run, string text, List<string> files, Chat chat, bool raw)
+        static bool SendAsk(Run run, string text, List<string> files, Chat chat, bool raw)
         {
-            if (raw) { Send(run, text); return; }
-            if (AgentMcp.HookCommand() == null) { Send(run, Prompt(text, files, chat), files); return; }   // no hooks for this run: as one message, as before
+            if (raw) return Send(run, text);
+            if (AgentMcp.HookCommand() == null) return Send(run, Prompt(text, files, chat), files);   // no hooks for this run: as one message, as before
             var ctx = "(FlexLab AI's context for the person's message above: from the Unity editor, the person doesn't see it.)\n" + Prompt(text, files, chat);
             try { File.WriteAllText(CtxFile(Path.GetFileNameWithoutExtension(run.inFile).Substring(3)), ctx, new UTF8Encoding(false)); }
-            catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI: the context goes with the message: " + e.Message); Send(run, ctx, files); return; }
-            Send(run, string.IsNullOrWhiteSpace(text) ? "look at the attached files" : text, files);
+            catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI: the context goes with the message: " + e.Message); return Send(run, ctx, files); }
+            return Send(run, string.IsNullOrWhiteSpace(text) ? "look at the attached files" : text, files);
         }
         /// For the hook (AgentMcp): part `i` of run `run`'s context for its latest message; null when there's no such part.
         static readonly Dictionary<string, (DateTime wt, DateTime first)> ctxServed = new();
@@ -1565,20 +1649,20 @@ foreach ($p in $all) {
         }
 
         // one message into a chat's process: a line of stream-json appended to the file it follows
-        static void Send(Run run, string text) { SentOwn(text); SendJson(run, new JObject { ["type"] = "user", ["message"] = new JObject { ["role"] = "user", ["content"] = text } }); }
+        static bool Send(Run run, string text) { SentOwn(text); return run != null && SendJson(run, new JObject { ["type"] = "user", ["message"] = new JObject { ["role"] = "user", ["content"] = text } }); }
         /// The attached pictures go in the message itself, before its text, as in the Claude app: the conversation shows them there
         /// too (Open in Claude), and the model sees them without reading the files. Other attachments stay in the context.
-        static void Send(Run run, string text, List<string> files)
+        static bool Send(Run run, string text, List<string> files)
         {
             var pics = (files ?? new List<string>()).Where(InMessage).Take(20).ToList();
-            if (pics.Count == 0) { Send(run, text); return; }
+            if (pics.Count == 0) return Send(run, text);
             var content = new JArray();
             foreach (var f in pics)
                 try { content.Add(new JObject { ["type"] = "image", ["source"] = new JObject { ["type"] = "base64", ["media_type"] = Mime(f), ["data"] = Convert.ToBase64String(File.ReadAllBytes(f)) } }); }
                 catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI: a picture stays out of the message: " + e.Message); }
             content.Add(new JObject { ["type"] = "text", ["text"] = text });
             SentOwn(text);   // the check before a message sees its text only
-            SendJson(run, new JObject { ["type"] = "user", ["message"] = new JObject { ["role"] = "user", ["content"] = content } });
+            return SendJson(run, new JObject { ["type"] = "user", ["message"] = new JObject { ["role"] = "user", ["content"] = content } });
         }
         static readonly Dictionary<string, string> PicTypes = new(StringComparer.OrdinalIgnoreCase) { [".png"] = "image/png", [".jpg"] = "image/jpeg", [".jpeg"] = "image/jpeg", [".gif"] = "image/gif", [".webp"] = "image/webp" };
         static string Mime(string f) => PicTypes[Path.GetExtension(f)];
@@ -1588,16 +1672,18 @@ foreach ($p in $all) {
             try { return !IsObjectRef(f) && !ScenePins.IsRef(f) && PicTypes.ContainsKey(Path.GetExtension(f)) && File.Exists(f) && new FileInfo(f).Length <= 3_500_000; }
             catch { return false; }
         }
-        static void SendJson(Run run, JObject msg)
+        static bool SendJson(Run run, JObject msg)
         {
             // plain ASCII (\uXXXX for the rest): PowerShell's pipe on Windows re-encodes text, Russian and "—" would arrive garbled
             var json = Newtonsoft.Json.JsonConvert.SerializeObject(msg, new Newtonsoft.Json.JsonSerializerSettings { StringEscapeHandling = Newtonsoft.Json.StringEscapeHandling.EscapeNonAscii });
-            try { File.AppendAllText(run.inFile, json + "\n", new UTF8Encoding(false)); }
-            catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI: couldn't send the message: " + e.Message); }
+            try { File.AppendAllText(run.inFile, json + "\n", new UTF8Encoding(false)); return true; }
+            catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI: couldn't send the message: " + e.Message); return false; }
         }
 
         /// Text of queued messages that never went out (the run was stopped) — the window puts it back into the input.
         public static string Unsent;
+        /// The attachments of a message taken back for editing — the window puts them back with its text.
+        public static List<string> UnsentFiles;
 
         /// For the file-edit hook: which chat a Claude Code session belongs to, and which other working chat holds a file (with its task).
         public static (string me, string other, string task) Owners(string session, string file)
@@ -1681,8 +1767,8 @@ foreach ($p in $all) {
                 var ans = chat.lines.LastOrDefault(x => x.kind == Kind.Ai)?.text ?? "";
                 if (LiveAgentWindow.AsksQuestion(ans) == false) LiveAgentWindow.NotifyText(chat, error != null ? "stopped with an error" : "done — " + ans.Split('\n').FirstOrDefault(x => x.Trim().Length > 0)?.Trim());
             }
-            if (error != null) Add(chat, Kind.Error, error == "stopped" ? "Stopped. What was done before stays (Ctrl+Z or Restore from autosave in FlexLab)." : "Failed: " + error);
-            else if (!run.gotResult) Add(chat, Kind.Error, "Claude Code returned nothing. " + Explain(run.lastRaw));
+            if (error != null) { if (error == "stopped" || !FailedAtOnce(chat, "Failed: " + error)) Add(chat, Kind.Error, error == "stopped" ? "Stopped. What was done before stays (Ctrl+Z or Restore from autosave in FlexLab)." : "Failed: " + error); }
+            else if (!run.gotResult && !FailedAtOnce(chat, "Claude Code returned nothing. " + Explain(run.lastRaw))) Add(chat, Kind.Error, "Claude Code returned nothing. " + Explain(run.lastRaw));
             run.gotResult = false; run.answeredEarly = false; run.lastRaw = null; run.stopping = 0; run.thinkTok = 0; run.partial = null;
             if (run.pid == 0) Forget(run);
             SaveRuns();
@@ -1905,7 +1991,7 @@ foreach ($p in $all) {
                     run.gotResult = true;
                     if (chat != null && ev["modelUsage"] is JObject mu)
                         foreach (var kv in mu) if ((int?)kv.Value?["contextWindow"] is int cw && cw > 0) { chat.ctxMax = cw; EditorPrefs.SetInt("FlexLab.Live.CtxWindow." + Model, cw); }
-                    var text = (string)ev["result"];
+                    var text = (string)ev["result"]; bool refused = false;
                     if ((bool?)ev["is_error"] == true)
                     {
                         if ((text ?? "").IndexOf("conversation", StringComparison.OrdinalIgnoreCase) >= 0 && chat != null) chat.session = null;
@@ -1914,11 +2000,16 @@ foreach ($p in $all) {
                             EditorPrefs.SetString("FlexLab.Live.ModelsSeen", string.Join(",", EditorPrefs.GetString("FlexLab.Live.ModelsSeen", "").Split(',').Where(x => x != Model)));
                             Model = "auto";
                         }
-                        Add(chat, Kind.Error, "Claude Code returned an error: " + Explain(text ?? (string)ev["subtype"]));
+                        var why = "Claude Code returned an error: " + Explain(text ?? (string)ev["subtype"]);
+                        // a refusal (sign-in, limit, model) comes as an answer with its text first: that answer is the error, not a reply
+                        if (chat != null && chat.lines.FindLastIndex(x => x.kind == Kind.Me && !x.queued && !x.midRun) is int me && me >= 0
+                            && chat.lines.Skip(me + 1).All(x => x.kind == Kind.Ai && (x.text ?? "").Trim() == (text ?? "").Trim()))
+                            chat.lines.RemoveRange(me + 1, chat.lines.Count - me - 1);
+                        if (FailedAtOnce(chat, why)) refused = true; else Add(chat, Kind.Error, why);
                     }
                     else if (!run.answeredEarly && !SaidAlready(chat, text)) Add(chat, Kind.Ai, string.IsNullOrWhiteSpace(text) ? "Done." : text.Trim());
                     var secs = EditorApplication.timeSinceStartup - run.startedAt;
-                    if (secs > 0) Add(chat, Kind.Done, secs < 60 ? $"{secs:0} s" : $"{(int)secs / 60} min {(int)secs % 60} s");
+                    if (secs > 0 && !refused) Add(chat, Kind.Done, secs < 60 ? $"{secs:0} s" : $"{(int)secs / 60} min {(int)secs % 60} s");
                     FinishTurn(run, null, read: false);   // this request is done; the process waits for the next one
                     break;
             }
@@ -2435,7 +2526,7 @@ foreach ($p in $all) {
         public void AddItemsToMenu(GenericMenu menu)
         {
             menu.AddItem(new GUIContent("New window"), false, NewWindow);
-            menu.AddItem(new GUIContent("FlexLab MCP (copy for my agent)"), false, () => AgentSendWindow.Open());
+            menu.AddItem(new GUIContent("FlexLab MCP"), false, () => AgentSendWindow.Open());
             // what Claude Code / Desktop / Cursor / Codex changed through FlexLab's tools in its last turn (AgentTurns)
             menu.AddItem(new GUIContent("Rewind outside agent's last turn…"), false, AgentTurns.RewindAsk);
             // conversations of this project started in the Claude app or a terminal: open one here as a chat
@@ -2581,6 +2672,7 @@ foreach ($p in $all) {
         {
             Init();
             var e = Event.current;
+            if (e.type == EventType.MouseDown || e.type == EventType.ScrollWheel) TypingHold.Touch();   // a click or scroll here: a script reload waits a moment, not freezing it mid-use
             drawingNow = this; guiOrigin = GUIUtility.GUIToScreenPoint(Vector2.zero);
             try {
             if (menu != null && menuIn == this && MenuEvent(e)) return;
@@ -2717,7 +2809,11 @@ foreach ($p in $all) {
         {
             var e = Event.current;
             // a rewound request's text goes back into the input of the window it was rewound in
-            if (LiveAgent.Unsent is string back && back.Length > 0 && (lastUsed == this || lastUsed == null)) { LiveAgent.Unsent = null; input =input.Length == 0 ? back : input + "\n" + back; releaseInput = true; }
+            if (LiveAgent.Unsent is string back && (back.Length > 0 || LiveAgent.UnsentFiles?.Count > 0) && (lastUsed == this || lastUsed == null))
+            {
+                LiveAgent.Unsent = null; input = input.Length == 0 ? back : back.Length == 0 ? input : input + "\n" + back; releaseInput = true;
+                if (LiveAgent.UnsentFiles != null) { foreach (var f in LiveAgent.UnsentFiles) if (!attach.Contains(f)) attach.Add(f); LiveAgent.UnsentFiles = null; }
+            }
             if (e.type == EventType.MouseMove || e.type == EventType.MouseLeaveWindow) Repaint();
             if (Paint) lastPaint = EditorApplication.timeSinceStartup;
             float W = position.width, H = position.height;
@@ -3403,7 +3499,9 @@ foreach ($p in $all) {
                             ChatText.Draw(new Rect(r.x + 12, r.y + 9 + fh, bw - 24, th), l.text, true);
                             if (folds) GUI.Label(new Rect(r.x + 12, r.yMax - 18, bw - 24, 16), "show less ⌃", new GUIStyle(sSideSub) { fontSize = 11, alignment = TextAnchor.MiddleRight });
                         }
-                        if (l.queued) GUI.Label(new Rect(full.x, r.yMax + 2, full.xMax - full.x - 6, 14), "queued", new GUIStyle(sSideSub) { alignment = TextAnchor.MiddleRight });
+                        if (l.send == "sending") { LiveAgent.StillSending(Chat, l); GUI.Label(new Rect(full.x, r.yMax + 2, full.xMax - full.x - 6, 14), "sending…", new GUIStyle(sSideSub) { alignment = TextAnchor.MiddleRight }); }
+                        else if (l.send == "failed") FailedRow(new Rect(full.x, r.yMax + 4, full.xMax - full.x, 18), l);
+                        else if (l.queued) GUI.Label(new Rect(full.x, r.yMax + 2, full.xMax - full.x - 6, 14), "queued", new GUIStyle(sSideSub) { alignment = TextAnchor.MiddleRight });
                         else MeActions(new Rect(full.x, r.yMax + 4, full.xMax - full.x, 18), b.a, l, busyHere);
                         break;
                     }
@@ -4706,6 +4804,36 @@ foreach ($p in $all) {
         /// Show an attached thing in Unity: a scene object (or a component's object) — selected in Hierarchy and the Scene view;
         /// a project file — in Project; anything else — in Finder / Explorer.
         // under a request, like Claude Code: when, Fork from here, Rewind, Edit, Copy
+        // under a message that didn't reach the agent: why (red, the whole reason on hover), Resend, Edit
+        void FailedRow(Rect row, LiveAgent.Line l)
+        {
+            var chat = Chat;
+            var st = new GUIStyle(sSideSub) { fontSize = 11 };
+            float x = row.xMax - 6;
+            Rect Btn(string label) { var w = st.CalcSize(new GUIContent(label)).x + 14; x -= w + 4; return new Rect(x, row.y - 1, w, 20); }
+            bool Act(Rect r, string label)
+            {
+                bool over = Over(r);
+                if (over) Box(r, sel, 6);
+                GUI.Label(r, label, new GUIStyle(st) { alignment = TextAnchor.MiddleCenter, normal = { textColor = over ? text : muted } });
+                EditorGUIUtility.AddCursorRect(r, MouseCursor.Link);
+                return GUI.Button(r, GUIContent.none, GUIStyle.none);
+            }
+            if (Act(Btn("Resend"), "Resend")) Later(() => LiveAgent.Resend(chat, l));
+            if (Act(Btn("Edit"), "Edit")) Later(() => { LiveAgent.EditFailed(chat, l); focusInput = true; releaseInput = true; });
+            var why = new Rect(row.x, row.y, x - row.x - 8, 18);
+            var ws = new GUIStyle(st) { alignment = TextAnchor.MiddleRight, clipping = TextClipping.Clip, normal = { textColor = errText } };
+            var say = "⚠ Not sent: " + Regex.Replace(l.sendWhy ?? "", @"^Claude Code returned an error: ", "");
+            if (ws.CalcSize(new GUIContent(say)).x > why.width)
+            {   // its start stays readable; the whole reason on hover
+                int lo = 0, hi = say.Length;
+                while (lo < hi) { int mid = (lo + hi + 1) / 2; if (ws.CalcSize(new GUIContent(say.Substring(0, mid) + "…")).x <= why.width) lo = mid; else hi = mid - 1; }
+                say = say.Substring(0, lo).TrimEnd() + "…";
+            }
+            GUI.Label(why, say, ws);
+            if (Over(why) && !string.IsNullOrEmpty(l.sendWhy)) { tipAt = why; tipTitle = "Not sent"; tipSub = l.sendWhy; }
+        }
+
         void MeActions(Rect row, int index, LiveAgent.Line l, bool busy)
         {
             var chat = Chat;

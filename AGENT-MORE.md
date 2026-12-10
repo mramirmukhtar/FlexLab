@@ -206,6 +206,8 @@ FlexLab AI's chats get these in every request by themselves; outside it, call th
 - `pins` — the marks the person placed in the Scene view ("put it HERE", "a path like this"): numbers, world points, the object under them.
 - `recorder` — the last 20 s of Play: `{action:"clip"}` catches them now; `{}` gives the last clip — frame sheets as images, how things
   moved, the console, and the person's Replay marks ("what's wrong", red paint) if they made any. For "it glitched just now".
+  It is off unless the person turned on "Replay" in the FlexLab window; in a Play you entered it records only after your first
+  `recorder` call.
 - `inbox` — what the person sent you from the FlexLab AI window (↗): their words and the objects, components, assets, pictures they
   attached. "Pick up my FlexLab parcel" means: call `inbox`.
 - `changes` — what your last turn changed (your `run` calls and the files you edited between calls); `{rewind:true}` puts it back — only

@@ -146,6 +146,11 @@ namespace FlexLab.Live
             }
             foreach (var kv in CodeGate.Blocked) y = Note(x, y, cw, $"{Path.GetFileName(kv.Key)} wasn't sent to the team — it has an error:\n{kv.Value}", Orange) + 8;
 
+            // ── Replay: off by default (it costs frame time in every Play), its own switch, not hidden in Advanced ──
+            var rec = Switch(new Rect(x, y, cw, 46), "Replay", "The last 20 s of Play, to replay a glitch. Costs frame time.", FlightRecorder.Enabled);
+            if (rec != FlightRecorder.Enabled) FlightRecorder.Enabled = rec;
+            y += 54;
+
             // ── Work together: Team, with where you are ──
             y = Group(x, y, cw, "Work together");
             var (tText, tCol, tTip) = TeamStatus();
@@ -589,7 +594,6 @@ namespace FlexLab.Live
             S("Keep things made in Play", "Objects and components added during Play stay after Play.", Hot.HotKeep.Enabled, v => Hot.HotKeep.Enabled = v);
             S("Undo broken edits by itself", "An edit that keeps throwing errors is taken back.", Hot.HotReload.AutoRollback, v => Hot.HotReload.AutoRollback = v);
             S("Run in the background", "The game keeps running when Unity is not in focus.", Hot.HotReload.KeepTicking, v => Hot.HotReload.KeepTicking = v);
-            S("Black Box", "Keeps the last 20 s of Play for Replay", FlightRecorder.Enabled, v => FlightRecorder.Enabled = v);
             S("Send errors to FlexLab", "Only FlexLab's own errors, without your project, name or file paths.", FlexReport.Enabled, v => FlexReport.Enabled = v);
             S("Dictation through Groq", FlexDictation.MicDenied ? "Off: Unity got no sound from the microphone, so Chrome is used. On tries again." : "Voice typing in FlexLab AI through Groq; off uses Chrome.",
               FlexDictation.GroqOn && !FlexDictation.MicDenied, v => FlexDictation.GroqOn = v);

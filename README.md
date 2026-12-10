@@ -277,6 +277,12 @@ public static string SpawnEnemies([Description("how many")] int count, Vector3 a
 A room = repository + branch. If someone joining is on a different branch or commit, the window warns them. Merging branches is done through git,
 as usual.
 
+**FlexLab → Branches** opens the project's branch graph (Release → Epic → Task, with the workflow's errors and warnings) in its own
+window beside Unity. The graph is the team's Branch Storyline extension: FlexLab uses it from VS Code's (or Cursor's) extensions
+folder, or from a folder you choose once, and builds nothing of its own. It shows the graph and keeps it current (a commit, a
+branch, a checkout from anywhere); Fetch works there. Merge, squash, checkout and the other menu actions stay in VS Code or Rider.
+Needs Chrome or Edge for its own window (else it opens in your browser).
+
 ## Limitations
 - Two people editing the same file at the same time: the last one wins; FlexLab puts your version in
   `Library/FlexLabLive/Backups`.
