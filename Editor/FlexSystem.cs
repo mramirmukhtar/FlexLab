@@ -74,7 +74,7 @@ function run(argv){
                 }
                 else if (Windows)
                 {
-                    var ps = "Add-Type -AssemblyName System.Windows.Forms; $f=[Windows.Forms.Clipboard]::GetFileDropList(); " +
+                    var ps = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $f=[Windows.Forms.Clipboard]::GetFileDropList(); " +
                              "if ($f.Count) { $f -join \"`n\" } elseif ([Windows.Forms.Clipboard]::ContainsImage()) { [Windows.Forms.Clipboard]::GetImage().Save('" + png.Replace("'", "''") + "'); 'image:" + png.Replace("'", "''") + "' }";
                     // -EncodedCommand: no quoting troubles with paths/quotes; PowerShell + WinForms can take several seconds to start cold
                     var enc = Convert.ToBase64String(Encoding.Unicode.GetBytes(ps));

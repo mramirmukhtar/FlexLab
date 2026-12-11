@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -51,6 +52,14 @@ static class McpRelay
     static int Front(int publicPort, int innerPort, int pid)
     {
         port = innerPort; editorPid = pid; waitSeconds = 600; front = true;   // a long compile of a big project still goes through
+        try
+        {   // a write cut short (the front or Unity closed in the middle of one) leaves its .tmp behind: none older than a minute stays
+            foreach (var d in new[] { UiDir, Path.Combine(UiDir, "chats"), Path.Combine(UiDir, "outbox") })
+                if (Directory.Exists(d))
+                    foreach (var f in Directory.GetFiles(d, "*.tmp"))
+                        try { if (File.GetLastWriteTimeUtc(f) < DateTime.UtcNow.AddMinutes(-1)) File.Delete(f); } catch { }
+        }
+        catch { }
         HttpListener h = null;
         for (var until = DateTime.UtcNow.AddSeconds(4); ; Thread.Sleep(200))
         {   // the front of the editor's last run may still be letting go of the port
@@ -80,6 +89,7 @@ static class McpRelay
         try
         {
             var q = c.Request;
+            if (q.Url.AbsolutePath.StartsWith("/ui/")) { Ui(c); return; }   // FlexLab AI's own window (ChatPage.cs): its page and its data
             // only agents on this computer that know the address: a web page (it sends an Origin) is turned away
             if (!string.IsNullOrEmpty(q.Headers["Origin"])) { Reply(c, 403, ""); return; }
             var path = q.RawUrl; var abs = q.Url.AbsolutePath;
@@ -119,6 +129,454 @@ static class McpRelay
             }
         }
         catch { try { c.Response.Abort(); } catch { } }
+    }
+
+    // ---- FlexLab AI's window: a page served from here, so it stays usable while Unity reloads scripts ----
+    // Unity (ChatPage.cs) writes what the page shows into Library/FlexLabLive/ui (state.json, chats/<id>.json) and reads what the
+    // page asks for from outbox.jsonl; this front only serves files and passes asks on, so nothing waits on Unity here.
+    static string UiDir => Path.Combine(Environment.CurrentDirectory, "Library", "FlexLabLive", "ui");
+    static Dictionary<string, object> uiCfg; static DateTime uiCfgAt;
+    static Dictionary<string, object> UiCfg()
+    {
+        try
+        {
+            var f = Path.Combine(UiDir, "ui.json"); var t = File.GetLastWriteTimeUtc(f);
+            if (uiCfg == null || t != uiCfgAt) { uiCfg = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(f)); uiCfgAt = t; }
+        }
+        catch { }
+        return uiCfg;
+    }
+    static string Cfg(string k) { var m = UiCfg(); return m != null && m.TryGetValue(k, out var v) ? v as string : null; }
+    static readonly object outboxLock = new object();
+
+    static void Ui(HttpListenerContext c)
+    {
+        try
+        {
+            var q = c.Request; var parts = q.Url.AbsolutePath.Split(new[] { '/' }, 4);   // "", "ui", token, rest
+            var token = Cfg("token");
+            if (token == null || parts.Length < 3 || parts[2] != token) { Reply(c, 404, ""); return; }
+            // a page from anywhere else can't use it: a request with an Origin must come from this very address
+            var origin = q.Headers["Origin"];
+            if (!string.IsNullOrEmpty(origin) && origin != "http://127.0.0.1:" + q.Url.Port) { Reply(c, 403, ""); return; }
+            var rest = parts.Length > 3 ? Uri.UnescapeDataString(parts[3]) : "";
+            if (rest == "" && !q.Url.AbsolutePath.EndsWith("/")) { c.Response.Redirect(q.Url.AbsolutePath + "/"); c.Response.Close(); return; }
+            switch (rest)
+            {
+                case "": SendFile(c, Path.Combine(Cfg("page") ?? "", "index.html")); return;
+                case "state": State(c); return;
+                case "do": if (q.HttpMethod != "POST") break; Outbox(c); return;
+                case "upload": if (q.HttpMethod != "POST") break; Upload(c); return;
+                case "pick": if (q.HttpMethod != "POST") break; ReplyText(c, 200, Handed(Pick(q.QueryString["folder"] == "1")), "text/plain"); return;
+                case "clip": if (q.HttpMethod != "POST") break; ReplyText(c, 200, Handed(ClipFiles()), "text/plain"); return;
+                case "drag":
+                {
+                    if (q.HttpMethod != "POST") break;
+                    string names; using (var r = new StreamReader(q.InputStream, utf8)) names = r.ReadToEnd();
+                    ReplyText(c, 200, Handed(DragFiles(names)), "text/plain"); return;
+                }
+                case "file":
+                {   // a picture in the chat (an attachment, a check's screenshot): pictures only, and only from the project's folder,
+                    // a folder Unity named, or a file the page was given here (picked, pasted, dropped) or Unity shows in a chat
+                    string f;
+                    try { f = q.QueryString["p"] ?? ""; f = Path.GetFullPath(Path.IsPathRooted(f) ? f : Path.Combine(Environment.CurrentDirectory, f)); } catch { break; }
+                    var ext = Path.GetExtension(f).ToLowerInvariant();
+                    if ((ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".webp" || ext == ".bmp") && MayShow(f)) { SendFile(c, f); return; }
+                    break;
+                }
+            }
+            if (rest == "text") { Text(c); return; }
+            if (rest.StartsWith("a/")) { SendUnder(c, Cfg("page"), rest.Substring(2)); return; }
+            if (rest.StartsWith("font/")) { SendUnder(c, Cfg("fonts"), rest.Substring(5)); return; }
+            Reply(c, 404, "");
+        }
+        catch { try { c.Response.Abort(); } catch { } }
+    }
+
+    // A text file for the page's side panel (a file link clicked in the chat), as the chat window's preview pane reads it: only
+    // the kinds it shows, only from inside the project's folder or a folder Unity named (ui.json "roots": Claude Code's plans),
+    // and at most 200 000 characters. "m" is the file's time as the page has it: unchanged, no text is sent again.
+    static readonly HashSet<string> TextExt = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".md", ".txt", ".cs", ".js", ".ts", ".json", ".shader", ".hlsl", ".cginc", ".uss", ".uxml", ".xml", ".yaml", ".yml", ".asmdef", ".py", ".sh", ".log", ".csv", ".ini", ".cfg", ".toml", ".lua", ".luau", ".html", ".css" };
+    const int TextMax = 200000;
+    static bool Under(string f, string root)
+    {
+        if (string.IsNullOrEmpty(root)) return false;
+        try { var r = Path.GetFullPath(root).TrimEnd('/', '\\') + Path.DirectorySeparatorChar; return f.StartsWith(r, Win ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal); } catch { return false; }
+    }
+    // pictures outside the project the page may show: the ones this front gave it the path of (kept in allow-front.txt, so a
+    // draft's picture still shows after the front starts again) and the ones Unity shows in a chat (allow.txt)
+    static HashSet<string> handed; static HashSet<string> unityAllowed = new HashSet<string>(); static DateTime unityAllowedAt;
+    static string Handed(string paths)
+    {
+        try
+        {
+            var f = Path.Combine(UiDir, "allow-front.txt");
+            lock (outboxLock)
+            {
+                if (handed == null) { handed = new HashSet<string>(); if (File.Exists(f)) foreach (var l in File.ReadAllLines(f).Reverse().Take(2000)) handed.Add(l); }
+                var fresh = (paths ?? "").Split('\n').Select(x => x.Trim()).Where(x => x.Length > 0).Select(x => { try { return Path.GetFullPath(x); } catch { return null; } }).Where(x => x != null && handed.Add(x)).ToList();
+                if (fresh.Count > 0) { Directory.CreateDirectory(UiDir); File.AppendAllLines(f, fresh); }
+            }
+        }
+        catch { }
+        return paths;
+    }
+    static bool MayShow(string f)
+    {
+        if (Under(f, Environment.CurrentDirectory) || (Cfg("roots") ?? "").Split('\n').Any(r => Under(f, r.Trim()))) return true;
+        try
+        {
+            lock (outboxLock)
+            {
+                if (handed == null) Handed("");
+                if (handed != null && handed.Contains(f)) return true;
+                var a = Path.Combine(UiDir, "allow.txt"); var t = File.Exists(a) ? File.GetLastWriteTimeUtc(a) : DateTime.MinValue;
+                if (t != unityAllowedAt) { unityAllowedAt = t; unityAllowed = t == DateTime.MinValue ? new HashSet<string>() : new HashSet<string>(File.ReadAllLines(a)); }
+                return unityAllowed.Contains(f);
+            }
+        }
+        catch { return false; }
+    }
+    static void Text(HttpListenerContext c)
+    {
+        var q = c.Request; string f;
+        try { f = q.QueryString["p"] ?? ""; f = Path.GetFullPath(Path.IsPathRooted(f) ? f : Path.Combine(Environment.CurrentDirectory, f)); } catch { Reply(c, 404, ""); return; }
+        bool allowed = Under(f, Environment.CurrentDirectory) || (Cfg("roots") ?? "").Split('\n').Any(r => Under(f, r.Trim()));
+        if (!allowed || !TextExt.Contains(Path.GetExtension(f)) || !File.Exists(f)) { Reply(c, 404, ""); return; }
+        var m = File.GetLastWriteTimeUtc(f).Ticks.ToString();
+        var js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+        if (q.QueryString["m"] == m) { ReplyText(c, 200, "{\"m\":\"" + m + "\"}", "application/json"); return; }
+        string text;
+        try
+        {
+            // no more than the panel shows is read (a log can be huge): 4 bytes a character at most
+            var buf = new char[TextMax + 1]; int n = 0;
+            using (var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var r = new StreamReader(fs, utf8, true))
+                for (int k; n < buf.Length && (k = r.Read(buf, n, buf.Length - n)) > 0;) n += k;
+            text = n > TextMax ? new string(buf, 0, TextMax) + "\n… (cut: the file is longer)" : new string(buf, 0, n);
+        }
+        catch (Exception x) { text = "Can't read it: " + x.Message; }
+        ReplyText(c, 200, "{\"m\":\"" + m + "\",\"text\":" + js.Serialize(text) + "}", "application/json");
+    }
+
+    // a file of the page or a font: only from inside its own folder (a rooted or "../" name doesn't get out)
+    static void SendUnder(HttpListenerContext c, string root, string name)
+    {
+        if (string.IsNullOrEmpty(root)) { Reply(c, 404, ""); return; }
+        var r = Path.GetFullPath(root).TrimEnd('/', '\\') + Path.DirectorySeparatorChar;
+        string f; try { f = Path.GetFullPath(Path.Combine(r, name.TrimStart('/', '\\'))); } catch { Reply(c, 404, ""); return; }
+        if (!f.StartsWith(r, StringComparison.OrdinalIgnoreCase)) { Reply(c, 404, ""); return; }
+        SendFile(c, f);
+    }
+
+    static void SendFile(HttpListenerContext c, string f)
+    {
+        if (!File.Exists(f)) { Reply(c, 404, ""); return; }
+        var ext = Path.GetExtension(f).ToLowerInvariant();
+        var type = ext == ".html" ? "text/html; charset=utf-8" : ext == ".js" ? "text/javascript; charset=utf-8" : ext == ".css" ? "text/css; charset=utf-8"
+            : ext == ".ttf" ? "font/ttf" : ext == ".png" ? "image/png" : ext == ".gif" ? "image/gif" : ext == ".webp" ? "image/webp" : ext == ".bmp" ? "image/bmp"
+            : ext == ".jpg" || ext == ".jpeg" ? "image/jpeg" : ext == ".svg" ? "image/svg+xml" : "application/octet-stream";
+        var b = File.ReadAllBytes(f);
+        c.Response.StatusCode = 200; c.Response.ContentType = type; c.Response.ContentLength64 = b.Length;
+        c.Response.Headers["X-Content-Type-Options"] = "nosniff";
+        c.Response.Headers["Cache-Control"] = ext == ".ttf" || type.StartsWith("image/") ? "max-age=3600" : "no-cache";
+        if (ext == ".html")
+        {   // the page talks only to this front: no script, frame or request elsewhere, even if some text slipped past its escaping
+            c.Response.Headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+            c.Response.Headers["Referrer-Policy"] = "no-referrer";
+        }
+        c.Response.OutputStream.Write(b, 0, b.Length); c.Response.Close();
+    }
+
+    static void ReplyText(HttpListenerContext c, int status, string body, string type)
+    {
+        var b = utf8.GetBytes(body ?? "");
+        c.Response.StatusCode = status; c.Response.ContentType = type + "; charset=utf-8"; c.Response.ContentLength64 = b.Length;
+        c.Response.OutputStream.Write(b, 0, b.Length); c.Response.Close();
+    }
+
+    // Unity numbers what it writes ("v" at the start of each file): the page asks for what is newer. Read shared, so Unity can
+    // replace the file meanwhile (Windows refuses a replace over a file opened without delete sharing).
+    static string ReadShared(string f)
+    {
+        try
+        {
+            if (!File.Exists(f)) return null;
+            using (var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var r = new StreamReader(fs, utf8)) return r.ReadToEnd();
+        }
+        catch { return null; }
+    }
+    // the number Unity put at the start ({"v":N,…}): only the first bytes are read, so asking often costs nothing
+    static long Stamp(string f)
+    {
+        try
+        {
+            if (!File.Exists(f)) return 0;
+            var b = new byte[40]; int n;
+            using (var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) n = fs.Read(b, 0, b.Length);
+            var head = utf8.GetString(b, 0, n);
+            var m = System.Text.RegularExpressions.Regex.Match(head, "^\\{\"v\":(\\d+)");
+            // no number (an older Unity): its time and size, kept under 2^53 so the page's JavaScript holds it exactly
+            return m.Success && long.TryParse(m.Groups[1].Value, out var v) ? v
+                : new DateTimeOffset(File.GetLastWriteTimeUtc(f)).ToUnixTimeMilliseconds() * 1000 + new FileInfo(f).Length % 1000;
+        }
+        catch { return 0; }
+    }
+
+    /// What the page shows: Unity's state and the open chat, once one of them is newer than what the page has (waits up to 20 s).
+    /// Each call tells Unity the page is open and which chats its windows show (watch.json): Unity writes nothing while no page asks.
+    /// Several windows of the page: each has its entry here; the one in front (or the last that was) names the chat Unity looks
+    /// after, the others' chats are only listed ("shown"), so one window never takes another's chat away.
+    class UiWin { public string chat; public bool seen; public long at; }
+    static readonly Dictionary<string, UiWin> uiWins = new Dictionary<string, UiWin>(); static string uiFront;
+    static string IdOnly(string s) { var b = new StringBuilder(); foreach (var ch in s ?? "") if (char.IsLetterOrDigit(ch) && ch < 128 || ch == '-' || ch == '_') b.Append(ch); return b.Length > 64 ? b.ToString(0, 64) : b.ToString(); }
+    static void State(HttpListenerContext c)
+    {
+        var q = c.Request; var chat = IdOnly(q.QueryString["chat"]);
+        long.TryParse(q.QueryString["s"], out var haveS); long.TryParse(q.QueryString["c"], out var haveC); long.TryParse(q.QueryString["l"], out var haveL);
+        var sf = Path.Combine(UiDir, "state.json"); var lf = Path.Combine(UiDir, "live.json");   // the lists (they change seldom), and what moves all the time
+        var cf = chat.Length > 0 ? Path.Combine(UiDir, "chats", chat + ".json") : null;
+        bool seen = q.QueryString["seen"] == "1";   // the page is in front: what it shows counts as seen
+        var win = IdOnly(q.QueryString["w"]);
+        string watch;
+        lock (outboxLock)
+        {
+            long now = DateTime.UtcNow.Ticks;
+            uiWins[win] = new UiWin { chat = chat, seen = seen, at = now };
+            foreach (var k in uiWins.Where(x => now - x.Value.at > TimeSpan.TicksPerSecond * 30).Select(x => x.Key).ToList()) uiWins.Remove(k);   // a window closed
+            if (seen || uiFront == null || !uiWins.ContainsKey(uiFront)) uiFront = win;
+            var f = uiWins[uiFront];
+            watch = "{\"chat\":\"" + f.chat + "\",\"seen\":" + (f.seen ? "true" : "false") + ",\"shown\":[" + string.Join(",", uiWins.Values.Select(x => x.chat).Where(x => x.Length > 0).Distinct().Select(x => "\"" + x + "\"")) + "]}";
+        }
+        try { Directory.CreateDirectory(UiDir); File.WriteAllText(Path.Combine(UiDir, "watch.json"), watch); } catch { }
+        string phase = null;
+        for (var until = DateTime.UtcNow.AddSeconds(20); ; Thread.Sleep(80))
+        {
+            phase = UiPhase();
+            if (Stamp(lf) != haveL || Stamp(sf) != haveS || cf != null && Stamp(cf) != haveC || DateTime.UtcNow > until || editorGone) break;
+            if (q.QueryString["ph"] != (phase ?? "")) break;   // Unity started or finished a reload: say so at once
+        }
+        long ns = Stamp(sf), nl = Stamp(lf), nc = cf != null ? Stamp(cf) : 0;
+        string Read(string f) => ReadShared(f) ?? "null";
+        var js = new JavaScriptSerializer();
+        string chatBody = "null";
+        if (cf != null && nc != haveC)
+        {
+            // a long chat: the page that has the version before gets only what changed since (the tail Unity wrote beside the
+            // chat: {"v":this version,"prev":the one before,"from":first changed line,…}); any other page, the whole chat
+            string tail = haveC != 0 ? ReadShared(Path.Combine(UiDir, "chats", chat + ".tail.json")) : null;
+            var tm = tail != null ? System.Text.RegularExpressions.Regex.Match(tail, "^\\{\"v\":(\\d+),\"prev\":(\\d+),") : null;
+            chatBody = tm != null && tm.Success && tm.Groups[1].Value == nc.ToString() && tm.Groups[2].Value == haveC.ToString() ? tail : Read(cf);
+        }
+        var body = "{\"s\":\"" + ns + "\",\"l\":\"" + nl + "\",\"live\":" + (nl != haveL ? Read(lf) : "null") + ",\"c\":\"" + nc + "\",\"phase\":" + js.Serialize(phase ?? "") + ",\"closed\":" + (editorGone ? "true" : "false")
+            + ",\"state\":" + (ns != haveS ? Read(sf) : "null") + ",\"chat\":" + chatBody + "}";
+        ReplyText(c, 200, body, "application/json");
+    }
+
+    // what Unity is doing, for the page: its own word for it, or — Unity's server behind this front not answering (a script reload
+    // is under way, the phase file may not have caught it; Watch() asks it every 300 ms) — that it reloads
+    static long innerDownSince;
+    static string UiPhase()
+    {
+        var p = Phase();
+        if (p != null) return p;
+        long d = innerDownSince;
+        return d == 0 || DateTime.UtcNow.Ticks - d < TimeSpan.TicksPerMillisecond * 700 ? null : "Unity is reloading scripts — " + (DateTime.UtcNow.Ticks - d) / TimeSpan.TicksPerSecond + " s";
+    }
+
+    /// An ask of the page (send, stop, a new chat…) waits in outbox/ — one file each, named by when it came — until Unity does it:
+    /// right away, or once a reload is over. Stamped with the time it came, so Unity can drop one too old to still be meant.
+    static long outboxN;
+    static void Outbox(HttpListenerContext c)
+    {
+        string body; using (var r = new StreamReader(c.Request.InputStream, utf8)) body = r.ReadToEnd();
+        Dictionary<string, object> m;
+        try { m = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<Dictionary<string, object>>(body); } catch { Reply(c, 400, ""); return; }
+        if (m == null) { Reply(c, 400, ""); return; }
+        m["came"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var dir = Path.Combine(UiDir, "outbox");
+        lock (outboxLock)
+        {
+            Directory.CreateDirectory(dir);
+            var name = DateTime.UtcNow.Ticks.ToString("D19") + "-" + (++outboxN).ToString("D6");
+            var tmp = Path.Combine(dir, name + ".tmp");
+            File.WriteAllText(tmp, new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(m), utf8);
+            File.Move(tmp, Path.Combine(dir, name + ".json"));
+        }
+        Reply(c, 200, "{}");
+    }
+
+    const long MaxUpload = 50L * 1024 * 1024;   // a dropped video would fill the disk twice over (here, then FlexLab's kept copy)
+    /// A file dropped or pasted on the page (its bytes; a web page doesn't get the file's path): kept where FlexLab keeps attachments.
+    static void Upload(HttpListenerContext c)
+    {
+        var name = Path.GetFileName(c.Request.QueryString["name"] ?? "file");
+        foreach (var ch in Path.GetInvalidFileNameChars()) name = name.Replace(ch, '_');
+        if (name.Length == 0) name = "file";
+        var dir = Path.Combine(Environment.CurrentDirectory, "Library", "FlexLabLive", "agent", "media", DateTime.Now.ToString("yyyyMMdd"));
+        Directory.CreateDirectory(dir);
+        if (c.Request.ContentLength64 > MaxUpload) { Drain(c); ReplyText(c, 413, "over " + MaxUpload / 1048576 + " MB", "text/plain"); return; }
+        var f = Path.Combine(dir, DateTime.Now.ToString("HHmmss-fff") + "-" + name);
+        long n = 0;
+        try
+        {
+            using (var o = File.Create(f))
+            {
+                var buf = new byte[81920]; int k;
+                while ((k = c.Request.InputStream.Read(buf, 0, buf.Length)) > 0) { n += k; if (n > MaxUpload) throw new IOException("too big"); o.Write(buf, 0, k); }
+            }
+        }
+        catch { try { File.Delete(f); } catch { } Drain(c); ReplyText(c, 413, "over " + MaxUpload / 1048576 + " MB", "text/plain"); return; }
+        // a file of the project dropped where the page gets no path (Windows; a drag the system didn't name): the project's own
+        // file with that name and exactly these bytes is what the agent gets — to fix a script it must have the script, not a copy
+        var twin = ProjectTwin(c.Request.QueryString["name"] ?? "", f, n);
+        if (twin != null) { try { File.Delete(f); } catch { } ReplyText(c, 200, twin, "text/plain"); return; }
+        Handed(f);
+        c.Response.Headers["X-FlexLab-Copy"] = "1";   // the page says so on its tile
+        ReplyText(c, 200, f, "text/plain");
+    }
+
+    // A browser reads the answer only after it has sent the whole body: one refused early is a network error to the page, not
+    // the 413 with its reason. So what is still coming is read and dropped (nothing kept; up to 4 GB or a minute) before the answer.
+    static void Drain(HttpListenerContext c)
+    {
+        try
+        {
+            var buf = new byte[81920]; long n = 0; int k; var until = DateTime.UtcNow.AddSeconds(60);
+            while ((k = c.Request.InputStream.Read(buf, 0, buf.Length)) > 0 && (n += k) < 4L * 1024 * 1048576 && DateTime.UtcNow < until) { }
+        }
+        catch { }
+    }
+
+    static string ProjectTwin(string name, string copy, long size)
+    {
+        try
+        {
+            name = Path.GetFileName(name);
+            if (string.IsNullOrEmpty(name) || name.IndexOfAny(new[] { '*', '?' }) >= 0) return null;
+            foreach (var root in new[] { "Assets", "Packages", "ProjectSettings" })
+            {
+                var dir = Path.Combine(Environment.CurrentDirectory, root);
+                if (!Directory.Exists(dir)) continue;
+                foreach (var p in Directory.EnumerateFiles(dir, name, SearchOption.AllDirectories))
+                    if (string.Equals(Path.GetFileName(p), name, StringComparison.OrdinalIgnoreCase) && new FileInfo(p).Length == size && SameBytes(p, copy)) return p;
+            }
+        }
+        catch { }
+        return null;
+    }
+    static bool SameBytes(string a, string b)
+    {
+        using (var x = new FileStream(a, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        using (var y = File.OpenRead(b))
+        {
+            var p = new byte[65536]; var q = new byte[65536];
+            for (;;)
+            {
+                int n = x.Read(p, 0, p.Length), m = 0;
+                while (m < n) { int k = y.Read(q, m, n - m); if (k <= 0) return false; m += k; }
+                if (n == 0) return y.ReadByte() < 0;
+                for (int i = 0; i < n; i++) if (p[i] != q[i]) return false;
+            }
+        }
+    }
+
+    static bool Win => Environment.OSVersion.Platform == PlatformID.Win32NT;
+
+    static string RunOut(string exe, string args, int ms)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = utf8 };
+            using (var p = Process.Start(psi))
+            {
+                p.ErrorDataReceived += (s, e) => { }; p.BeginErrorReadLine();
+                var read = p.StandardOutput.ReadToEndAsync();
+                if (!read.Wait(ms)) { try { p.Kill(); } catch { } return ""; }
+                return read.Result;
+            }
+        }
+        catch { return ""; }
+    }
+    static string Q(string a) => "\"" + a.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+    // PowerShell writes redirected output in the console's code page: UTF-8 asked for, so "Пользователь" comes back as itself
+    static string PowerShell(string ps, int ms) => RunOut("powershell", "-NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes("[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + ps)), ms);
+
+    /// The system's own Open dialog (the page can't give real paths): files, or a folder. The chosen paths, one per line.
+    static string Pick(bool folder)
+    {
+        string got;
+        if (Win)
+            got = PowerShell(folder
+                ? "Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.FolderBrowserDialog; $w=New-Object System.Windows.Forms.Form -Property @{TopMost=$true}; if ($d.ShowDialog($w) -eq 'OK') { $d.SelectedPath }"
+                : "Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect=$true; $w=New-Object System.Windows.Forms.Form -Property @{TopMost=$true}; if ($d.ShowDialog($w) -eq 'OK') { $d.FileNames -join \"`n\" }", 600000);
+        else
+        {
+            var script = folder
+                ? "activate\nset fs to choose folder with prompt \"Attach a folder\" with multiple selections allowed"
+                : "activate\nset fs to choose file with prompt \"Attach files\" with multiple selections allowed";
+            script += "\nset out to \"\"\nrepeat with f in fs\nset out to out & POSIX path of f & linefeed\nend repeat\nreturn out";
+            got = RunOut("/usr/bin/osascript", "-e " + Q(script), 600000);
+        }
+        return string.Join("\n", (got ?? "").Split('\n').Select(x => x.Trim()).Where(x => x.Length > 0).Select(x => x.Length > 1 ? x.TrimEnd('/', '\\') : x));
+    }
+
+    /// Files or folders copied in Finder / Explorer (their real paths), or a copied picture saved as a file — FlexSystem.ClipboardFiles' way.
+    static string ClipFiles()
+    {
+        var dir = Path.Combine(Environment.CurrentDirectory, "Library", "FlexLabLive", "agent", "media", DateTime.Now.ToString("yyyyMMdd"));
+        Directory.CreateDirectory(dir);
+        var png = Path.Combine(dir, "pasted-" + DateTime.Now.ToString("HHmmss-fff") + ".png");
+        string got;
+        if (Win)
+            got = PowerShell("Add-Type -AssemblyName System.Windows.Forms; $f=[Windows.Forms.Clipboard]::GetFileDropList(); if ($f.Count) { $f -join \"`n\" } elseif ([Windows.Forms.Clipboard]::ContainsImage()) { [Windows.Forms.Clipboard]::GetImage().Save('" + png.Replace("'", "''") + "'); '" + png.Replace("'", "''") + "' }", 20000);
+        else
+        {
+            const string js = "ObjC.import('AppKit');\nfunction run(argv){\n var pb=$.NSPasteboard.generalPasteboard, out=[], items=pb.pasteboardItems;\n for (var i=0;i<items.count;i++){ var u=ObjC.unwrap(items.objectAtIndex(i).stringForType('public.file-url')); if (u) out.push(ObjC.unwrap($.NSURL.URLWithString(u).path)); }\n if (out.length) return out.join('\\n');\n var d=pb.dataForType('public.png');\n if (!d || d.isNil()) { var t=pb.dataForType('public.tiff'); if (t && !t.isNil()) d=$.NSBitmapImageRep.imageRepWithData(t).representationUsingTypeProperties(4, $({})); }\n if (d && !d.isNil()) { d.writeToFileAtomically(argv[0], true); return argv[0]; }\n return '';\n}";
+            got = RunOut("/usr/bin/osascript", "-l JavaScript -e " + Q(js) + " " + Q(png), 8000);
+        }
+        return string.Join("\n", (got ?? "").Split('\n').Select(x => x.Trim()).Where(x => x.Length > 0 && (File.Exists(x) || Directory.Exists(x))));
+    }
+
+    /// The real paths of what is dragged over the page or was just dropped on it (a page gets only a file's name and bytes, and
+    /// nothing of a folder). macOS: the system's drag pasteboard holds them (from Finder, and from Unity's Project window), read the
+    /// way ClipFiles reads the general one. Called with nothing as the drag comes over the page — what it holds then is kept, in
+    /// case it is emptied by the drop — and after the drop with what the page saw, one "name<TAB>size" per line (size -1: a
+    /// folder): the answer has a line for each, its path, or empty when no dragged path has that name and size (the page then
+    /// keeps a copy of the bytes, as on Windows, where there is no such pasteboard to ask).
+    static string[] dragSeen = new string[0]; static long dragSeenAt;
+    static string DragFiles(string asked)
+    {
+        if (Win) return "";
+        const string js = "ObjC.import('AppKit');\nfunction run(){\n var pb=$.NSPasteboard.pasteboardWithName('Apple CFPasteboard drag'), out=[], items=pb.pasteboardItems;\n for (var i=0; !items.isNil() && i<items.count; i++){ var u=ObjC.unwrap(items.objectAtIndex(i).stringForType('public.file-url')); if (u) { var p=ObjC.unwrap($.NSURL.URLWithString(u).path); if (p) out.push(p); } }\n if (!out.length) { var l=pb.propertyListForType('NSFilenamesPboardType'); if (l && !l.isNil()) { l=ObjC.deepUnwrap(l); for (var k=0; k<l.length; k++) out.push(l[k]); } }\n return out.join('\\n');\n}";
+        var now = (RunOut("/usr/bin/osascript", "-l JavaScript -e " + Q(js), 8000) ?? "").Split('\n').Select(x => x.Trim()).Where(x => x.Length > 1).Select(x => x.TrimEnd('/')).ToArray();
+        string[] had; long hadAt;
+        lock (outboxLock) { had = dragSeen; hadAt = dragSeenAt; if (string.IsNullOrWhiteSpace(asked) || now.Length > 0) { dragSeen = now; dragSeenAt = DateTime.UtcNow.Ticks; } }
+        if (string.IsNullOrWhiteSpace(asked)) return "";
+        // what the pasteboard holds now, else what it held when this drag came over the page (not an older drag's)
+        var paths = (now.Length > 0 ? now : DateTime.UtcNow.Ticks - hadAt < TimeSpan.TicksPerSecond * 120 ? had : new string[0]).ToList();
+        var res = new List<string>();
+        foreach (var line in asked.Replace("\r", "").Split('\n'))
+        {
+            var f = line.Split('\t'); var name = f[0].Normalize(); long size = -1; if (f.Length > 1) long.TryParse(f[1], out size);
+            string got = "";
+            if (name.Length > 0)
+                foreach (var p in paths)
+                {
+                    try
+                    {
+                        if (Path.GetFileName(p).Normalize() != name) continue;
+                        if (size < 0 ? !Directory.Exists(p) : !File.Exists(p) || new FileInfo(p).Length != size) continue;
+                        got = p; break;
+                    }
+                    catch { }
+                }
+            if (got.Length > 0) paths.Remove(got);
+            res.Add(got);
+        }
+        return string.Join("\n", res);
     }
 
     static string HookEvent(string body)
@@ -232,6 +690,7 @@ static class McpRelay
             var bp = bootPath;
             if (bp != null) try { string r; if (Post("GET", bp, null, null, 1000, out r) == 200) now = r.Trim(); } catch { }
             var t = DateTime.UtcNow.Ticks;
+            if (bp != null && string.IsNullOrEmpty(now)) { if (innerDownSince == 0) innerDownSince = t; } else innerDownSince = 0;
             // FlexLab's server isn't on this port (any more): its port moved. Calls written to the old one get no answer from there.
             if (string.IsNullOrEmpty(now) && Repoint()) lock (waiting) foreach (var w in waiting) if (w.staleAt == 0) w.lost = true;
             if (!string.IsNullOrEmpty(now) || bp == null) heard = t;
@@ -251,8 +710,74 @@ static class McpRelay
         }
     }
 
+    // A `run` is answered "still running" from here at LateSeconds, wherever it is in Unity — a Play entry's or a compile's script
+    // reload included, which Unity's own answer at 50 s (AgentMcp.LateAfter) can't cover: Claude Desktop, Cursor and HTTP MCP clients
+    // cut a call at 60 s, and a cut call loses its outcome. The run goes on; the same client's next run gets its outcome.
+    const int LateSeconds = 52;
+    class LateRun { public string reply; public DateTime at; public readonly ManualResetEvent done = new ManualResetEvent(false); }
+    static readonly Dictionary<string, LateRun> lateRuns = new Dictionary<string, LateRun>();   // by the client's address (its chat)
+
     /// The answer to one message (null for a notification) and the status to give it.
     static string Handle(string line, string path, out int status)
+    {
+        Dictionary<string, object> args = null; object id = null; string method = null, tool = null;
+        try
+        {
+            var m = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<Dictionary<string, object>>(line);
+            m.TryGetValue("id", out id); method = m.ContainsKey("method") ? m["method"] as string : null;
+            if (m.TryGetValue("params", out var p) && p is Dictionary<string, object> pd && pd.TryGetValue("name", out var n))
+            {
+                tool = n as string; args = pd.TryGetValue("arguments", out var a) ? a as Dictionary<string, object> : null;
+                if (tool == "call" && args != null && args.TryGetValue("name", out var cn)) { tool = cn as string; args = args.TryGetValue("arguments", out var ca) ? ca as Dictionary<string, object> : null; }
+            }
+        }
+        catch { }
+        if (method != "tools/call" || tool != "run" || id == null) return Pass(line, path, out status);
+        status = 200;
+        LateRun prev; lock (lateRuns) lateRuns.TryGetValue(path, out prev);
+        if (prev != null)
+        {
+            if (!prev.done.WaitOne(TimeSpan.FromSeconds(LateSeconds))) return StillRunning(id, prev.at);
+            lock (lateRuns) if (lateRuns.TryGetValue(path, out var x) && x == prev) lateRuns.Remove(path);
+            bool bare = args == null || !new[] { "code", "file", "patch", "play", "recheck", "tests", "stage", "names" }.Any(k => args.ContainsKey(k) && args[k] != null && !(args[k] is string s && s.Trim().Length == 0));
+            return Outcome(prev, id, "the run of " + prev.at.ToString("HH:mm:ss") + " that answered \"still running\" finished — its outcome:" + (bare ? "" : " (this call was not run: send it again)"));
+        }
+        var run = new LateRun { at = DateTime.Now };
+        new Thread(() => { try { int st; run.reply = Pass(line, path, out st); } catch (Exception e) { run.reply = Fail(id, method, "the run ended without an answer: " + e.Message); } run.done.Set(); }) { IsBackground = true }.Start();
+        if (run.done.WaitOne(TimeSpan.FromSeconds(LateSeconds))) return run.reply;
+        lock (lateRuns) lateRuns[path] = run;
+        return StillRunning(id, run.at);
+    }
+
+    static string StillRunning(object id, DateTime at)
+    {
+        var js = new JavaScriptSerializer();
+        var text = "Still running after " + (DateTime.Now - at).TotalSeconds.ToString("0") + " s" + Why() + " — the run goes on in Unity. Call run {} (no arguments) " +
+                   "for its outcome: it waits up to " + LateSeconds + " s more. Meanwhile read or edit files; any other run waits for this one.";
+        return "{\"jsonrpc\":\"2.0\",\"id\":" + js.Serialize(id) + ",\"result\":{\"content\":[{\"type\":\"text\",\"text\":" + js.Serialize(text) + "}],\"isError\":false}}";
+    }
+
+    /// A late run's answer under this call's id, with a line on top saying which run it is.
+    static string Outcome(LateRun run, object id, string note)
+    {
+        try
+        {
+            var js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+            var m = js.Deserialize<Dictionary<string, object>>(run.reply);
+            m["id"] = id;
+            if (m.TryGetValue("result", out var r) && r is Dictionary<string, object> res && res.TryGetValue("content", out var c) && c is System.Collections.IEnumerable items)
+            {
+                var list = items.Cast<object>().ToList();
+                list.Insert(0, new Dictionary<string, object> { ["type"] = "text", ["text"] = note });
+                res["content"] = list;
+            }
+            return js.Serialize(m);
+        }
+        catch { return Fail(id, "tools/call", note + " no answer came back from Unity (it may have taken effect: look before running it again)."); }
+    }
+
+    /// One message passed on to Unity, waiting over its script reloads as each kind of call should.
+    static string Pass(string line, string path, out int status)
     {
         status = 200;
         object id = null; string method = null, tool = null;

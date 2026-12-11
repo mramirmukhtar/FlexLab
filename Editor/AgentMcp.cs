@@ -476,7 +476,7 @@ namespace FlexLab.Live
                     {
                         if (await Task.WhenAny(prev.task, Task.Delay(TimeSpan.FromSeconds(LateAfter))) != prev.task) return Text(StillRunning(prev.at), false);
                         late.TryRemove(lkey, out _);
-                        bool bare = string.IsNullOrWhiteSpace((string)a["code"]) && a["play"] == null && a["recheck"] == null;
+                        bool bare = new[] { "code", "file", "patch", "play", "recheck", "tests", "stage", "names" }.All(k => a[k] == null || a[k].Type == JTokenType.Null || a[k].Type == JTokenType.String && string.IsNullOrWhiteSpace((string)a[k]));
                         return AgentCompile.WithNote(await prev.task, $"the run of {prev.at.ToLocalTime():HH:mm:ss} that answered \"still running\" finished — its outcome:" +
                             (bare ? "" : " (this call was not run: send it again)"));
                     }
@@ -773,8 +773,10 @@ namespace FlexLab.Live
                         await Answer(c, new JObject { ["decision"] = "block", ["reason"] = "FlexLab: another session's idle notice after this chat's turn was over — not a request." }.ToString(Newtonsoft.Json.Formatting.None));
                         return;
                     }
-                    await Task.Delay(150 * part);
+                    // the parts must reach Claude Code in order, so each waits its turn — but only a part that exists: an empty one
+                    // answers at once (before, every message waited over a second for part 7 of a one-part context)
                     var text = LiveAgent.ContextPart(ctxPath[2], part);
+                    if (text != null) { await Task.Delay(150 * part); }
                     await Answer(c, text == null ? "{}" : Context(text));
                     return;
                 }
@@ -1208,7 +1210,7 @@ namespace FlexLab.Live
                         ["file"] = new JObject { ["type"] = "string", ["description"] = "or a path to a file with these lines" },
                         ["fresh"] = new JObject { ["type"] = "boolean", ["description"] = "put the scene back to the savepoint (Hot.Save) before running; the first fresh run takes the savepoint. Default: on for a check with Hot.Expect in Play, off otherwise" },
                         ["name"] = new JObject { ["type"] = "string", ["description"] = "keep this check under a name, so `run {recheck:true}` can rerun it; once it fully passes in Play it is saved to FlexLabChecks/<name>.check for later Plays and teammates" },
-                        ["done"] = new JObject { ["type"] = "string", ["description"] = "FlexLab AI: the task (its text in `tasks`) this check proves — marked completed when all its rows pass, the next one goes in progress; no `tasks` call needed" },
+                        ["done"] = new JObject { ["description"] = "FlexLab AI: the task (its text in `tasks`) this check proves, or a list of them — marked completed when all its rows pass, the next one goes in progress; no `tasks` call needed" },
                         ["stage"] = new JObject { ["type"] = "string", ["description"] = "save `code` as a stage — a named state checks start from (`yield return Hot.Stage(\"name\");`): run fresh; saved when it ends OK with a Hot.Require that held. Its first // line describes the state" },
                         ["patch"] = new JObject { ["type"] = "array", ["items"] = new JObject { ["type"] = "object", ["properties"] = new JObject { ["old"] = new JObject { ["type"] = "string" }, ["new"] = new JObject { ["type"] = "string" } } },
                             ["description"] = "instead of code: [{old, new}] exact text replacements applied to the last run's code (or to the check kept as `name`), then it runs — fix a small error without sending the whole check again; `old` must be found once" },
@@ -1387,10 +1389,41 @@ namespace FlexLab.Live
             if ((bool?)a["recheck"] == true || a["tests"] != null)
             {
                 var (tc, tid) = request.Value;
+                // recheck with play:"restart" (or play on while the game is off): Play first, then the recheck in it — the play part is never dropped
+                var rp = a["tests"] != null || a["play"] == null || a["play"].Type == JTokenType.Null ? null
+                    : a["play"].Type == JTokenType.Boolean ? ((bool)a["play"] ? "on" : null) : ((string)a["play"]).Trim().ToLowerInvariant();
+                if (rp == "true") rp = "on";
+                if (rp == "restart" || (rp == "on" && !await Main(() => EditorApplication.isPlaying)))
+                {
+                    var rkey = PlayKey(tc);
+                    if ((rp == "restart" ? await Main(() => AgentPlay.OthersIn(rkey)) : null) == null)
+                    {
+                        await Main(() => { AgentPlay.Use(rkey); return true; });
+                        return await await Main(() => AgentPlay.StartRun(a, tc, tid, null, state: rp));
+                    }
+                }
                 using var rt = await AgentTraffic.Take(Guid.NewGuid().ToString("N"), await Who(tc), a["tests"] != null ? "Unity tests" : "recheck", WaitFor(tc));
                 if (rt == null) return Text(AgentTraffic.Waiting(WaitFor(tc)), false);
-                if (a["tests"] != null) return await AgentTests.Run(a, tc, tid);   // the project's Unity tests (AgentTests)
-                return await Recheck((a["names"] as JArray)?.Select(x => (string)x).ToArray(), (bool?)a["saved"] == true);
+                if (a["tests"] != null)
+                {   // the project's Unity tests (AgentTests) — on the code as saved: Unity in the background may not have compiled the last edits yet
+                    var (tEarly, tNote) = await AgentCompile.BeforeRun(tc, tid, a);
+                    if (tEarly != null) return tEarly;
+                    var tRes = await AgentTests.Run(a, tc, tid);
+                    return tNote != null ? AgentCompile.WithNote(tRes, tNote) : tRes;
+                }
+                var rRes = await Recheck((a["names"] as JArray)?.Select(x => (string)x).ToArray(), (bool?)a["saved"] == true);
+                // recheck {done}: every rechecked check fully passing closes the task(s), like a passing run does
+                if ((bool?)a["_outside"] != true && tc?.Request.QueryString["chat"] is string rChat && rRes?["content"] is JArray rrc && rrc.FirstOrDefault(x => (string)x["type"] == "text") is JObject rrt)
+                {
+                    var rTxt = (string)rrt["text"]; var rm = System.Text.RegularExpressions.Regex.Match(rTxt, @"(\d+) check\(s\), (\d+) fully pass; rows (\d+)/");
+                    bool rPass = rm.Success && rm.Groups[1].Value == rm.Groups[2].Value && rm.Groups[1].Value != "0" && rm.Groups[3].Value != "0";
+                    foreach (var dTask in DoneTasks(a))
+                    {
+                        var said = rPass ? await Main(() => LiveAgent.MarkDone(rChat, dTask)) : $"task “{dTask}” not marked: not every rechecked check fully passed";
+                        if (said != null) rrt["text"] = ((string)rrt["text"]).TrimEnd() + "\n" + said;
+                    }
+                }
+                return rRes;
             }
             var code = (string)a["code"];
             if (string.IsNullOrWhiteSpace(code) && !string.IsNullOrEmpty((string)a["file"])) code = File.ReadAllText(Path.GetFullPath((string)a["file"]));
@@ -1510,16 +1543,21 @@ namespace FlexLab.Live
                 if (aside != null)
                 {
                     var back = await Main(() => EditorApplication.isPlaying ? global::Hot.RestoreAside(aside) : null);
-                    if (back != null) res = AgentCompile.WithNote(res, $"{shared} uses this Play too: after this fresh check the game was put back as it was before it ({back}). Script fields (health, ammo, timers) aren't put back.");
+                    if (back != null) res = AgentCompile.WithNote(res, $"{shared} uses this Play too: after this fresh check the game was put back as it was before it ({back}).");
                 }
                 if ((DateTime.UtcNow - undoFrom).TotalSeconds < 10) await Main(() => { Undo.CollapseUndoOperations(undoGroup); return true; }); if (scope != null) busy = await Main(() => RequestChanges.EndRun(scope)); if (outside) LastOutsideCheck = DateTime.UtcNow; }
             // run {done:"task"}: a check whose rows all pass closes its task in the plan (no separate `tasks` call)
-            if ((string)a["done"] is string doneTask && !outside && chatId != null && res?["content"] is JArray rc && rc.FirstOrDefault(x => (string)x["type"] == "text") is JObject rt)
+            // (a list: one check that proves several tasks closes them together, instead of a rerun per task)
+            var doneTasks = DoneTasks(a);
+            if (doneTasks.Count > 0 && !outside && chatId != null && res?["content"] is JArray rc && rc.FirstOrDefault(x => (string)x["type"] == "text") is JObject rt)
             {
                 var txt = (string)rt["text"]; var rows = System.Text.RegularExpressions.Regex.Match(txt, @"Checks: (\d+)/(\d+) pass");
                 bool pass = rows.Success && rows.Groups[1].Value == rows.Groups[2].Value && rows.Groups[2].Value != "0" && !txt.Split('\n')[0].Contains(" ERROR") && (bool?)res["isError"] != true;
-                var said = pass ? await Main(() => LiveAgent.MarkDone(chatId, doneTask)) : $"task “{doneTask}” not marked: " + (rows.Success ? "not every row passed" : "no Hot.Expect rows ran");
-                if (said != null) rt["text"] = txt.TrimEnd() + "\n" + said;
+                foreach (var doneTask in doneTasks)
+                {
+                    var said = pass ? await Main(() => LiveAgent.MarkDone(chatId, doneTask)) : $"task “{doneTask}” not marked: " + (rows.Success ? "not every row passed" : "no Hot.Expect rows ran");
+                    if (said != null) rt["text"] = ((string)rt["text"]).TrimEnd() + "\n" + said;
+                }
             }
             return busy == null ? res : AgentCompile.WithNote(res, busy);
             } finally { turn.Dispose(); }
@@ -1539,6 +1577,9 @@ namespace FlexLab.Live
 
         // how long a call waits for its turn before it answers "not run yet": under an outside client's own tool timeout
         static double WaitFor(HttpListenerContext c) => WaitTest > 0 ? WaitTest : c == null ? 600 : External(c) ? 45 : 240;
+        // run {done}: one task or a list of them
+        static System.Collections.Generic.List<string> DoneTasks(JObject a) => (a["done"] is JArray da ? da.Select(x => x.Type == JTokenType.String ? (string)x : null) : new[] { a["done"]?.Type == JTokenType.String ? (string)a["done"] : null }).Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
+
         internal static double WaitTest;   // self-tests: a short wait
 
         // run {recheck:true}: the kept checks again, resumed and paused like a run

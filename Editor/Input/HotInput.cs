@@ -131,7 +131,7 @@ namespace FlexLab.Live
             if (PadButton(key) is GamepadButton b) { pad.Remove(b); padVer++; return; }
             keys.Remove(Parse(key)); keysVer++;
         }
-        public static void UpAll() { keys.Clear(); keysVer++; if (pad.Count > 0 || leftStick != Vector2.zero || rightStick != Vector2.zero) { pad.Clear(); leftStick = rightStick = Vector2.zero; padVer++; } }
+        public static void UpAll() { keys.Clear(); keysVer++; if (buttons != 0) { buttons = 0; mouseVer++; } if (pad.Count > 0 || leftStick != Vector2.zero || rightStick != Vector2.zero) { pad.Clear(); leftStick = rightStick = Vector2.zero; padVer++; } }
         public static string HeldNames() => string.Join(", ", keys.Select(k => k.ToString()).Concat(pad.Select(b => "Pad" + b))
             .Concat(leftStick != Vector2.zero ? new[] { "left stick" } : new string[0]).Concat(rightStick != Vector2.zero ? new[] { "right stick" } : new string[0]));
 

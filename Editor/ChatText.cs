@@ -900,7 +900,7 @@ namespace FlexLab.Live
             EditorApplication.projectChanged -= Forget; EditorApplication.projectChanged += Forget;
         }
         static void Forget() => byName = null;
-        static string ResolveFile(string p)
+        internal static string ResolveFile(string p)
         {
             if (string.IsNullOrEmpty(p)) return null;
             p = p.Replace('\\', '/');
@@ -930,6 +930,18 @@ namespace FlexLab.Live
             go = FindObj(path); objs[path] = go; return go;
         }
         static void Dirty() => objsDirty = true;
+        /// For the chat as a page (ChatPage): is this `code` span a file of the project, or an object of the open scene — what is
+        /// drawn here as a link.
+        internal static bool IsFileLink(string code) => !string.IsNullOrEmpty(code) && code.Length < 260 && FileLink(code) != null;
+        internal static bool IsSceneLink(string code) => !string.IsNullOrEmpty(code) && code.Length <= 120 && code.Trim().Length > 0 && !NotSceneRx.IsMatch(code) && SceneObj(code) != null;
+        /// What a click on a scene-object link does: selects it and shows it in the Hierarchy. False: no such object now.
+        internal static bool ShowSceneObj(string path)
+        {
+            var go = string.IsNullOrEmpty(path) ? null : SceneObj(path);
+            if (!go) return false;
+            Selection.activeGameObject = go; EditorGUIUtility.PingObject(go);
+            return true;
+        }
         static GameObject FindObj(string path)
         {
             try

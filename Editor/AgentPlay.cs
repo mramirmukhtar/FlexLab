@@ -29,8 +29,10 @@ namespace FlexLab.Live
         static TaskCompletionSource<JObject> live;   // the reply when no reload came in between
         static HttpListenerContext liveCtx;
 
+        const string MutedKey = "FlexLabLive.playMuted";
         static AgentPlay()
         {
+            EditorApplication.playModeStateChanged += st => { if (st == PlayModeStateChange.EnteredEditMode && SessionState.GetBool(MutedKey, false)) { SessionState.SetBool(MutedKey, false); EditorUtility.audioMasterMute = false; } };
             EditorApplication.playModeStateChanged += st => { if (st == PlayModeStateChange.EnteredEditMode) { SessionState.SetBool(AgentPlayKey, false); SessionState.EraseString(UsersKey); } };
             EditorApplication.playModeStateChanged += st => { if (st == PlayModeStateChange.EnteredPlayMode || st == PlayModeStateChange.EnteredEditMode) FocusedBack(); };
             FocusedBack();   // a switch that ended in a script reload
@@ -191,6 +193,9 @@ namespace FlexLab.Live
                 }
             }
             catch (Exception e) { FlexLog.LogWarning("[live] Play without focus: " + e.Message); }
+            // nobody plays in a Play the agent starts for its checks: it runs without sound (the Game view's mute, put back when
+            // this Play ends). EditorPrefs "FlexLab.Live.AgentPlaySound" = true keeps the sound.
+            if (SessionState.GetBool(AgentPlayKey, false) && !EditorUtility.audioMasterMute && !EditorPrefs.GetBool("FlexLab.Live.AgentPlaySound", false)) { EditorUtility.audioMasterMute = true; SessionState.SetBool(MutedKey, true); }
             EditorApplication.EnterPlaymode();
         }
 

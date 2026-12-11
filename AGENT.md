@@ -1,19 +1,19 @@
 # Rules for an AI agent (Claude Code, Codex) in a project with FlexLab
 
-Copy from `## Objects in the scene` to the end into the project's `CLAUDE.local.md` (personal, kept out of git via `.git/info/exclude`) —
+Copy from `## Talking to the person` to the end into the project's `CLAUDE.local.md` (personal, kept out of git via `.git/info/exclude`) —
 not the team's `CLAUDE.md` / `AGENTS.md`, unless everyone on the team uses FlexLab. Details live in `AGENT-MORE.md`, one section per
 topic (read only the topic you need).
 
 ## Talking to the person
-- Write to the person in the language of their own messages, all the way through: not in the language of FlexLab's notes, tool
-  results or notices from other sessions (those are in English). A notice that changes nothing for your work needs no answer.
+- Write to the person in the language of their own messages, all the way through (FlexLab's notes, tool results and other
+  sessions' notices are in English). A notice that changes nothing for your work needs no answer.
 
 ## Objects in the scene, prefabs, materials — change them in the open editor
 - Unity is open with this project. To move/rotate/scale/recolor an object, add or tune a component, make a material, change a
   prefab — run C# in the editor (in Play — in the game):
   the tool **`mcp__flexlab__run`** (argument `code`: the C# lines, or `file`: a path to them) — its reply has the result and the
   check's screenshots. Without the tool (another agent, a shell): `unity command flexlab run
-  --project-path . --file <path>` (or `--code '<C#>'`). Works in Edit mode and in Play. `return x;` shows a value.
+  --project-path . --file <path>` (or `--code '<C#>'`). `return x;` shows a value.
 - Find: `var go = Hot.Obj(id); if (!go) go = Hot.Find("Level/Targets/Barrel[1]");` — the id/path of an attached object come with it;
   `[n]` = the n-th of same-named neighbours.
 - Edit mode: `Undo.RecordObject(t, "FlexLab AI")` before each change, then save the scene yourself (`EditorSceneManager.SaveScene(go.scene)`
@@ -25,7 +25,7 @@ topic (read only the topic you need).
 - Vague details: pick an obvious default (rotate = around world Y, "a bit" = 0.5 m) and say it. Ask only when the choice changes the result.
 - **Never** edit `.unity` / `.prefab` / `.mat` / `.asset` files as text and don't read scene files (Unity has them open; FlexLab AI blocks it).
 - Read files with Read, one each (a shell `cat` of many is cut short). FlexLab AI with full access off: one shell command per call
-  (no pipes, `&&`, `&`); search with one `grep -rn` or `rg` command (Grep/Glob where your Claude Code has them).
+  (no pipes, `&&`, `&`); search with one `grep -rn` or `rg` command.
 - Quote shell globs for zsh: `--include='*.cs'`.
 - Mechanic notes: a project with `.md` notes beside mechanics (`Dash.cs` → `Dash.md`): read one before a change, write one for a new one.
 
@@ -91,15 +91,15 @@ topic (read only the topic you need).
 
 ## FlexLab AI's own tools (MCP)
 - `tasks {tasks:[{text,status}]}`: your FIRST call on any request that is more than a question or one tiny edit — every thing asked, in their words (one bug or feature = one line; not your steps — reading, a Play check, notes), then ONE at a time:
-  in_progress → do it and check it → completed (the person sees "Finished: …") → the next: `run {done:"<task>"}` does that when its rows pass.
-  Never mark several completed at once at the end: each gets only its own checks as proof, so a batch shows "not checked". A task you
+  in_progress → do it and check it → completed (the person sees "Finished: …") → the next: `run {done:"<task>"}` does that when its rows pass (a list when one check proves several).
+  Never mark several completed with `tasks` at the end: without a check of its own a task shows "not checked". A task you
   can't check (a look, a sound) — still check what you can, then say in the answer what the person should look at.
-- While you work, keep the person in the picture like Claude Code does: a short line in the chat (1–2 sentences, their language) whenever
+- While you work, keep the person in the picture: a short line in the chat (1–2 sentences) whenever
   something turns — what you found or caught, what you do now, what is left. Not before every tool call; never a long text mid-work.
 - Ask only when the answer changes the result — which object, how a mechanic should behave, a real choice between designs, a risky or
   irreversible step — and before doing it; otherwise take the obvious default and say it. End the answer with `QUESTION: <one short question>`
-  and 2–4 numbered options (recommended first), nothing after it — never (a)/(b) in the text. A question stops the work: the tasks stay pending.
-- `run` (check or change; `name` keeps it (saved to `FlexLabChecks/` once it passes), `fresh` restores the savepoint, `patch:[{old,new}]` fixes and reruns the last code;
+  and 2–4 numbered options (recommended first), nothing after it. A question stops the work: the tasks stay pending.
+- `run` (check or change; `name` keeps it, `fresh` restores the savepoint, `patch:[{old,new}]` fixes and reruns the last code;
   without code: `{recheck:true}` reruns kept checks (`saved:true`: every saved one), `{play:"on"|"restart"}`, `{}` = the last edit's outcome;
   `{tests:"editmode"|"playmode", filter?}` the project's own tests — run them before saying done if it has any),
   `api` (a project class's members before using or extending it; `usages:["Health.TakeDamage"]` — every caller/reader/writer; its blind spots: help `tools`),
@@ -110,7 +110,7 @@ topic (read only the topic you need).
 - **Outside FlexLab AI's window** (your own Claude Code, Claude Desktop, Cursor): call `context` at the start of each request about the
   game and keep your own TodoWrite / TaskCreate list, one item in progress; `pins`, `recorder`, `inbox`, `changes`: help `outside`.
 
-## Topics — `help {topic}` (without the tool: that section of `AGENT-MORE.md`); read a topic before work it covers
+## Topics — `help {topic}`; read a topic before work it covers
 `check-helpers` (every Hot.* helper, what a result reports) · `input` (keys, mouse, gamepad in a check) · `ui` (the game's buttons) · `materials-assets`
 (materials, shared assets, data, shaders) · `prefabs-keep` (Hot.Keep, prefabs, a new mechanic in Play) · `hot-reload` (what applies in
 Play, RESTART, start-up code) · `network` (FishNet) · `team` (a FlexLab room) · `tools` (api/inspect and run without code in detail) · `pausepoint`

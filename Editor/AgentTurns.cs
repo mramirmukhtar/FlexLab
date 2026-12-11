@@ -101,6 +101,25 @@ namespace FlexLab.Live
             return (head + "\nRewound:\n" + done, false);
         }
 
+        /// The same for a window that asks by itself (the chat as a page: no dialog in Unity). What rewinding the last outside turn
+        /// would do — a null title: nothing to rewind, and the text says so.
+        internal static (string title, string msg) RewindQuestion()
+        {
+            Close();
+            if (req == 0 || RequestChanges.Of(req) is not RequestChanges.Log log || log.files.Count == 0 || log.undone) return (null, "No outside agent's changes to rewind in this Unity session.");
+            return ($"Rewind “{log.title}”?", RequestChanges.Describe(RequestChanges.PlanUndo(log)));
+        }
+        /// Rewinds the turn the question was about (its number). Null: done; else why not.
+        internal static string RewindNow(long turn)
+        {
+            Close();
+            if (req == 0 || req != turn || RequestChanges.Of(req) is not RequestChanges.Log log || log.files.Count == 0 || log.undone) return "The outside agent went on meanwhile: ask again.";
+            var done = RequestChanges.Apply(log, RequestChanges.PlanUndo(log), false);
+            req = 0; Save();
+            FlexLog.Log("[flexlab] rewound the outside agent's last turn:\n" + done);
+            return null;
+        }
+
         /// Window menu: the person takes the outside agent's last turn back, after seeing what it does.
         public static void RewindAsk()
         {

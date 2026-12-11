@@ -25,7 +25,7 @@ namespace FlexLab.Live
         static string PortKey { get { uint h = 2166136261; foreach (var c in Path.GetFullPath(".")) h = (h ^ c) * 16777619; return "FlexLab.Live.BranchesPort." + h.ToString("x"); } }
         static HttpListener http;
         // read on the main thread when the server starts: the request threads use only these
-        static string ext, host, root, git, token; static int port; static bool mac;
+        static string ext, host, root, git, token; static int port; static bool mac, win;   // read on the main thread: requests run on other threads
 
         static BranchGraph()
         {
@@ -84,7 +84,7 @@ namespace FlexLab.Live
             if (http != null) return true;
             ext = Extension(false); if (!Valid(ext)) return false;
             host = Path.Combine(Hot.HotReload.PackageDir(), "Editor", "BranchGraph~");
-            root = Path.GetFullPath("."); git = FlexSetup.Git; mac = Application.platform == RuntimePlatform.OSXEditor;
+            root = Path.GetFullPath("."); git = FlexSetup.Git; mac = Application.platform == RuntimePlatform.OSXEditor; win = Application.platform == RuntimePlatform.WindowsEditor;
             token = SessionState.GetString(TokenKey, ""); if (token.Length == 0) SessionState.SetString(TokenKey, token = Guid.NewGuid().ToString("N"));
             // the same port each time (the page keeps its settings per address), another one when it's taken
             foreach (var p in new[] { EditorPrefs.GetInt(PortKey, 0), FreePort() })
@@ -238,23 +238,25 @@ namespace FlexLab.Live
             trunk = From(Path.Combine(ext, "package.json"), j => j.SelectToken("contributes.configuration.properties['branchExplorer.trunkBranches'].default")) ?? trunk;
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             var user = mac ? Path.Combine(home, "Library", "Application Support", "Code", "User", "settings.json")
-                     : Application.platform == RuntimePlatform.WindowsEditor ? Path.Combine(appData, "Code", "User", "settings.json") : Path.Combine(home, ".config", "Code", "User", "settings.json");
+                     : win ? Path.Combine(appData, "Code", "User", "settings.json") : Path.Combine(home, ".config", "Code", "User", "settings.json");
             trunk = From(user, j => j["branchExplorer.trunkBranches"]) ?? trunk;
             return From(Path.Combine(repo, ".vscode", "settings.json"), j => j["branchExplorer.trunkBranches"]) ?? trunk;
         }
 
         // ── the window ──
         // its own app window (Chrome or Edge, a profile of its own), or the default browser
-        static void Show(string url)
+        static void Show(string url) => ShowApp(url, "branches-browser", 1400, 800);
+        /// A page as an app window of its own (Chrome or Edge, with a profile of its own), or in the default browser.
+        internal static void ShowApp(string url, string profileName, int w, int h)
         {
             var b = FlexDictation.Browser();
             if (b == null) { Application.OpenURL(url); return; }
-            var profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FlexLab", "branches-browser");
+            var profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FlexLab", profileName);
             Directory.CreateDirectory(profile);
-            var args = $"--user-data-dir=\"{profile}\" --no-first-run --no-default-browser-check --window-size=1400,800 --app={url}";
+            var args = $"--user-data-dir=\"{profile}\" --no-first-run --no-default-browser-check --window-size={w},{h} --app={url}";
             try
             {
-                if (mac) Process.Start(new ProcessStartInfo("/usr/bin/open", $"-n -a \"{b}\" --args {args}") { UseShellExecute = false });
+                if (Application.platform == RuntimePlatform.OSXEditor) Process.Start(new ProcessStartInfo("/usr/bin/open", $"-n -a \"{b}\" --args {args}") { UseShellExecute = false });
                 else if (Application.platform == RuntimePlatform.LinuxEditor) Process.Start(new ProcessStartInfo(b, args) { UseShellExecute = false });
                 else LiveAgent.StartNoInherit(new ProcessStartInfo(b, args));   // not holding Unity's handles (the game's ports)
             }

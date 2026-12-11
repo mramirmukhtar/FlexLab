@@ -28,6 +28,7 @@ namespace FlexLab.Live
             // a message on its way: "sending" (shown at once, handed to the agent right after the window shows it), "failed" (not
             // handed over or refused at once: sendWhy says why; Resend or Edit). Both are `queued` too, so nothing takes them for a request.
             public string send, sendWhy;
+            public string ask;   // a message sent from FlexLab AI's own page: the id of its ask, so the page knows it arrived (and it is never taken twice)
             // a step's detail, like Claude Code's: the tool, its call id, what it was given (command, edit, check code) and what came back
             public string tool, toolId, detail, result; public bool failed;
             public List<string> proof = new();   // a task list: "task\u0001what proved it" for each task finished
@@ -508,6 +509,7 @@ namespace FlexLab.Live
         }
 
         // ── chats ──
+        internal static Chat ById(string id) => id != null && All.TryGetValue(id, out var c) ? c : null;
         static Dictionary<string, Chat> All { get { if (all == null) LoadAll(); return all; } }
         /// Chats for the list on the left, newest first; an empty chat shows only while it is the open one.
         public static List<Chat> Chats => All.Values.Where(c => !c.archived && OnBranch(c) && (!c.Empty || c == current)).OrderByDescending(c => c.updated).ToList();
@@ -616,8 +618,30 @@ namespace FlexLab.Live
             try { Directory.CreateDirectory(Dir); File.WriteAllText(CurrentFile, c.id); } catch { }
         }
         /// A window's chat by its id. A new empty chat isn't on disk: after a script reload it is that new chat again. Deleted: null.
-        public static Chat Get(string id) => string.IsNullOrEmpty(id) || deleted.Contains(id) ? null : All.TryGetValue(id, out var c) ? c : Create(id);
-        static readonly HashSet<string> deleted = new();
+        public static Chat Get(string id) => string.IsNullOrEmpty(id) || Deleted.Contains(id) ? null : All.TryGetValue(id, out var c) ? c : Create(id);
+        // chats deleted lately: kept over script reloads and restarts (deleted.txt), so a window that still shows one — the chat
+        // window, FlexLab AI's own page — doesn't bring it back as an empty chat by its id
+        static HashSet<string> deleted; static List<string> deletedOrder;
+        static string DeletedFile => Path.Combine(Dir, "deleted.txt");
+        static HashSet<string> Deleted
+        {
+            get
+            {
+                if (deleted != null) return deleted;
+                deletedOrder = new List<string>();
+                try { if (File.Exists(DeletedFile)) deletedOrder = File.ReadAllLines(DeletedFile).Select(x => x.Trim()).Where(x => x.Length > 0).ToList(); } catch { }
+                return deleted = new HashSet<string>(deletedOrder);
+            }
+        }
+        /// The chats deleted lately (the newest last), for a window outside Unity to leave one it still shows.
+        internal static IReadOnlyList<string> DeletedLately { get { _ = Deleted; return deletedOrder; } }
+        static void MarkDeleted(string id)
+        {
+            if (!Deleted.Add(id)) return;
+            deletedOrder.Add(id);
+            if (deletedOrder.Count > 200) { deletedOrder.RemoveRange(0, deletedOrder.Count - 200); deleted = new HashSet<string>(deletedOrder); }
+            try { Directory.CreateDirectory(Dir); File.WriteAllLines(DeletedFile, deletedOrder); } catch { }
+        }
         /// A window's list, newest first: an empty chat shows only in the window that shows it.
         public static List<Chat> ChatsFor(Chat shown) => All.Values.Where(c => !c.archived && (c == shown || !c.Empty && OnBranch(c))).OrderByDescending(c => c.updated).ToList();
         /// New chat (the "+" button). If the open chat is still empty, it already is the new one.
@@ -796,8 +820,30 @@ namespace FlexLab.Live
             return me == null ? (null, 0, null) : (c.id, me.ticks, (me.text ?? "").Split('\n')[0]);
         }
 
-        /// Answers for UndoRequest's dialog without showing it (tests): 0 undo, 1 cancel, 2 undo and overwrite the conflicting files.
+        /// Answers for UndoRequest's dialog without showing it (tests, the FlexLab AI window outside Unity, which asks on its page):
+        /// 0 undo, 1 cancel, 2 undo and overwrite the conflicting files.
         public static int? UndoAnswer;
+
+        /// What UndoRequest asks before the rewind of the request at `me`: the title, the text, and its buttons (answers 0, 1, 2 in order).
+        internal static (string title, string msg, string[] buttons) UndoQuestion(Chat chat, int me)
+        {
+            var l = chat.lines[me];
+            bool last = !chat.lines.Skip(me + 1).Any(x => x.kind == Kind.Me && !x.queued && !x.midRun);
+            var log = RequestChanges.Of(l.ticks);
+            var plan = log != null ? RequestChanges.PlanUndo(log) : new List<RequestChanges.Plan>();
+            var todo = plan.Where(p => p.what != RequestChanges.Outcome.Nothing).ToList();
+            bool conflicts = todo.Any(p => p.what is RequestChanges.Outcome.Conflict or RequestChanges.Outcome.Kept);
+            var title = "Rewind “" + Short((l.text ?? "").Split('\n')[0], 70) + "”?";
+            string msg = todo.Count == 0
+                ? (log == null ? "FlexLab has no record of file changes for this message (it was sent before Rewind recorded them, or it changed nothing).\n\n"
+                               : "Nothing of this request is left to undo — its changes are gone already.\n\n")
+                : "These changes of FlexLab AI go back:\n" + RequestChanges.Describe(todo) +
+                  "\nYour own edits, other chats' and later requests' changes elsewhere in these files stay.\n\n";
+            msg += last ? "Then the chat goes back to before this message, and its text returns to the input to edit."
+                        : "The chat stays as it is (later requests are still there); FlexLab AI is told what was undone.";
+            if (conflicts) return (title, msg + "\n\n“Undo all” also puts the conflicting files back to before this request — the later edits in them are lost.", new[] { "Undo", "Cancel", "Undo all" });
+            return (title, msg, new[] { todo.Count == 0 && !last ? "OK" : "Rewind", "Cancel" });
+        }
 
         /// Rewind of one request: what FlexLab AI changed for the message at `me` — files it edited or made, scene and asset
         /// changes of its `run` calls — is taken back as a reverse patch (RequestChanges): the person's later edits, other chats'
@@ -831,18 +877,11 @@ namespace FlexLab.Live
             var log = RequestChanges.Of(l.ticks);
             var plan = log != null ? RequestChanges.PlanUndo(log) : new List<RequestChanges.Plan>();
             var todo = plan.Where(p => p.what != RequestChanges.Outcome.Nothing).ToList();
-            bool conflicts = todo.Any(p => p.what is RequestChanges.Outcome.Conflict or RequestChanges.Outcome.Kept);
             var ask = Short((l.text ?? "").Split('\n')[0], 70);
-            string msg = todo.Count == 0
-                ? (log == null ? "FlexLab has no record of file changes for this message (it was sent before Rewind recorded them, or it changed nothing).\n\n"
-                               : "Nothing of this request is left to undo — its changes are gone already.\n\n")
-                : "These changes of FlexLab AI go back:\n" + RequestChanges.Describe(todo) +
-                  "\nYour own edits, other chats' and later requests' changes elsewhere in these files stay.\n\n";
-            msg += last ? "Then the chat goes back to before this message, and its text returns to the input to edit."
-                        : "The chat stays as it is (later requests are still there); FlexLab AI is told what was undone.";
-            int answer = UndoAnswer ?? (conflicts
-                ? EditorUtility.DisplayDialogComplex("Rewind “" + ask + "”?", msg + "\n\n“Undo all” also puts the conflicting files back to before this request — the later edits in them are lost.", "Undo", "Cancel", "Undo all")
-                : EditorUtility.DisplayDialog("Rewind “" + ask + "”?", msg, todo.Count == 0 && !last ? "OK" : "Rewind", "Cancel") ? 0 : 1);
+            var (title, msg, buttons) = UndoQuestion(chat, me);
+            int answer = UndoAnswer ?? (buttons.Length == 3
+                ? EditorUtility.DisplayDialogComplex(title, msg, buttons[0], buttons[1], buttons[2])
+                : EditorUtility.DisplayDialog(title, msg, buttons[0], buttons[1]) ? 0 : 1);
             if (answer == 1 || (todo.Count == 0 && !last)) return null;
             string said = null;
             if (todo.Count > 0) said = RequestChanges.Apply(log, plan, overwrite: answer == 2);
@@ -901,7 +940,7 @@ namespace FlexLab.Live
         {
             if (c == null || BusyIn(c)) return;
             try { var f = FileOf(c); if (File.Exists(f)) File.Delete(f); } catch { }
-            All.Remove(c.id); deleted.Add(c.id);
+            All.Remove(c.id); MarkDeleted(c.id);
             foreach (var x in All.Values.Where(x => x.parent == c.id).ToList()) { x.parent = null; Save(x); }   // its forks stay, as top-level chats
             if (current == c) { current = null; Open(All.Values.OrderByDescending(x => x.updated).FirstOrDefault() ?? Create()); }
             Changed?.Invoke();
@@ -961,7 +1000,7 @@ namespace FlexLab.Live
             foreach (var k in taskLine.Keys.Where(k => k.StartsWith(c.id + "\u0001")).ToList()) taskLine[k] = Math.Max(0, taskLine[k] - removed);
         }
 
-        static Line Add(Chat c, Kind k, string text, List<string> files = null, bool queued = false)
+        internal static Line Add(Chat c, Kind k, string text, List<string> files = null, bool queued = false)
         {
             if (c == null || (string.IsNullOrWhiteSpace(text) && (files == null || files.Count == 0))) return null;
             var line = new Line { kind = k, text = (text ?? "").Trim(), at = DateTime.Now.ToString("HH:mm"), ticks = DateTime.Now.Ticks, files = files?.ToList() ?? new List<string>(), queued = queued };
@@ -979,7 +1018,8 @@ namespace FlexLab.Live
         /// While the agent works in this chat, the message waits and goes right after (like a clarification).
         public static void Ask(string text, List<string> files = null) => Ask(Current, text, files);
         /// Ask the agent in this chat (the one a window shows, the one a question card belongs to).
-        public static void Ask(Chat chat, string text, List<string> files = null)
+        public static void Ask(Chat chat, string text, List<string> files = null) => Ask(chat, text, files, null);
+        internal static void Ask(Chat chat, string text, List<string> files, string ask)
         {
             files ??= new List<string>();
             if (string.IsNullOrWhiteSpace(text) && files.Count == 0) return;
@@ -988,7 +1028,7 @@ namespace FlexLab.Live
             // the message shows in the chat at once; the work before it reaches the agent (copies, a checkpoint, project facts, starting
             // Claude Code) runs right after the window has drawn it (Deliver)
             var line = Add(chat, Kind.Me, text, files, queued: true);
-            line.send = "sending"; Save(chat);
+            line.send = "sending"; line.ask = ask; Save(chat);
             Sending(chat, line);
         }
 
@@ -1338,7 +1378,8 @@ namespace FlexLab.Live
             text = Regex.Replace(text ?? "", @"\([^)]*before the end\)|`[^`]*`|\S+\.(cs|js|json|md|prefab|asset|unity|shader)\b", " ");
             int cyr = text.Count(c => c >= '\u0400' && c <= '\u04FF'), lat = text.Count(c => c is >= 'a' and <= 'z' or >= 'A' and <= 'Z');
             if (cyr + lat < 3) return "";
-            var lang = cyr <= lat ? "English" : Regex.IsMatch(text, "[іїєґІЇЄҐ]") ? "Ukrainian" : "Russian";
+            // a Russian request full of class and method names has more Latin letters than Cyrillic ones: a fifth of the letters is enough
+            var lang = !(cyr > lat || cyr >= 8 && cyr * 5 >= cyr + lat) ? "English" : Regex.IsMatch(text, "[іїєґІЇЄҐ]") ? "Ukrainian" : "Russian";
             return $"The person writes in {lang}: everything you write to them (answers, questions, task names) is in {lang}, though FlexLab's notes are in English.\n";
         }
 
@@ -1417,7 +1458,7 @@ namespace FlexLab.Live
                 if (File.Exists(more)) File.Copy(more, moreCopy, true);
                 var rules = Path.GetFullPath(Path.Combine(Dir, "agent-rules.md"));
                 // from the rules themselves on (the top tells a person how to copy them — not for the agent)
-                var all = File.ReadAllText(f); var at = all.IndexOf("\n## Objects in the scene", StringComparison.Ordinal) + 1;
+                var all = File.ReadAllText(f); var at = all.IndexOf("\n## Talking to the person", StringComparison.Ordinal) + 1;
                 File.WriteAllText(rules, (at > 0 ? all.Substring(at) : all) + (File.Exists(more) ? $"\n`AGENT-MORE.md` is at `{moreCopy}`.\n" : ""));
                 return rules;
             }
@@ -1762,7 +1803,7 @@ foreach ($p in $all) {
             // its checks, and a Play left paused (its checks pause the game after them); only a game the person is playing (running) stays
             if (EditorApplication.isPlaying && !Runs.Values.Any(r => r.working && r != run)) LeaveWhenFree(); run.now = null; run.idleSince = (float)EditorApplication.timeSinceStartup;
             // away from Unity: a notice that it finished (a question or a permission has its own notice)
-            if (chat != null && error != "stopped" && !UnityEditorInternal.InternalEditorUtility.isApplicationActive)
+            if (chat != null && error != "stopped" && !UnityEditorInternal.InternalEditorUtility.isApplicationActive && !ChatPage.InFront)
             {
                 var ans = chat.lines.LastOrDefault(x => x.kind == Kind.Ai)?.text ?? "";
                 if (LiveAgentWindow.AsksQuestion(ans) == false) LiveAgentWindow.NotifyText(chat, error != null ? "stopped with an error" : "done — " + ans.Split('\n').FirstOrDefault(x => x.Trim().Length > 0)?.Trim());
@@ -1775,7 +1816,7 @@ foreach ($p in $all) {
             limitsAt = -999;   // a run used some of the limit — show the new numbers
             try { AfterOwnTurn(chat); } catch (Exception e) { FlexLog.LogWarning("[flexlab] the Claude app's side: " + e.Message); }
             if (chat != null) Save(chat);
-            if (!UnityEditorInternal.InternalEditorUtility.isApplicationActive) EditorApplication.Beep();   // done while you were elsewhere
+            if (!UnityEditorInternal.InternalEditorUtility.isApplicationActive && !ChatPage.InFront) EditorApplication.Beep();   // done while you were elsewhere (FlexLab AI's own window in front isn't elsewhere)
             // chats waiting for this one's files go on now; this chat, if it waited and its holder is done, goes on too (at once)
             foreach (var w in waiting.Where(w => w.Value.holder == run.chat || w.Key == run.chat).ToList()) ResumeIfFree(w.Key);
             try { Report(chat, error); } catch (Exception e) { FlexLog.LogWarning("[flexlab] sub-chat report: " + e.Message); }
@@ -2512,7 +2553,7 @@ foreach ($p in $all) {
             Repaint();
         }
         /// Some open FlexLab AI window shows this chat.
-        public static bool Shows(string id) => Resources.FindObjectsOfTypeAll<LiveAgentWindow>().Any(w => w && w.chatId == id);
+        public static bool Shows(string id) => ChatPage.Shows(id) || Resources.FindObjectsOfTypeAll<LiveAgentWindow>().Any(w => w && w.chatId == id);
         void Opened(LiveAgent.Chat c) { if (lastUsed == this || lastUsed == null && Resources.FindObjectsOfTypeAll<LiveAgentWindow>().Length == 1) { chatId = c.id; Repaint(); } }
         static readonly Dictionary<string, int> seenCount = new(), newFrom = new();   // per chat: lines seen with the window in focus; where "New" goes
         static void Wave(float x0, float x1, float y)
@@ -2526,6 +2567,7 @@ foreach ($p in $all) {
         public void AddItemsToMenu(GenericMenu menu)
         {
             menu.AddItem(new GUIContent("New window"), false, NewWindow);
+            if (ChatPage.Enabled) menu.AddItem(new GUIContent("Open outside Unity (keeps working while scripts reload)"), false, ChatPage.Open);
             menu.AddItem(new GUIContent("FlexLab MCP"), false, () => AgentSendWindow.Open());
             // what Claude Code / Desktop / Cursor / Codex changed through FlexLab's tools in its last turn (AgentTurns)
             menu.AddItem(new GUIContent("Rewind outside agent's last turn…"), false, AgentTurns.RewindAsk);
@@ -3087,8 +3129,8 @@ foreach ($p in $all) {
         // ── conversation ──
         enum B { Me, Ai, Steps, Error, Done, Busy, Empty, Plan, Files, Permit, Live, New }
         static readonly string[] Spark = { "·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢" };
-        static readonly Regex Took = new(@"^\d+ (s|min \d+ s)$");
-        static bool Stopped(LiveAgent.Line l) => l.kind == LiveAgent.Kind.Error && (l.text ?? "").StartsWith("Stopped.");
+        internal static readonly Regex Took = new(@"^\d+ (s|min \d+ s)$");
+        internal static bool Stopped(LiveAgent.Line l) => l.kind == LiveAgent.Kind.Error && (l.text ?? "").StartsWith("Stopped.");
         struct Block { public B type; public int a, b; public float h, gap; public bool open, acts, done; public string key; }
 
         void Main(Rect r, bool sideOn)
@@ -3183,6 +3225,12 @@ foreach ($p in $all) {
         [SerializeField] string previewPath; [SerializeField] int previewLine; Vector2 previewScroll; string previewText, previewFor; DateTime previewAt; Texture2D previewTex;
         static readonly HashSet<string> TextExt = new(StringComparer.OrdinalIgnoreCase) { ".md", ".txt", ".cs", ".js", ".ts", ".json", ".shader", ".hlsl", ".cginc", ".uss", ".uxml", ".xml", ".yaml", ".yml", ".asmdef", ".py", ".sh", ".log", ".csv", ".ini", ".cfg", ".toml", ".lua", ".luau", ".html", ".css" };
         static readonly HashSet<string> ImageExt = new(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".gif" };
+        /// What the side panel shows of a file: "text", "img", or null (not shown there). For the chat as a page too.
+        internal static string PreviewKind(string path)
+        {
+            var ext = Path.GetExtension(path ?? "");
+            return string.IsNullOrEmpty(path) || !File.Exists(path) ? null : ImageExt.Contains(ext) ? "img" : TextExt.Contains(ext) ? "text" : null;
+        }
         bool ShowPreview(string path, int line)
         {
             var ext = Path.GetExtension(path);
@@ -3339,7 +3387,7 @@ foreach ($p in $all) {
         }
 
         /// The request this line belongs to has ended ("Done in …" or Stopped before the next message).
-        static bool TurnEnded(List<LiveAgent.Line> lines, int i)
+        internal static bool TurnEnded(List<LiveAgent.Line> lines, int i)
         {
             for (int k = i + 1; k < lines.Count; k++)
             {
@@ -3650,7 +3698,7 @@ foreach ($p in $all) {
 
         // ── a question from the agent: "QUESTION: …" and numbered options at the end of its answer → a card with buttons ──
         static readonly Regex QBlock = new(@"(?ms)^\s*QUESTION:\s*(.+?)\s*$\s*((?:^\s*\d+[.)]\s*.+?\s*$\s*)+)\s*\z");
-        static (string body, string q, List<string> opts) Question(string t)
+        internal static (string body, string q, List<string> opts) Question(string t)
         {
             var m = QBlock.Match(t ?? "");
             if (!m.Success) return Loose(t ?? "");
@@ -3738,7 +3786,7 @@ foreach ($p in $all) {
         // the window tabs, and once, if Unity isn't in front, a system notification (macOS) or a taskbar flash (Windows). ──
         static readonly Dictionary<string, (int n, long t, string key)> waitCache = new();
         /// What this chat waits for from the person ("q:…" a question card, "p:…" a permission card), or null.
-        static string Waits(LiveAgent.Chat c)
+        internal static string Waits(LiveAgent.Chat c)
         {
             if (c == null) return null;
             var perm = AgentPermission.For(c.id);
@@ -3757,8 +3805,8 @@ foreach ($p in $all) {
         static HashSet<string> Notified => Keys(ref notifiedSet, "FlexLab.Live.AgentNotified");
         static void SaveKeys() { SessionState.SetString("FlexLab.Live.AgentSeen", string.Join("\n", Seen.TakeLast(200))); SessionState.SetString("FlexLab.Live.AgentNotified", string.Join("\n", Notified.TakeLast(200))); }
         /// The chat waits for the person and they haven't opened it since.
-        static bool NeedsYou(LiveAgent.Chat c) { var k = Waits(c); return k != null && !Seen.Contains(k); }
-        static void MarkSeen(LiveAgent.Chat c) { var k = Waits(c); if (k != null && Seen.Add(k)) { SaveKeys(); anyWaits = AnyWaits(); } }
+        internal static bool NeedsYou(LiveAgent.Chat c) { var k = Waits(c); return k != null && !Seen.Contains(k); }
+        internal static void MarkSeen(LiveAgent.Chat c) { var k = Waits(c); if (k != null && Seen.Add(k)) { SaveKeys(); anyWaits = AnyWaits(); } }
         static bool anyWaits, wasActive = true; static double nextWaitLook;
         static bool AnyWaits() => LiveAgent.ChatsFor(null).Any(NeedsYou);
 
@@ -3768,7 +3816,7 @@ foreach ($p in $all) {
             var now = EditorApplication.timeSinceStartup;
             if (now < nextWaitLook) return;
             nextWaitLook = now + 1;
-            bool active = UnityEditorInternal.InternalEditorUtility.isApplicationActive;
+            bool active = UnityEditorInternal.InternalEditorUtility.isApplicationActive || ChatPage.InFront;   // at Unity, or at FlexLab AI's own window
             // questions already there when the editor started aren't news: no notice for them (permission cards are)
             bool primed = SessionState.GetBool("FlexLab.Live.AgentWaitsPrimed", false), changed = false;
             foreach (var c in LiveAgent.ChatsFor(null))
@@ -3898,7 +3946,7 @@ foreach ($p in $all) {
         };
 
         /// What kind of step a line is, for the summary: read, edit, command, search, check, helper, other — or null (a note, a wait).
-        static string StepKind(LiveAgent.Line l)
+        internal static string StepKind(LiveAgent.Line l)
         {
             if (l.kind == LiveAgent.Kind.Check) return "check";
             var t = l.text ?? "";
@@ -3962,7 +4010,7 @@ foreach ($p in $all) {
         }
 
         /// A row's words and whether it failed (a saved check card: its first line, ✓ or ✗).
-        static (string text, bool failed) StepRowText(LiveAgent.Line l)
+        internal static (string text, bool failed) StepRowText(LiveAgent.Line l)
         {
             if (l.kind != LiveAgent.Kind.Check) return (l.text, l.failed);
             var head = (l.text ?? "").Split('\n')[0];
@@ -3971,7 +4019,7 @@ foreach ($p in $all) {
         }
 
         /// What an opened row shows: what the step was given and what came back, each cut to about 30 lines.
-        static (string detail, string result) StepBody(LiveAgent.Line l)
+        internal static (string detail, string result) StepBody(LiveAgent.Line l)
         {
             string Cut(string t)
             {
@@ -4022,7 +4070,7 @@ foreach ($p in $all) {
         }
 
         /// A step in Claude Code's words: "Read Player.cs", "Edited Player.cs", "Ran …" — the one at work keeps its present tense.
-        static string Past(string t, bool running)
+        internal static string Past(string t, bool running)
         {
             if (string.IsNullOrEmpty(t)) return "";
             if (running) return char.ToUpperInvariant(t[0]) + t.Substring(1);
@@ -4042,8 +4090,8 @@ foreach ($p in $all) {
         }
 
         /// An edit as diff lines ('-' gone, '+' new, ' ' kept): lines the old and new text share at their start and end are kept lines.
-        readonly Dictionary<LiveAgent.Line, List<(char k, string t)>> diffs = new();
-        List<(char k, string t)> DiffOf(LiveAgent.Line l)
+        static readonly Dictionary<LiveAgent.Line, List<(char k, string t)>> diffs = new();
+        internal static List<(char k, string t)> DiffOf(LiveAgent.Line l)
         {
             bool edit = l.tool is "Edit" or "MultiEdit", write = l.tool == "Write";
             if (!(edit || write) || string.IsNullOrEmpty(l.detail)) return null;
@@ -4625,7 +4673,7 @@ foreach ($p in $all) {
         static LiveAgentWindow dictWindow;   // the window whose mic is on: what dictation hears goes only into its input
         void OnDictation()
         {
-            if (dictWindow != null && dictWindow != this) return;
+            if (ChatPage.Dictating || dictWindow != null && dictWindow != this) return;   // the page's mic (FlexLab AI Window), or another window's
             static string Join(string a, string b) => b.Length == 0 ? a : a.Length == 0 ? b : a + (a.EndsWith(" ") || a.EndsWith("\n") ? "" : " ") + b;
             if (dropDictation) { if (FlexDictation.TakeFinished() != null || !FlexDictation.Active) dropDictation = false; Repaint(); return; }
             var fin = FlexDictation.TakeFinished();

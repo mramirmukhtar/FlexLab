@@ -21,6 +21,9 @@ public static partial class Hot
     /// Exact object by its id (the id of a selected/attached object, Edit mode).
     public static GameObject Obj(int id) => UnityEditor.EditorUtility.InstanceIDToObject(id) as GameObject;
     /// "Level/Targets/Barrel" — the object's path in Hierarchy; same-named neighbours get a number: "Barrel[2]" (the third Barrel there).
+    /// The names agents reach for first (seen in real sessions): Hot.Log is Say; Hot.Path(x) is read as PathOf(x) when a check is compiled.
+    public static void Log(object o) => Say(o);
+    public static string PathOf(Component c) => c ? PathOf(c.gameObject) : null;
     public static string PathOf(GameObject g) { var p = Step(g.transform); for (var t = g.transform.parent; t != null; t = t.parent) p = Step(t) + "/" + p; return p; }
     static string Step(Transform t)
     {
@@ -63,6 +66,88 @@ public static partial class Hot
         return path;
     }
 
+    const float ShotFov = 50;
+    /// Where a close camera stands for a target (an object, a point, bounds): its bounds, the direction from its centre to the camera
+    /// (its open side) and how far. effect: the object's particles, trails and lines count too. Returns what is wrong, or null.
+    static string Framed(object target, float size, bool effect, Camera main, out Bounds b, out GameObject tgo, out Vector3 from, out float away)
+    {
+        Physics.SyncTransforms();
+        b = default; tgo = null; from = default; away = 0;
+        if (target is Bounds tb) b = tb;
+        else if (target is Vector3 v) b = new Bounds(v, Vector3.one * (size > 0 ? size : 4));
+        else
+        {
+            tgo = target is Component c ? c.gameObject : target as GameObject;
+            if (!tgo) return "no such object";
+            // renderers only: on a moving body colliders lag the drawn meshes by a physics step
+            bool Body(Renderer r) => r.enabled && r.gameObject.activeInHierarchy && !r.forceRenderingOff && r is not ParticleSystemRenderer && r is not TrailRenderer
+                && r is not LineRenderer && r.shadowCastingMode != UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly && (!main || (main.cullingMask & (1 << r.gameObject.layer)) != 0);
+            var parts = tgo.GetComponentsInChildren<Renderer>().Where(Body).Select(r => r.bounds).ToList();
+            if (effect)
+            {   // an effect is its trails and lines too, its live particles, and the room a burst flies out into (most of speed × lifetime:
+                // the bounds of particles not yet born are empty, or left over from the last burst)
+                parts.AddRange(tgo.GetComponentsInChildren<Renderer>().Where(r => r.enabled && r.gameObject.activeInHierarchy && (r is TrailRenderer || r is LineRenderer)
+                    && r.bounds.size.sqrMagnitude > 1e-6f).Select(r => r.bounds));
+                foreach (var ps in tgo.GetComponentsInChildren<ParticleSystem>())
+                {
+                    var m = ps.main; var pr = ps.GetComponent<ParticleSystemRenderer>();
+                    if (ps.particleCount > 0 && pr && pr.enabled) parts.Add(pr.bounds);
+                    float life = CurveMost(m.startLifetime), speed = Mathf.Abs(CurveMost(m.startSpeed)), fall = Mathf.Abs(CurveMost(m.gravityModifier)) * Physics.gravity.magnitude;
+                    float reach = Mathf.Clamp((speed * life + 0.5f * fall * life * life) * 0.6f + CurveMost(m.startSize), 0.15f, 10);
+                    parts.Add(new Bounds(ps.transform.position, Vector3.one * reach * 2 / Mathf.Sqrt(3)));   // a box whose corners are at that reach
+                }
+            }
+            if (parts.Count == 0) parts = tgo.GetComponentsInChildren<Collider>().Where(x => x.enabled && !x.isTrigger).Select(x => x.bounds).ToList();
+            if (parts.Count == 0) parts = tgo.GetComponentsInChildren<Renderer>().Where(r => r.enabled).Select(r => r.bounds).ToList();
+            b = parts.Count > 0 ? parts[0] : new Bounds(tgo.transform.position, Vector3.one);
+            foreach (var x in parts) b.Encapsulate(x);
+            if (size > 0) b.size = Vector3.one * size;
+        }
+        float radius = Mathf.Max(b.extents.magnitude, 0.25f);
+        float near = radius / Mathf.Sin(ShotFov * 0.5f * Mathf.Deg2Rad) * 1.15f;
+        var own = tgo; var centre = b.center;
+        bool Own(Collider x) => own && x.transform.IsChildOf(own.transform);
+        // how far a camera can stand from the target along dir before something is in the way (0: right at it)
+        float Clear(Vector3 dir, float want)
+        {
+            var hits = Physics.RaycastAll(centre, dir, want, ~0, QueryTriggerInteraction.Ignore).Where(h => !Own(h.collider) && h.distance > radius * 0.3f);
+            return hits.Any() ? hits.Min(h => h.distance) * 0.9f : want;
+        }
+        // which sides are open: rays toward the centre; a side whose ray reaches the target (or the surface the target lies on) is open,
+        // and a side that meets that surface right at the target is its front
+        var dirs = new List<Vector3>();
+        for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++) if (x != 0 || y != 0 || z != 0) dirs.Add(new Vector3(x, y, z).normalized);
+        float R = near * 1.5f;
+        var open = new List<(Vector3 d, bool front)>();
+        foreach (var d in dirs)
+        {
+            var hits = Physics.RaycastAll(centre + d * R, -d, R * 2, ~0, QueryTriggerInteraction.Ignore).Where(h => !Own(h.collider)).OrderBy(h => h.distance).ToList();
+            if (hits.Count == 0 || hits[0].distance >= R - radius * 0.6f) open.Add((d, hits.Count > 0 && hits[0].distance <= R + radius * 0.6f));
+        }
+        var toCam = main ? (main.transform.position - centre).normalized : Vector3.back;
+        var pool = open.Any(o => o.front) ? open.Where(o => o.front).Select(o => o.d).ToList() : open.Select(o => o.d).ToList();
+        if (pool.Count == 0) pool = dirs;
+        var face = pool.OrderByDescending(d => Vector3.Dot(d, toCam) + (Mathf.Abs(d.y) > 0.9f ? -0.3f : 0)).First();
+        if (open.Any(o => o.front))
+        {   // a thing on a surface: straight on is the surface's normal — the mean of the open front sides
+            var n = open.Where(o => o.front).Aggregate(Vector3.zero, (a, o) => a + o.d);
+            if (n.sqrMagnitude > 0.01f) face = n.normalized;
+        }
+        var side = (pool.Where(d => Vector3.Angle(d, face) >= 35 && Vector3.Angle(d, face) <= 70).OrderByDescending(d => Vector3.Dot(d, toCam)).FirstOrDefault());
+        if (side == Vector3.zero) side = Vector3.Slerp(face, Vector3.Cross(face, Mathf.Abs(face.y) > 0.9f ? Vector3.forward : Vector3.up).normalized, 0.5f).normalized;
+        from = (open.Any(o => o.front) ? face : side).normalized;   // on a surface: straight on from in front of it; a free thing: at an angle, to show its shape
+        away = Mathf.Max(radius * 0.6f, Clear(from, near * 1.3f));
+        return null;
+    }
+    static void Aim(Camera cam, Camera main, Bounds b, Vector3 d, float away)
+    {
+        float radius = Mathf.Max(b.extents.magnitude, 0.25f);
+        if (main) cam.CopyFrom(main);
+        cam.fieldOfView = ShotFov; cam.nearClipPlane = Mathf.Min(0.05f, radius * 0.1f); cam.farClipPlane = Mathf.Max(radius * 40, 200);
+        cam.transform.position = b.center + d * away;
+        cam.transform.LookAt(b.center, Mathf.Abs(d.y) > 0.9f ? (main ? main.transform.forward : Vector3.forward) : Vector3.up);
+    }
+
     /// The thing itself, not the player's view: an object, a point or bounds, framed close from its open side without moving the player;
     /// one picture of this very moment, its path in the result as `shot:`. Nothing between the camera and it; a thing lying on a surface
     /// (a bullet hole, a sign, a decal) from in front of that surface — never from inside a wall or a hull. An object is framed by the
@@ -74,57 +159,11 @@ public static partial class Hot
     {
         if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
             return "screenshot unavailable: Unity is running without graphics (-nographics) — check with numbers instead (positions, values)";
-        Physics.SyncTransforms();
         var main = Camera.main ? Camera.main : Object.FindFirstObjectByType<Camera>();
-        Bounds b; GameObject tgo = null;
-        if (target is Bounds tb) b = tb;
-        else if (target is Vector3 v) b = new Bounds(v, Vector3.one * (size > 0 ? size : 4));
-        else
-        {
-            tgo = target is Component c ? c.gameObject : target as GameObject;
-            if (!tgo) return "ShotOf: no such object";
-            // renderers only: on a moving body colliders lag the drawn meshes by a physics step
-            bool Body(Renderer r) => r.enabled && r.gameObject.activeInHierarchy && !r.forceRenderingOff && r is not ParticleSystemRenderer && r is not TrailRenderer
-                && r is not LineRenderer && r.shadowCastingMode != UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly && (!main || (main.cullingMask & (1 << r.gameObject.layer)) != 0);
-            var parts = tgo.GetComponentsInChildren<Renderer>().Where(Body).Select(r => r.bounds).ToList();
-            if (parts.Count == 0) parts = tgo.GetComponentsInChildren<Collider>().Where(x => x.enabled && !x.isTrigger).Select(x => x.bounds).ToList();
-            if (parts.Count == 0) parts = tgo.GetComponentsInChildren<Renderer>().Where(r => r.enabled).Select(r => r.bounds).ToList();
-            b = parts.Count > 0 ? parts[0] : new Bounds(tgo.transform.position, Vector3.one);
-            foreach (var x in parts) b.Encapsulate(x);
-            if (size > 0) b.size = Vector3.one * size;
-        }
+        var err = Framed(target, size, false, main, out var b, out var tgo, out var d, out var away);
+        if (err != null) return "ShotOf: " + err;
         float radius = Mathf.Max(b.extents.magnitude, 0.25f);
-        const float Fov = 50;
-        float near = radius / Mathf.Sin(Fov * 0.5f * Mathf.Deg2Rad) * 1.15f;
         bool Own(Collider x) => tgo && x.transform.IsChildOf(tgo.transform);
-        // how far a camera can stand from the target along dir before something is in the way (0: right at it)
-        float Clear(Vector3 dir, float want)
-        {
-            var hits = Physics.RaycastAll(b.center, dir, want, ~0, QueryTriggerInteraction.Ignore).Where(h => !Own(h.collider) && h.distance > radius * 0.3f);
-            return hits.Any() ? hits.Min(h => h.distance) * 0.9f : want;
-        }
-        // which sides are open: rays toward the centre; a side whose ray reaches the target (or the surface the target lies on) is open,
-        // and a side that meets that surface right at the target is its front
-        var dirs = new List<Vector3>();
-        for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++) if (x != 0 || y != 0 || z != 0) dirs.Add(new Vector3(x, y, z).normalized);
-        float R = near * 1.5f;
-        var open = new List<(Vector3 d, bool front)>();
-        foreach (var d in dirs)
-        {
-            var hits = Physics.RaycastAll(b.center + d * R, -d, R * 2, ~0, QueryTriggerInteraction.Ignore).Where(h => !Own(h.collider)).OrderBy(h => h.distance).ToList();
-            if (hits.Count == 0 || hits[0].distance >= R - radius * 0.6f) open.Add((d, hits.Count > 0 && hits[0].distance <= R + radius * 0.6f));
-        }
-        var toCam = main ? (main.transform.position - b.center).normalized : Vector3.back;
-        var pool = open.Any(o => o.front) ? open.Where(o => o.front).Select(o => o.d).ToList() : open.Select(o => o.d).ToList();
-        if (pool.Count == 0) pool = dirs;
-        var face = pool.OrderByDescending(d => Vector3.Dot(d, toCam) + (Mathf.Abs(d.y) > 0.9f ? -0.3f : 0)).First();
-        if (open.Any(o => o.front))
-        {   // a thing on a surface: straight on is the surface's normal — the mean of the open front sides
-            var n = open.Where(o => o.front).Aggregate(Vector3.zero, (a, o) => a + o.d);
-            if (n.sqrMagnitude > 0.01f) face = n.normalized;
-        }
-        var side = (pool.Where(d => Vector3.Angle(d, face) >= 35 && Vector3.Angle(d, face) <= 70).OrderByDescending(d => Vector3.Dot(d, toCam)).FirstOrDefault());
-        if (side == Vector3.zero) side = Vector3.Slerp(face, Vector3.Cross(face, Mathf.Abs(face.y) > 0.9f ? Vector3.forward : Vector3.up).normalized, 0.5f).normalized;
         // does the game camera see it: how much of its view, or why not (words only: the picture is the thing itself)
         string seen = "no game camera";
         if (main)
@@ -153,13 +192,7 @@ public static partial class Hot
         var cam = tmp.AddComponent<Camera>();
         try
         {
-            // on a surface: straight on from in front of it; a free thing: at an angle, to show its shape
-            if (main) cam.CopyFrom(main);
-            cam.fieldOfView = Fov; cam.nearClipPlane = Mathf.Min(0.05f, radius * 0.1f); cam.farClipPlane = Mathf.Max(radius * 40, 200);
-            var d = (open.Any(o => o.front) ? face : side).normalized;
-            float away = Mathf.Max(radius * 0.6f, Clear(d, near * 1.3f));
-            cam.transform.position = b.center + d * away;
-            cam.transform.LookAt(b.center, Mathf.Abs(d.y) > 0.9f ? (main ? main.transform.forward : Vector3.forward) : Vector3.up);
+            Aim(cam, main, b, d, away);
             var c = cam;
             var prev = c.targetTexture; var prevAspect = c.aspect;
             c.targetTexture = rt; c.aspect = (float)W / Hh; c.Render(); c.targetTexture = prev; c.aspect = prevAspect; c.ResetAspect();
@@ -478,42 +511,181 @@ public static partial class Hot
         if (!UnityEditor.EditorApplication.isPlaying) { Say("film: works in Play"); return null; }
         cam = cam ? cam : Camera.main ? Camera.main : Object.FindFirstObjectByType<Camera>();
         if (!cam) { Say("film: no camera"); return null; }
-        return new FilmWait(name, seconds, Mathf.Clamp(frames, 2, 16), cam);
+        return new FilmWait(name, seconds, Mathf.Clamp(frames, 2, 16), cam, null, default, default, 0, 1, false);
+    }
+
+    /// A film of one thing up close, for what lives a few frames (sparks, a muzzle or hit flash, a short particle burst): framed like
+    /// Hot.Shot("name", target), but on its particles, trails and lines too and the room its particles fly out into; the camera keeps
+    /// its place beside the target if it moves. Every game frame for `seconds` of game time (25 at most), or `frames` > 0 spread evenly
+    /// over them. slow: 4 runs the game 4× slower while it films (4× the frames of the same moment; game time, not waits in real time).
+    /// The result line gives each frame's time and how much of the picture changed since the frame before — when it starts, peaks and
+    /// is gone; diff: true also writes name-diff.png, the same grid with only what changed (black = the same).
+    /// Start the effect on the line before: fx.Play(); yield return Hot.Film("spark", fx, 0.2f);
+    /// size: the side of the framed box in metres when the guess is too wide or too tight (the line says what it framed).
+    /// Post-processing as on the game camera (URP); no UI.
+    public static object Film(string name, GameObject target, float seconds = 0.5f, int frames = 0, float slow = 1, float size = 0, bool diff = false) => FilmOf(name, target, seconds, frames, slow, size, diff);
+    public static object Film(string name, Component target, float seconds = 0.5f, int frames = 0, float slow = 1, float size = 0, bool diff = false) => FilmOf(name, target, seconds, frames, slow, size, diff);
+    public static object Film(string name, Vector3 point, float seconds = 0.5f, int frames = 0, float slow = 1, float size = 4, bool diff = false) => FilmOf(name, point, seconds, frames, slow, size, diff);
+    static object FilmOf(string name, object target, float seconds, int frames, float slow, float size, bool diff)
+    {
+        if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null) { Say("film unavailable: Unity is running without graphics — check with numbers"); return null; }
+        if (!UnityEditor.EditorApplication.isPlaying) { Say("film: works in Play"); return null; }
+        var main = Camera.main ? Camera.main : Object.FindFirstObjectByType<Camera>();
+        var err = Framed(target, size, true, main, out var b, out var tgo, out var d, out var away);
+        if (err != null) { Say("film: " + err); return null; }
+        return new FilmWait(name, Mathf.Max(seconds, 0.01f), frames <= 0 ? 0 : Mathf.Clamp(frames, 2, FilmWait.Most), main, tgo ? tgo.transform : null, b, d, away, Mathf.Clamp(slow, 1, 20), diff);
     }
 
     /// Stepped by the check runner like Until/Step (game frames, works without focus): a shot when due, the image at the end.
+    /// Whole view (the game camera, real time) or close (its own camera framed on a target, game time, every frame when frames is 0).
+    // the most a curve gives (a constant, two constants, or a curve or two times their multiplier)
+    static float CurveMost(ParticleSystem.MinMaxCurve c)
+    {
+        switch (c.mode)
+        {
+            case ParticleSystemCurveMode.Constant: return c.constant;
+            case ParticleSystemCurveMode.TwoConstants: return Mathf.Max(Mathf.Abs(c.constantMin), Mathf.Abs(c.constantMax));
+            default:
+                float k = 0;
+                foreach (var cv in new[] { c.curveMin, c.curveMax }) if (cv != null) foreach (var key in cv.keys) k = Mathf.Max(k, Mathf.Abs(key.value));
+                return k * c.curveMultiplier;
+        }
+    }
+
     internal sealed class FilmWait
     {
-        const int W = 384, H = 216, Gap = 4;
-        readonly string name, path; readonly float seconds; readonly int frames, cols, rows; readonly Camera cam;
-        readonly Texture2D sheet; readonly RenderTexture rt; readonly double start, step; int taken;
-        public FilmWait(string name, float seconds, int frames, Camera cam)
+        internal const int Most = 25; const int Gap = 4;
+        readonly int W, H, frames; readonly string name, path; readonly float seconds, slow, side, away; readonly bool close, diff;
+        readonly Camera main; readonly Transform follow; readonly Bounds box; readonly Vector3 dir;
+        Camera cam; GameObject own; Vector3 offset; float wasScale = -1, ourScale = -1;
+        Texture2D tile; RenderTexture rt; double start, startReal, step; bool begun, ended;
+        readonly List<Color32[]> tiles = new(); readonly List<double> at = new(), real = new(); int lastFrame = -1;
+        static readonly List<FilmWait> live = new();
+        double Now => close ? Time.timeAsDouble : UnityEditor.EditorApplication.timeSinceStartup;
+        // nothing is made or slowed until the check runner first steps it: a call without `yield return` leaves the game as it was
+        public FilmWait(string name, float seconds, int frames, Camera main, Transform follow, Bounds b, Vector3 d, float away, float slow, bool diff)
         {
-            this.name = name; this.seconds = seconds; this.frames = frames; this.cam = cam;
-            cols = Mathf.CeilToInt(Mathf.Sqrt(frames)); rows = Mathf.CeilToInt(frames / (float)cols);
-            sheet = new Texture2D(cols * W + (cols - 1) * Gap, rows * H + (rows - 1) * Gap, TextureFormat.RGB24, false);
-            sheet.SetPixels32(Enumerable.Repeat(new Color32(20, 20, 20, 255), sheet.width * sheet.height).ToArray());
+            this.name = name; this.seconds = seconds; this.frames = frames; this.slow = slow; this.diff = diff; this.follow = follow;
+            this.main = main; box = b; dir = d; this.away = away;
+            close = away > 0; (W, H) = close ? (480, 270) : (384, 216); side = Mathf.Max(b.size.x, b.size.y, b.size.z);
+            var shots = Path.Combine("Library", "FlexLabLive", "shots"); Directory.CreateDirectory(shots);
+            path = Path.GetFullPath(Path.Combine(shots, name + ".png"));
+        }
+        void Begin()
+        {
+            begun = true; cam = main;
+            if (close)
+            {
+                own = new GameObject("FlexLab Film") { hideFlags = HideFlags.HideAndDontSave };
+                cam = own.AddComponent<Camera>(); Aim(cam, main, box, dir, away); cam.enabled = false;   // drawn only here, never to the screen
+                cam.aspect = W / (float)H;
+                CopyLook(main, own);
+                if (follow) offset = cam.transform.position - follow.position;
+                if (slow > 1)
+                {
+                    wasScale = Time.timeScale; Time.timeScale = ourScale = wasScale / slow;
+                    // kept over a script reload in Play: the film is gone after it, and the game must not stay slow
+                    UnityEditor.SessionState.SetString(ScaleKey, wasScale.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "|" + ourScale.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+                }
+            }
+            tile = new Texture2D(W, H, TextureFormat.RGB24, false);
             rt = new RenderTexture(W, H, 24);
-            var dir = Path.Combine("Library", "FlexLabLive", "shots"); Directory.CreateDirectory(dir);
-            path = Path.GetFullPath(Path.Combine(dir, name + ".png"));
-            start = UnityEditor.EditorApplication.timeSinceStartup; step = seconds / (frames - 1);
+            start = Now; startReal = UnityEditor.EditorApplication.timeSinceStartup; step = frames > 1 ? seconds / (frames - 1) : 0;
+            live.Add(this);
+        }
+        // the game camera's look (URP): post-processing (a flash is often mostly bloom), its renderer, volumes, anti-aliasing
+        static void CopyLook(Camera main, GameObject own)
+        {
+            var data = main ? main.GetComponent("UniversalAdditionalCameraData") : null;
+            if (!data) return;
+            var t = data.GetType(); Component mine;
+            try { mine = own.GetComponent(t) ?? own.AddComponent(t); } catch { return; }
+            foreach (var n in new[] { "renderPostProcessing", "antialiasing", "antialiasingQuality", "volumeLayerMask", "volumeTrigger", "renderShadows", "stopNaN", "dithering" })
+                try { var p = t.GetProperty(n); if (p != null && p.CanWrite) p.SetValue(mine, p.GetValue(data)); } catch { }
+            try { var f = t.GetField("m_RendererIndex", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance); if (f != null) t.GetMethod("SetRenderer")?.Invoke(mine, new object[] { f.GetValue(data) }); } catch { }
+        }
+        /// A film the check runner stopped waiting for (the check was stopped, timed out, or Play ended): put the game back.
+        internal static void AbortAll() { foreach (var f in live.ToArray()) f.Finish(); }
+        const string ScaleKey = "FlexLab.Hot.FilmScale";
+        [UnityEditor.InitializeOnLoadMethod] static void OnPlayEnd()
+        {
+            UnityEditor.EditorApplication.playModeStateChanged += s => { if (s == UnityEditor.PlayModeStateChange.ExitingPlayMode) AbortAll(); };
+            // scripts reloaded while a film had the game slowed: its speed goes back (only if it is still the speed the film set)
+            var kept = UnityEditor.SessionState.GetString(ScaleKey, "").Split('|');
+            UnityEditor.SessionState.EraseString(ScaleKey);
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            if (kept.Length == 2 && Application.isPlaying && float.TryParse(kept[0], System.Globalization.NumberStyles.Float, inv, out var was) && float.TryParse(kept[1], System.Globalization.NumberStyles.Float, inv, out var our)
+                && Mathf.Approximately(Time.timeScale, our)) Time.timeScale = was;
         }
         /// True when finished.
         public bool Tick()
         {
+            if (ended) return true;
+            if (!begun) { if (!UnityEditor.EditorApplication.isPlaying) return Finish(); Begin(); }
             if (!cam || !UnityEditor.EditorApplication.isPlaying) return Finish();
-            if (UnityEditor.EditorApplication.timeSinceStartup < start + taken * step) return false;
+            if (close && UnityEditor.EditorApplication.timeSinceStartup - startReal > seconds * slow + 5) return Finish();   // the game stands still
+            if (close && Time.frameCount == lastFrame) return false;   // one shot a game frame
+            if (frames > 0 && Now < start + tiles.Count * step) return false;
+            lastFrame = Time.frameCount;
+            if (close && follow) cam.transform.position = follow.position + offset;
             var prev = cam.targetTexture; var prevActive = RenderTexture.active;
             cam.targetTexture = rt; cam.Render(); RenderTexture.active = rt;
-            int c = taken % cols, r = taken / cols;
-            sheet.ReadPixels(new Rect(0, 0, W, H), c * (W + Gap), (rows - 1 - r) * (H + Gap));   // textures grow upward: the first row on top
+            tile.ReadPixels(new Rect(0, 0, W, H), 0, 0);
             cam.targetTexture = prev; RenderTexture.active = prevActive;
-            return ++taken >= frames && Finish();
+            tiles.Add(tile.GetPixels32()); at.Add(Now - start); real.Add(UnityEditor.EditorApplication.timeSinceStartup);
+            return (frames > 0 ? tiles.Count >= frames : tiles.Count >= Most || Now - start >= seconds) && Finish();
+        }
+        // the frames as one grid, the first row on top (textures grow upward)
+        void Write(string file, List<Color32[]> pics)
+        {
+            int cols = Mathf.CeilToInt(Mathf.Sqrt(pics.Count)), rows = Mathf.CeilToInt(pics.Count / (float)cols);
+            var sheet = new Texture2D(cols * W + (cols - 1) * Gap, rows * H + (rows - 1) * Gap, TextureFormat.RGB24, false);
+            sheet.SetPixels32(Enumerable.Repeat(new Color32(20, 20, 20, 255), sheet.width * sheet.height).ToArray());
+            for (int i = 0; i < pics.Count; i++) sheet.SetPixels32((i % cols) * (W + Gap), (rows - 1 - i / cols) * (H + Gap), W, H, pics[i]);
+            sheet.Apply(); File.WriteAllBytes(file, sheet.EncodeToPNG()); Object.DestroyImmediate(sheet);
         }
         bool Finish()
         {
-            if (taken > 0 && sheet) { sheet.Apply(); File.WriteAllBytes(path, sheet.EncodeToPNG()); Say($"film {name}: {taken} frames over {seconds:0.#} s, left→right, top→bottom → {path}"); }
-            if (sheet) Object.DestroyImmediate(sheet);
+            if (ended) return true;
+            ended = true; live.Remove(this);
+            // the game's own speed back — unless the game changed it meanwhile (a hit-stop, a pause menu): then it stays the game's
+            if (ourScale >= 0 && Mathf.Approximately(Time.timeScale, ourScale)) Time.timeScale = wasScale;
+            if (ourScale >= 0) UnityEditor.SessionState.EraseString(ScaleKey);
+            if (own) Object.DestroyImmediate(own);
+            int n = tiles.Count;
+            if (n > 0 && !close) { Write(path, tiles); Say($"film {name}: {n} frames over {seconds:0.#} s, left→right, top→bottom → {path}"); }
+            else if (n > 0)
+            {
+                // what changed since the frame before: the share of the picture, and (diff) the change itself, 4× brighter
+                var marks = new List<string>(); var changes = new List<Color32[]>(); int last = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    var c = diff ? new Color32[W * H] : null; int moved = 0, all = W * H;
+                    for (int k = 0; k < all; k++)
+                    {
+                        Color32 p = tiles[i][k], q = tiles[Mathf.Max(i - 1, 0)][k];
+                        int r = Mathf.Abs(p.r - q.r), g = Mathf.Abs(p.g - q.g), bl = Mathf.Abs(p.b - q.b);
+                        if (r > 16 || g > 16 || bl > 16) moved++;
+                        if (c != null) c[k] = new Color32((byte)Mathf.Min(255, r * 4), (byte)Mathf.Min(255, g * 4), (byte)Mathf.Min(255, bl * 4), 255);
+                    }
+                    changes.Add(c); if (moved > 0) last = i;
+                    marks.Add($"{i + 1} {at[i] * 1000:0}ms" + (i > 0 ? $" {moved * 100f / all:0.#}%" : ""));
+                }
+                // a stall between two frames (often an effect's first use: shaders, loading): what happened in it was never drawn.
+                // Real time: game time can't show it (Unity caps a frame's game time, and more so when the game runs slower)
+                int stall = frames > 0 ? 0 : Enumerable.Range(1, n - 1).FirstOrDefault(i => real[i] - real[i - 1] > 0.1);
+                // the still frames after the last change say nothing new: one of them is kept
+                int shown = Mathf.Min(n, last + 2); string more = shown < n ? $"; nothing changes after frame {shown}: the {n - shown} after it left out" : "";
+                tiles.RemoveRange(shown, n - shown); changes.RemoveRange(shown, n - shown); marks.RemoveRange(shown, n - shown);
+                Write(path, tiles);
+                if (diff) { var dp = path.Substring(0, path.Length - 4) + "-diff.png"; Write(dp, changes); more += $"; only what changed, 4× brighter (black = the same) → {dp}"; }
+                Say($"film {name}: {n} {(frames > 0 ? "frames" : "frames, every game frame")} over {at[n - 1]:0.###} s of game time" + (slow > 1 ? $" at 1/{slow:0.#} speed" : "") +
+                    (frames <= 0 && at[n - 1] < seconds * 0.9f ? $" (stopped at {Most} frames of the {seconds:0.##} s asked: pass frames: to spread them, or fewer seconds)" : "") +
+                    (stall > 0 ? $" (the game stalled {(real[stall] - real[stall - 1]) * 1000:0} ms before frame {stall + 1}: what happened in it was not drawn — film it once more)" : "") +
+                    $", framed on a box {side:0.##} m wide (size: sets it), left→right, top→bottom → {path}{more}\n  frame, its time, picture changed since the frame before: " + string.Join(", ", marks));
+            }
+            tiles.Clear();
+            if (tile) Object.DestroyImmediate(tile);
             if (rt) { rt.Release(); Object.DestroyImmediate(rt); }
             return true;
         }
@@ -1302,10 +1474,103 @@ public static partial class Hot
         static IEnumerable<string> HeldBySim() => simKeys.Select(k => { if (k.StartsWith("mouse ") || k.StartsWith("pad", System.StringComparison.OrdinalIgnoreCase)) return k; try { var t = System.Type.GetType("UnityEngine.InputSystem.Key, Unity.InputSystem"); return t != null ? System.Enum.Parse(t, k.Length == 1 && char.IsDigit(k[0]) ? "Digit" + k : k, true).ToString() : k; } catch { return k; } });
     }
 
-    // ── savepoint: put the scene back to a saved moment (positions, parents, active flags, Rigidbody velocities, which objects exist) ──
-    sealed class Saved { public string name; public Transform t, parent; public bool hadParent, active; public Vector3 lp, ls, v, av; public Quaternion lr; public Rigidbody rb; }
+    // ── savepoint: put the scene back to a saved moment (positions, parents, active flags, Rigidbody velocities, which objects exist,
+    //    the runtime state of the game's own scripts) ──
+    sealed class Saved { public string name; public Transform t, parent; public bool hadParent, active; public Vector3 lp, ls, v, av; public Quaternion lr; public Rigidbody rb; public List<Vals> vals; }
+    // a script's runtime state: the simple fields the Inspector doesn't hold (health left, ammo, timers, flags, what it holds) and its enabled flag
+    sealed class Vals { public MonoBehaviour mb; public bool enabled; public System.Reflection.FieldInfo[] fields; public object[] was; }
+    static readonly Dictionary<System.Type, System.Reflection.FieldInfo[]> stateFields = new();
+    static readonly List<MonoBehaviour> scriptsBuf = new();
+    static bool GameCode(System.Type t)
+    {
+        if (t.Assembly.IsDynamic) return false;
+        var a = t.Assembly.GetName().Name;
+        if (a.StartsWith("FlexLabHot")) return true;   // code made or changed in this Play: the mechanic being tested
+        return !(a.StartsWith("Unity") || a.StartsWith("FlexLab") || a.StartsWith("com.") || a.StartsWith("FishNet") || a.StartsWith("Mirror") || a.StartsWith("__")
+                 || a.StartsWith("System") || a.StartsWith("Mono.") || a == "mscorlib" || a == "netstandard");
+    }
+    static System.Reflection.FieldInfo[] StateFields(System.Type type)
+    {
+        if (stateFields.TryGetValue(type, out var known)) return known;
+        var list = new List<System.Reflection.FieldInfo>();
+        const System.Reflection.BindingFlags own = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
+        for (var ty = type; ty != null && ty != typeof(MonoBehaviour) && GameCode(ty); ty = ty.BaseType)
+            foreach (var f in ty.GetFields(own))
+            {
+                if (f.IsLiteral || f.IsInitOnly) continue;
+                // (what the Inspector holds goes back too — `public int hp` is where most games keep it — except a value the
+                // person changed in the Inspector since the savepoint: that is theirs, see HotTweaks.Touched)
+                var ft = f.FieldType;
+                if (ft.IsPrimitive || ft.IsEnum || ft == typeof(string) || ft == typeof(Vector2) || ft == typeof(Vector3) || ft == typeof(Vector4) || ft == typeof(Quaternion)
+                    || ft == typeof(Color) || ft == typeof(Vector2Int) || ft == typeof(Vector3Int) || typeof(Object).IsAssignableFrom(ft)) list.Add(f);
+            }
+        return stateFields[type] = list.ToArray();
+    }
     static List<Saved> save; static HashSet<int> saveIds; static string saveAt;
     internal static bool HasSave => save != null;
+    // objects made since the savepoint that a list of the game's own code still holds (a sound or effect pool filled on first use) stay:
+    // destroyed, they would leave dead entries there and the game's next sound or effect would throw
+    static readonly Dictionary<System.Type, System.Reflection.FieldInfo[]> listFields = new();
+    static System.Reflection.FieldInfo[] staticLists;
+    static bool HoldsObjects(System.Type ft)
+    {
+        if (ft == typeof(string)) return false;
+        if (ft.IsArray) return typeof(Object).IsAssignableFrom(ft.GetElementType());
+        return ft.IsGenericType && typeof(System.Collections.IEnumerable).IsAssignableFrom(ft) && ft.GetGenericArguments().Any(a => typeof(Object).IsAssignableFrom(a));
+    }
+    static System.Reflection.FieldInfo[] ListFields(System.Type type)
+    {
+        if (listFields.TryGetValue(type, out var known)) return known;
+        var list = new List<System.Reflection.FieldInfo>();
+        for (var ty = type; ty != null && ty != typeof(MonoBehaviour) && GameCode(ty); ty = ty.BaseType)
+            foreach (var f in ty.GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly)) if (HoldsObjects(f.FieldType)) list.Add(f);
+        return listFields[type] = list.ToArray();
+    }
+    static System.Reflection.FieldInfo[] StaticLists()
+    {
+        if (staticLists != null) return staticLists;
+        var list = new List<System.Reflection.FieldInfo>();
+        foreach (var asm in System.AppDomain.CurrentDomain.GetAssemblies())
+        {
+            try
+            {
+                if (asm.IsDynamic || !asm.Location.Replace('\\', '/').Contains("Library/ScriptAssemblies")) continue;
+                foreach (var ty in asm.GetTypes())
+                {
+                    if (!GameCode(ty) || ty.IsGenericTypeDefinition) continue;
+                    foreach (var f in ty.GetFields(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly)) if (!f.IsLiteral && HoldsObjects(f.FieldType)) list.Add(f);
+                }
+            }
+            catch { }
+        }
+        return staticLists = list.ToArray();
+    }
+    static List<Transform> Pooled(List<Transform> made)
+    {
+        // only objects without the game's own scripts: a mine, an enemy or a pickup made by a check goes, whoever lists it
+        var plain = made.Where(t => t && !t.GetComponentsInChildren<MonoBehaviour>(true).Any(m => m && GameCode(m.GetType()))).ToList();
+        if (plain.Count == 0) return plain;
+        var held = new HashSet<int>();
+        void Note(object v)
+        {
+            if (!(v is Object o) || !o) return;
+            var go = o as GameObject ?? (o as Component)?.gameObject;
+            if (go) held.Add(go.GetInstanceID());
+        }
+        void Walk(object v)
+        {
+            int n = 0;
+            if (v is System.Collections.IDictionary d) { foreach (System.Collections.DictionaryEntry e in d) { Note(e.Key); Note(e.Value); if (++n > 5000) break; } }
+            else if (v is System.Collections.IEnumerable en) foreach (var x in en) { Note(x); if (++n > 5000) break; }
+        }
+        foreach (var f in StaticLists()) { try { Walk(f.GetValue(null)); } catch { } }
+        foreach (var mb in Object.FindObjectsByType<MonoBehaviour>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        {
+            if (!mb || !saveIds.Contains(mb.transform.GetInstanceID())) continue;   // held by something that was here at the savepoint
+            foreach (var f in ListFields(mb.GetType())) { try { Walk(f.GetValue(mb)); } catch { } }
+        }
+        return plain.Where(t => t.GetComponentsInChildren<Transform>(true).Any(c => held.Contains(c.gameObject.GetInstanceID()))).ToList();
+    }
     // a second savepoint beside Play's own: a fresh check in a Play another agent uses puts the game back afterwards as it was before
     internal static object SaveAside() { var keep = (save, saveIds, saveAt); SaveCore(); var aside = (save, saveIds, saveAt); (save, saveIds, saveAt) = keep; return aside; }
     internal static string RestoreAside(object aside)
@@ -1314,21 +1579,33 @@ public static partial class Hot
         (save, saveIds, saveAt) = ((List<Saved>, HashSet<int>, string))aside;
         try { return RestoreCore(); } finally { (save, saveIds, saveAt) = keep; }
     }
-    /// Save the scene's state now: every object's transform, parent and active flag, Rigidbody velocities and which objects exist.
+    /// Save the scene's state now: every object's transform, parent and active flag, Rigidbody velocities, which objects exist, and the runtime
+    /// state of the game's own scripts (their simple fields the Inspector doesn't hold: health left, ammo, timers, flags).
     /// Hot.Restore() (or run with fresh:true) puts that back and destroys objects made since. Kept until Play ends.
     public static string Save() { var r = SaveCore(); Say(r); return r; }
+    static float saveScale = 1;
     internal static string SaveCore()
     {
+        FlexLab.Live.Hot.HotTweaks.Touched.Clear(); saveScale = Time.timeScale;
         save = new List<Saved>(); saveIds = new HashSet<int>();
         foreach (var t in Object.FindObjectsByType<Transform>(FindObjectsInactive.Include, FindObjectsSortMode.None))
         {
             if ((t.gameObject.hideFlags & (HideFlags.HideInHierarchy | HideFlags.DontSave)) != 0) continue;
             var s = new Saved { name = t.name, t = t, parent = t.parent, hadParent = t.parent, active = t.gameObject.activeSelf, lp = t.localPosition, lr = t.localRotation, ls = t.localScale };
             if (t.TryGetComponent<Rigidbody>(out var rb) && !rb.isKinematic) { s.rb = rb; s.v = rb.linearVelocity; s.av = rb.angularVelocity; }
+            t.GetComponents(scriptsBuf);
+            foreach (var mb in scriptsBuf)
+            {
+                if (!mb || !GameCode(mb.GetType())) continue;
+                var fs = StateFields(mb.GetType());
+                var val = new Vals { mb = mb, enabled = mb.enabled, fields = fs, was = new object[fs.Length] };
+                for (int i = 0; i < fs.Length; i++) val.was[i] = fs[i].GetValue(mb);
+                (s.vals ??= new List<Vals>()).Add(val);
+            }
             save.Add(s); saveIds.Add(t.GetInstanceID());
         }
         saveAt = $"{System.DateTime.Now:HH:mm:ss} (Play time {Time.time:0.0} s)";
-        return $"savepoint {saveAt}: {save.Count} objects (transform, parent, active flag), {save.Count(s => s.rb)} Rigidbody velocities";
+        return $"savepoint {saveAt}: {save.Count} objects (transform, parent, active flag), {save.Count(s => s.rb)} Rigidbody velocities, the state of {save.Sum(s => s.vals?.Count ?? 0)} of the game's scripts";
     }
     /// Put the scene back to the last Hot.Save(): returns (and adds to the result) exactly what was put back and what was not.
     public static string Restore() { var r = RestoreCore(); Say(r); return r; }
@@ -1341,9 +1618,11 @@ public static partial class Hot
                         && (!t.parent || saveIds.Contains(t.parent.GetInstanceID()))).ToList();
         // made since in DontDestroyOnLoad: the game's own lazily made managers — destroying them would break the statics that hold them
         var ddol = newRoots.Where(t => t.gameObject.scene.name == "DontDestroyOnLoad").ToList();
-        var destroyed = newRoots.Except(ddol).Select(t => t.name).ToList();
-        foreach (var t in newRoots.Except(ddol)) if (t) Object.DestroyImmediate(t.gameObject);
-        int moved = 0, vel = 0, act = 0, par = 0; var movedNames = new List<string>(); var missing = new List<string>();
+        var pooled = Pooled(newRoots.Except(ddol).ToList());
+        var pooledNames = pooled.Select(t => t.name).ToList();
+        var destroyed = newRoots.Except(ddol).Except(pooled).Select(t => t.name).ToList();
+        foreach (var t in newRoots.Except(ddol).Except(pooled)) if (t) Object.DestroyImmediate(t.gameObject);
+        int moved = 0, vel = 0, act = 0, par = 0; var movedNames = new List<string>(); var movedSet = new HashSet<Transform>(); var missing = new List<string>();
         foreach (var s in save)
         {
             if (!s.t) continue;
@@ -1362,21 +1641,49 @@ public static partial class Hot
                 t.localPosition = s.lp; t.localRotation = s.lr; t.localScale = s.ls;
                 if (ccOn) cc.enabled = true;
                 moved++;
-                if (!save.Any(o => o.t && o.t != t && t.IsChildOf(o.t) && movedNames.Contains(o.t.name))) movedNames.Add(t.name);
+                // named once per moved subtree (walking up, not a scan of every saved object per moved one: characters' bones made that seconds)
+                bool under = false; for (var up = t.parent; up && !under; up = up.parent) under = movedSet.Contains(up);
+                movedSet.Add(t); if (!under) movedNames.Add(t.name);
             }
             if (s.rb && !s.rb.isKinematic && (s.rb.linearVelocity != s.v || s.rb.angularVelocity != s.av))
             { s.rb.position = t.position; s.rb.rotation = t.rotation; s.rb.linearVelocity = s.v; s.rb.angularVelocity = s.av; vel++; }
         }
         foreach (var s in save) if (!s.t) missing.Add(s.name);
+        int vals = 0; var valNames = new List<string>();
+        foreach (var s in save)
+        {
+            if (s.vals == null) continue;
+            foreach (var val in s.vals)
+            {
+                if (!val.mb) continue;
+                for (int i = 0; i < val.fields.Length; i++)
+                {
+                    var was = val.was[i];
+                    if (was is Object gone && !gone) continue;   // it pointed at an object destroyed since
+                    var now = val.fields[i].GetValue(val.mb);
+                    if (was is Object || now is Object ? ReferenceEquals(now, was) : Equals(now, was)) continue;
+                    if (FlexLab.Live.Hot.HotTweaks.Touched.Contains((val.mb.GetInstanceID(), val.fields[i].Name))) continue;   // tuned by the person in the Inspector
+                    val.fields[i].SetValue(val.mb, was); vals++;
+                    var fn = val.fields[i].Name; if (fn.StartsWith("<") && fn.IndexOf('>') > 1) fn = fn.Substring(1, fn.IndexOf('>') - 1);
+                    valNames.Add(val.mb.GetType().Name + "." + fn);
+                }
+                if (val.mb.enabled != val.enabled) { val.mb.enabled = val.enabled; vals++; valNames.Add(val.mb.GetType().Name + ".enabled"); }
+            }
+        }
+        // a pause menu a check opened (timeScale 0) would freeze the next check's waits
+        bool scaled = !Mathf.Approximately(Time.timeScale, saveScale); if (scaled) Time.timeScale = saveScale;
         Physics.SyncTransforms();
         placed.Clear();   // what Hot.Place moved is now at the savepoint's places
         var sb = new System.Text.StringBuilder($"restored the savepoint of {saveAt}: {moved} of {save.Count} transforms put back");
         if (movedNames.Count > 0) sb.Append($" ({Names(movedNames)})");
         sb.Append($", {vel} Rigidbody velocities, {act} active flags" + (par > 0 ? $", {par} parents" : ""));
+        if (vals > 0) sb.Append($", {vals} values of the game's scripts ({Names(valNames)})");
         sb.Append(destroyed.Count > 0 ? $"; destroyed {destroyed.Count} objects made since ({Names(destroyed)})" : "; no objects made since");
         if (missing.Count > 0) sb.Append($"; {missing.Count} saved objects were destroyed since and are not brought back ({Names(missing)})");
+        if (pooledNames.Count > 0) sb.Append($"; left {pooledNames.Count} objects made since that the game's own lists hold ({Names(pooledNames)})");
         if (ddol.Count > 0) sb.Append($"; left {ddol.Count} new DontDestroyOnLoad objects ({Names(ddol.Select(t => t.name))})");
-        sb.Append(". Not restored: static fields, running coroutines and Invokes, other component values (health, ammo, timers), animator state, Time.time");
+        if (scaled) sb.Append($", Time.timeScale back to {saveScale:0.##}");
+        sb.Append(". Not restored: static fields, running coroutines and Invokes, lists inside components, components added since, animator state, Time.time");
         return sb.ToString();
     }
 

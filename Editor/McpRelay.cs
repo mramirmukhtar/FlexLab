@@ -76,6 +76,9 @@ namespace FlexLab.Live
             return 0;
         }
 
+        /// The public port of this editor's front while it runs (FlexLab AI's own window is served from it), else 0.
+        public static int RunningPort { get { int pid = SessionState.GetInt(FrontPid, 0); return pid > 0 && Alive(pid) ? SessionState.GetInt(FrontPort, 0) : 0; } }
+
         static bool Alive(int pid) { try { using var p = Process.GetProcessById(pid); return !p.HasExited; } catch { return false; } }
 
         static bool PortFree(int port)

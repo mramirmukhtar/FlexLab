@@ -187,7 +187,13 @@ namespace FlexLab.Live
                     {
                         var root = Path.GetFullPath("."); var sha = h.sha;
                         AssetDatabase.SaveAssets(); FlexGit.SaveScenes();
-                        undoing = Task.Run(() => { var r = Autosave.Git(root, null, "revert --no-edit " + sha); return r.code == 0 ? "Undone: a new commit took “" + h.subject + "” back." : "Couldn't undo it: " + (r.err.Trim().Split('\n').FirstOrDefault() ?? "git failed"); });
+                        undoing = Task.Run(() =>
+                        {
+                            var r = Autosave.Git(root, null, "revert --no-edit " + sha);
+                            if (r.code == 0) return "Undone: a new commit took “" + h.subject + "” back.";
+                            Autosave.Git(root, null, "revert --abort");   // a revert that met a conflict isn't left half done in the project
+                            return "Couldn't undo it (nothing was changed): " + (r.err.Trim().Split('\n').FirstOrDefault() ?? "git failed");
+                        });
                     }
                     var copy = new Rect(undo.xMax + 6, y, PillWidth("Copy id", 24), 26);
                     if (Pill(copy, "Copy id", false, "Copy the commit's id (" + h.sha + ")")) EditorGUIUtility.systemCopyBuffer = h.sha;

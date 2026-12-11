@@ -40,7 +40,8 @@ it and reloads scripts, then shows "Updated to … — what's new" once (all ver
 
 ## Errors and feedback reach the FlexLab team
 Every Console error/exception and every FlexLab AI failure is collected (the same one is counted, not repeated) and sent every 10 minutes as
-a GitHub issue in the FlexLab repository — one issue per person per day, with your own GitHub login (`gh`, no keys in the code).
+a GitHub issue in the FlexLab repository — one issue per person per day, sent with FlexLab's own token, which can only open issues there (no GitHub login needed; without it your `gh` login is used).
+Two shared keys ship in the code, for everyone: this report token and a Groq key for dictation through Groq. No other keys are in the code.
 Not signed in / no `gh` — kept on disk and sent later. FlexLab → **Feedback to the FlexLab team**: a small window, write what went wrong
 (recent errors can be attached). Settings: "Send errors to the FlexLab team".
 

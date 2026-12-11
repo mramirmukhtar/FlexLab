@@ -25,7 +25,12 @@ FlexLab AI gives one topic with the tool `mcp__flexlab__help {topic:"<name>"}`; 
   geometry — fix the test, not the code. `Hot.Need("he called", ok, detail)` — a row the later rows depend on: failed, the check
   ends there and says which rows it did not reach. `Hot.Errors` — new console errors so far in this check; `Hot.Lag` — this check's
   frames (`.hitches .usual .p95 .worst .gc`): `Hot.Expect("no hitch", Hot.Lag.hitches == 0, Hot.Lag.ToString())`. `Hot.Keep(x)` — keep a Play change (help `prefabs-keep`);
-  `yield return Hot.Film("name", 2);` — frames of play as one image (only when the motion can't be read as numbers). Waits: `yield return 0.3f;` (game time), `yield return Hot.Until(() => cond, 3);`
+  `yield return Hot.Film("name", 2);` — frames of play as one image (only when the motion can't be read as numbers). A flash, sparks, a burst that
+  lives a few frames: start it, then `yield return Hot.Film("name", fx, 0.2f);` — the effect itself up close (framed like `Hot.Shot("name", target)`,
+  on its particles, trails and lines too; the camera stays beside it if it moves), every game frame as one image, and a line with each
+  frame's time and how much of the picture changed since the frame before (when it starts, peaks, is gone). `slow: 4` — the game 4× slower
+  while it films (more frames of the same moment); `frames: 9` — spread over the seconds instead of every frame (25 at most);
+  `size: 1` — the framed box in metres; `diff: true` — a second image of only what changed. Instead of a screen recording cut up with ffmpeg/OpenCV. Waits: `yield return 0.3f;` (game time), `yield return Hot.Until(() => cond, 3);`
   (`Hot.Ok` — whether it came true), `yield return Hot.Step(5);` (exactly 5 frames; the game keeps running). Settle 0.2–0.3 s, measure
   over ~0.5 s; wait for an outcome with `Hot.Until`, not a guessed number of frames. Private fields and new members are accessible.
   `a ?? b` on Unity objects doesn't see destroyed/missing ones — use `a ? a : b`. A test walk goes where the facts' "free room"
@@ -46,8 +51,14 @@ FlexLab AI gives one topic with the tool `mcp__flexlab__help {topic:"<name>"}`; 
     physics, rendering, GC, what was made in that frame, the row after it), GC spikes; editor spikes are left out. A pass with a hitch
     says `— but lag`: if your change causes it, fix it (pool, spread the work over frames) or report it. `up since the previous check`
     — what you changed in between is the first suspect.
+    `lag:` names the kind of work (scripts, physics, rendering, GC), not the method. Which method: Unity's profiler, in Play, about 10 s in all —
+    `unity command diagnostics profiler_record --project-path . --frames 200 --output-path Temp/lag.data`, then
+    `… profiler_record_status` until `completed`, `… profiler_session --capture Temp/lag.data --confirm true` (gives `sessionId`; replaces
+    what the person's Profiler window shows), `… profiler_markers --session <id> --filter Assembly-CSharp --limit 10` (the game's own
+    methods by self time and GC per frame; `--sort gc` for allocations), `… profiler_frame --session <id>` (the slowest frame's call chain),
+    `… profiler_close --session <id>`. Only when lag is the question or the result says `— but lag`.
   - `time:` — apply · restore · compile · check · shots; then the `.cs` files saved since the previous check: applied, failed or pending.
-- `run` takes `name` (keep the check for this Play) and `fresh: true` (put the scene back to the savepoint first). `run {recheck:true,
+- `run` takes `name` (keep the check for this Play) and `fresh: true` (put the scene back to the savepoint first: objects, and the game's scripts' health, ammo, timers and flags). `run {recheck:true,
   names?}` reruns kept checks against the current code and returns one table of their `Hot.Expect` rows, marking rows that changed.
 - **Saved checks**: a named check that fully passes in Play is saved to `FlexLabChecks/<name>.check` (project root) — the mechanic keeps
   its proof after Play and for teammates. Name a new mechanic's check after it (`name:"dash"`). `run {recheck:true, saved:true}` (in Play)

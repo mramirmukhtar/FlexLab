@@ -101,7 +101,7 @@ namespace FlexLab.Live
                         Load(src, refs);
                         foreach (var j in jobs) baseline[j.name] = Sigs(Run(j, new string[0], AllErrors, 60000));
                     }
-                    catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI script check: couldn't start: " + e.Message); }
+                    catch (Exception e) { if (Why(e) is string why) FlexLog.LogWarning("[live] FlexLab AI script check: couldn't start: " + why); }
                 });
             }
             catch (Exception e) { FlexLog.LogWarning("[live] FlexLab AI script check: couldn't start: " + e.Message); }
@@ -183,7 +183,7 @@ namespace FlexLab.Live
             });
             running = run;
             if (await Task.WhenAny(run, Task.Delay(budgetMs)) != run) { Log($"no answer in {budgetMs} ms, nothing held"); await AgentMcp.OnMain(() => { Release(); return true; }); return null; }
-            if (run.IsFaulted) { Log($"{run.Exception?.GetBaseException().Message}, nothing held"); await AgentMcp.OnMain(() => { Release(); return true; }); return null; }
+            if (run.IsFaulted) { Log($"{Why(run.Exception) ?? "stopped for a script reload"}, nothing held"); await AgentMcp.OnMain(() => { Release(); return true; }); return null; }
             var res = run.Result;
             return await AgentMcp.OnMain(() =>
             {
@@ -259,6 +259,13 @@ namespace FlexLab.Live
         }
 
         static void Log(string s) => FlexLog.Log("[live] FlexLab AI script check: " + s);
+
+        // the real cause behind the compiler's reflection and task wrappers; null when it was only stopped for a script reload (StopChecks)
+        static string Why(Exception e)
+        {
+            while ((e is AggregateException || e is TargetInvocationException) && e.InnerException != null) e = e.InnerException;
+            return e is OperationCanceledException ? null : e.Message;
+        }
 
         // what a check needs from Unity, read on the main thread: the assembly, its source files, references, defines
         sealed class Job { public string name; public string[] files, refs, defines, deps, live = new string[0]; public bool unsafeCode; }

@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<title>FlexLab AI</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="a/tube.svg">
+<link rel="stylesheet" href="a/chat.css">
+</head>
+<body class="dark">
+<div id="update"></div>
+<div id="app">
+  <aside id="side">
+    <div class="head">
+      <button class="icon" id="hideSide" title="Hide chats"></button>
+      <div class="title">Chats</div>
+      <button class="icon" id="newChat" title="New chat"></button>
+    </div>
+    <div id="list"></div>
+    <div id="feet"></div>
+  </aside>
+  <div id="divider"></div>
+  <main id="main">
+    <div class="head">
+      <button class="icon" id="showSide" title="Show chats"></button>
+      <div class="title" id="chatTitle"></div>
+      <div id="headBtns"></div>
+    </div>
+    <div id="tasks"></div>
+    <div id="scroll"><div id="msgs"></div></div>
+    <button id="down" title="Latest">↓</button>
+    <div id="bottom">
+      <div id="banner"></div>
+      <div id="chip"></div>
+      <div id="composer">
+        <div id="hint"></div>
+        <div id="attach"></div>
+        <div class="row">
+          <button class="icon" id="plus" title="Attach"></button>
+          <div id="inwrap"><div id="pills"></div><textarea id="input" rows="1" placeholder="Ask or describe a task"></textarea><div id="ghost"></div><span id="tabTag" title="Tab: use · Esc: hide">Tab</span></div>
+          <button class="icon" id="sendBtn" title="Send · Enter"></button>
+          <button class="icon" id="mic"></button>
+        </div>
+      </div>
+      <div id="readonly"></div>
+      <div id="bar">
+        <div class="left" id="barLeft"></div>
+        <div class="right" id="barRight"></div>
+      </div>
+    </div>
+  </main>
+  <aside id="preview"></aside>
+</div>
+<div id="commit"></div>
+<div id="menu"></div>
+<div id="tip"></div>
+<div id="drop">Drop to attach</div>
+<div id="toast"></div>
+<div id="modal"><div class="box"><div class="h" id="mTitle"></div><div class="m" id="mMsg"></div><div id="mField"></div><div class="btns" id="mBtns"></div></div></div>
+<script src="a/chat.js"></script>
+</body>
+</html>

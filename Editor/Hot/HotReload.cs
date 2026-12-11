@@ -363,7 +363,7 @@ namespace FlexLab.Live.Hot
         static string extraUsings;
         static string ExtraUsings => extraUsings ??= string.Concat(new[] { ("Unity.RenderPipelines.Core.Runtime", "UnityEngine.Rendering"),
             ("Unity.RenderPipelines.Universal.Runtime", "UnityEngine.Rendering.Universal"), ("Unity.RenderPipelines.HighDefinition.Runtime", "UnityEngine.Rendering.HighDefinition"),
-            ("Unity.InputSystem", "UnityEngine.InputSystem") }
+            ("Unity.InputSystem", "UnityEngine.InputSystem"), ("UnityEngine.UI", "UnityEngine.UI"), ("Unity.TextMeshPro", "TMPro") }
             .Where(x => AppDomain.CurrentDomain.GetAssemblies().Any(a => a.GetName().Name == x.Item1)).Select(x => " using " + x.Item2 + ";"));
         static System.Collections.IEnumerator running; static double runWaitUntil, runStarted; static readonly List<string> runLog = new();
 
@@ -403,6 +403,7 @@ namespace FlexLab.Live.Hot
             {
                 if (!named.TryGetValue(runName, out var nc)) { named[runName] = nc = new NamedCheck(); namedOrder.Add(runName); }
                 nc.Code = code; nc.Fresh = fresh;
+                KeepCheck(runName, nc);
             }
             restoreS = EditorApplication.timeSinceStartup - restore0;
             NotePlaces();
@@ -419,11 +420,12 @@ namespace FlexLab.Live.Hot
                 bool iter = System.Text.RegularExpressions.Regex.IsMatch(body, @"\byield\s+(return|break)\b");
                 // in a check that waits, a screenshot holds the check until it is written: a UI shot is taken when the frame is
                 // drawn, so without this the lines after it (a teleport, another LookAt) were already in the picture
+                body = System.Text.RegularExpressions.Regex.Replace(body, @"\bHot\.Path\(", "Hot.PathOf(");   // the name agents guess for PathOf
                 runBody = body; stagesUsed.Clear(); body = InlineStages(body, stagesUsed);
                 var plainBody = body;
                 if (iter) body = System.Text.RegularExpressions.Regex.Replace(body, @"(?m)(^[ \t]*|;[ \t]*)(global::)?Hot\.Shot\(", "$1yield return $2Hot.Shot(");
                 var cls = "__HotRun" + (++runGen);
-                var src = "using System; using System.Linq; using System.Collections; using System.Collections.Generic; using UnityEngine; using UnityEditor; using UnityEditor.SceneManagement;" + ExtraUsings + "\nusing Object = UnityEngine.Object;\n" +
+                var src = "using System; using System.Linq; using System.Collections; using System.Collections.Generic; using UnityEngine; using UnityEditor; using UnityEditor.SceneManagement;" + ExtraUsings + "\nusing Object = UnityEngine.Object; using Random = UnityEngine.Random;\n" +
                           string.Join("\n", usings) + "\npublic static class " + cls + " { public static " + (iter ? "IEnumerator" : "object") + " Run() {\n#line 1 \"run.cs\"\n" +
                           body + "\n#line default\n" + (iter ? "yield break;" : "return null;") + " } }";
                 var compile0 = EditorApplication.timeSinceStartup;
@@ -673,6 +675,17 @@ namespace FlexLab.Live.Hot
 
         // ── saved checks: a named check that passed, in FlexLabChecks/<name>.check (project root, for git): the mechanics' regression suite ──
         public const string ChecksDir = "FlexLabChecks";
+        // a named check outlives a Play restart (its script reload empties the list of kept checks): its latest code is kept beside the run logs
+        const string KeptDir = "Library/FlexLabLive/checks-kept";
+        static void KeepCheck(string name, NamedCheck c)
+        {
+            try
+            {
+                Directory.CreateDirectory(KeptDir);
+                File.WriteAllText(Path.Combine(KeptDir, Path.GetFileName(CheckFile(name))), $"// FlexLab check \"{name}\" — kept; fresh: {(c.Fresh ? "true" : "false")}\n" + c.Code.TrimEnd() + "\n");
+            }
+            catch { }
+        }
         static string CheckFile(string name) => Path.Combine(ChecksDir, string.Concat(name.Select(ch => Path.GetInvalidFileNameChars().Contains(ch) || ch == ' ' ? '-' : ch)) + ".check");
         static string SaveCheck(string name, NamedCheck c)
         {
@@ -720,12 +733,17 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
             var want = names?.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim()).ToList();
             var onDisk = SavedChecks();
             var list = want != null && want.Count > 0 ? want : saved ? onDisk : namedOrder.ToList();
+            // a Play restart forgets the checks kept by name: the saved ones stand in for them
+            if (list.Count == 0 && !saved && onDisk.Count > 0 && EditorApplication.isPlaying) { list = onDisk; saved = true; }
             if (list.Count == 0) return saved ? $"recheck: no saved checks ({ChecksDir}/ is empty: a named check that fully passes in Play is saved there)"
                                               : "recheck: no named checks in this Play yet (run with a name keeps one)" + (onDisk.Count > 0 ? $"; {onDisk.Count} saved: `saved:true` reruns them" : "");
             // a saved check not kept in this Play is taken from its file
             foreach (var n in list.Where(n => !named.ContainsKey(n)).ToList())
             {
-                var f = Directory.Exists(ChecksDir) ? Directory.GetFiles(ChecksDir, "*.check").FirstOrDefault(x => LoadCheck(x).name == n) : null;
+                // the newer of the saved one (its last full pass) and the kept one (its latest code, passing or not)
+                // (every saved one: the saved proof only — a later attempt that failed is not the mechanic's check)
+                var f = (saved ? new[] { ChecksDir } : new[] { ChecksDir, KeptDir }).Where(Directory.Exists).SelectMany(dir => Directory.GetFiles(dir, "*.check")).Where(x => LoadCheck(x).name == n)
+                    .OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
                 if (f == null) continue;
                 named[n] = LoadCheck(f).check; namedOrder.Add(n);
             }
@@ -811,7 +829,7 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
             if (running == null && runTcs == null) return false;
             why += StoodAt();
             running = null; waitToken = null; checkOn = false; HotFields.Counting = false;
-            try { global::Hot.ResetTime(); global::Hot.PutBack(); } catch { }   // a dropped check doesn't leave the game fast
+            try { global::Hot.FilmWait.AbortAll(); global::Hot.ResetTime(); global::Hot.PutBack(); } catch { }   // a dropped check doesn't leave the game fast or slow
             var tcs = runTcs; runTcs = null; tcs?.TrySetResult(why);
             return true;
         }
@@ -919,7 +937,7 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
             if (runWaitGame >= 0) { if (Time.time < runWaitGame && EditorApplication.isPlaying && EditorApplication.timeSinceStartup < runWaitUntil) return; runWaitGame = -1; runWaitUntil = 0; }   // done: its real-time cap must not hold up a later Until or Step
             else if (EditorApplication.timeSinceStartup < runWaitUntil) return;
             global::Hot.WaitFastOff(); fastSlowAt = -1; untilGame0 = -1; fastPending = false;   // the wait is over: what follows runs at 1x
-            if (EditorApplication.timeSinceStartup - runStarted > 120) { running = null; waitToken = null; WriteRun("ERROR", "check ran longer than 120 s — stopped it" + StoodAt()); return; }
+            if (EditorApplication.timeSinceStartup - runStarted > 120) { running = null; waitToken = null; try { global::Hot.FilmWait.AbortAll(); } catch { } WriteRun("ERROR", "check ran longer than 120 s — stopped it" + StoodAt()); return; }
             global::Hot.World.Frame();
             Application.logMessageReceived += RunLog; ConsoleWatch.InCheck = true;
             try
@@ -936,7 +954,7 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
                     return;
                 }
                 double wait = c is float f ? f : c is double d ? d : c is int i ? i : c is global::Hot.SecondsWait sec ? sec.Seconds : 0;
-                if (c is WaitForSeconds w) wait = (float)typeof(WaitForSeconds).GetField("m_Seconds", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(w);
+                if (c is WaitForSeconds w) wait = typeof(WaitForSeconds).GetField("m_Seconds", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(w) is float ws ? ws : 0;
                 bool gameTime = wait > 0 && EditorApplication.isPlaying && !EditorApplication.isPaused;
                 if (wait > 0) { waitWhat = $"a {wait:0.##} s wait"; global::Hot.Did($"wait {wait:0.##} s"); }
                 runWaitGame = gameTime ? Time.time + (float)wait : -1;

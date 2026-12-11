@@ -23,6 +23,7 @@ namespace FlexLab.Live
         {
             try
             {
+                LoadKept();
                 var sb = new StringBuilder("Project facts from the open editor (current, from the editor):\n");
                 var rp = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
                 bool inputSystem = AppDomain.CurrentDomain.GetAssemblies().Any(a => a.GetName().Name == "Unity.InputSystem");
@@ -68,9 +69,44 @@ namespace FlexLab.Live
                 sb.Append(Services(project, own.Select(g => files[g.Key]).Distinct().ToList()));
                 sb.Append(Map(project, own.Select(g => g.Key).ToList()));
                 Scene(sb, project);
+                SaveKept();
                 return sb.Append('\n').ToString();
             }
             catch (Exception e) { return "(project facts unavailable: " + e.Message + ")\n\n"; }
+        }
+
+        // The slow parts (who builds what, entry points, conventions, the game map, services) are kept with their keys beside the
+        // project, so the first request after a script reload or an editor start doesn't work them out again: in a large project
+        // that was 20 s of a frozen editor before the agent got the message. A key holds what its part was made from.
+        static readonly string KeptFile = System.IO.Path.Combine("Library", "FlexLabLive", "facts-kept.json");
+        static bool keptLoaded; static string keptWas;
+        static string[] KeptNow() => new[] { whoKey, whoText, entryKey, entryText, convKey, convText, mapKey, mapCmds, svcKey, svcText };
+        static void LoadKept()
+        {
+            if (keptLoaded) return; keptLoaded = true;
+            try
+            {
+                if (!System.IO.File.Exists(KeptFile)) return;
+                var a = Newtonsoft.Json.JsonConvert.DeserializeObject<string[]>(System.IO.File.ReadAllText(KeptFile));
+                if (a == null || a.Length != 11 || a[10] != KeptVersion) return;
+                whoKey = a[0]; whoText = a[1]; entryKey = a[2]; entryText = a[3]; convKey = a[4]; convText = a[5]; mapKey = a[6]; mapCmds = a[7]; svcKey = a[8]; svcText = a[9];
+                if (whoText == null) whoKey = null; if (entryText == null) entryKey = null; if (convText == null) convKey = null; if (mapCmds == null) mapKey = null; if (svcText == null) svcKey = null;
+                keptWas = string.Join("\u0001", KeptNow());
+            }
+            catch { }
+        }
+        // the package's own version: a new FlexLab may build these parts differently
+        static string KeptVersion => UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(ProjectFacts).Assembly)?.version ?? "";
+        static void SaveKept()
+        {
+            try
+            {
+                var now = KeptNow(); var sig = string.Join("\u0001", now);
+                if (sig == keptWas) return; keptWas = sig;
+                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(KeptFile));
+                System.IO.File.WriteAllText(KeptFile, Newtonsoft.Json.JsonConvert.SerializeObject(now.Append(KeptVersion).ToArray()));
+            }
+            catch { }
         }
 
         const int MaxRoots = 30, MaxSurfaces = 12;

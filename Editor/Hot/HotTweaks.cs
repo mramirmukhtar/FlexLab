@@ -85,8 +85,14 @@ namespace FlexLab.Live.Hot
             return n;
         }
 
+        /// What the person changed in the Inspector in Play since the last savepoint (object id, field): a savepoint restore leaves these.
+        internal static readonly HashSet<(int id, string field)> Touched = new();
         static UndoPropertyModification[] OnModified(UndoPropertyModification[] mods)
         {
+            if (EditorApplication.isPlaying)
+                foreach (var m in mods)
+                    if (m.currentValue?.target is Object to && to && m.currentValue.propertyPath is string pp)
+                        Touched.Add((to.GetInstanceID(), pp.Split('.')[0]));
             if (!EditorApplication.isPlaying || !Enabled) return mods;
             foreach (var m in mods)
             {
