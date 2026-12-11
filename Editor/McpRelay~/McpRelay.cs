@@ -27,6 +27,7 @@ static class McpRelay
     static int waitSeconds = 60;   // the longest a message waits for Unity to come back
     static int editorPid; static volatile bool editorGone; static bool front;
 
+    static string ownSession;   // a stdio relay: its agent's session id, sent to the front with each request
     class Waiting { public bool carried, hook; public long staleAt; public volatile bool lost, silent; }
     static readonly List<Waiting> waiting = new List<Waiting>();
 
@@ -35,6 +36,7 @@ static class McpRelay
         if (args.Length == 1 && args[0] == "--ping") { Console.Out.WriteLine("ok"); return 0; }   // FlexLab's start-up check
         if (args.Length == 4 && args[0] == "--front") return Front(int.Parse(args[1]), int.Parse(args[2]), int.Parse(args[3]));
         var u = new Uri(args[0]); host = u.Host; port = u.Port; bootPath = u.AbsolutePath + "/boot";
+        ownSession = Guid.NewGuid().ToString("N");   // this agent's own at the front, which every client reaches at the same address
         if (args.Length >= 2) cfg = args[1];
         new Thread(Watch) { IsBackground = true }.Start();
         stdout = Console.OpenStandardOutput();
@@ -101,7 +103,12 @@ static class McpRelay
             if (q.HttpMethod == "POST" && abs.StartsWith("/mcp/"))
             {
                 if (bootPath == null) bootPath = abs + "/boot";   // the editor's restarts are seen by its own boot id
-                var reply = Handle(body, path, out status);
+                // every outside client shares this address: a session id of its own (given at `initialize`, sent back by MCP clients
+                // with each request) keeps one client's "still running" run from being answered to another
+                var sid = q.Headers["Mcp-Session-Id"];
+                if (string.IsNullOrEmpty(sid) && System.Text.RegularExpressions.Regex.IsMatch(body, "\"method\"\\s*:\\s*\"initialize\""))
+                { sid = Guid.NewGuid().ToString("N"); c.Response.AddHeader("Mcp-Session-Id", sid); }
+                var reply = Handle(body, path, out status, string.IsNullOrEmpty(sid) ? path : path + "|" + sid);
                 Reply(c, status, reply ?? "");
                 return;
             }
@@ -638,7 +645,7 @@ static class McpRelay
             tcp.SendTimeout = 10000;
             if (!tcp.ConnectAsync(host, port).Wait(3000)) throw new IOException("connect timed out");   // a server going away can leave a connect hanging
             var b = utf8.GetBytes(body ?? "");
-            var head = utf8.GetBytes(method + " " + p + " HTTP/1.1\r\nHost: " + host + ":" + port + "\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: " + b.Length + "\r\nConnection: close\r\n\r\n");
+            var head = utf8.GetBytes(method + " " + p + " HTTP/1.1\r\nHost: " + host + ":" + port + "\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: " + b.Length + (ownSession != null ? "\r\nMcp-Session-Id: " + ownSession : "") + "\r\nConnection: close\r\n\r\n");
             var s = tcp.GetStream(); s.Write(head, 0, head.Length); s.Write(b, 0, b.Length); s.Flush();
             if (w != null) w.staleAt = 0;   // written: from here it waits for its answer
             var all = new MemoryStream(); var buf = new byte[16384]; int n;
@@ -718,7 +725,7 @@ static class McpRelay
     static readonly Dictionary<string, LateRun> lateRuns = new Dictionary<string, LateRun>();   // by the client's address (its chat)
 
     /// The answer to one message (null for a notification) and the status to give it.
-    static string Handle(string line, string path, out int status)
+    static string Handle(string line, string path, out int status, string who = null)
     {
         Dictionary<string, object> args = null; object id = null; string method = null, tool = null;
         try
@@ -733,19 +740,19 @@ static class McpRelay
         }
         catch { }
         if (method != "tools/call" || tool != "run" || id == null) return Pass(line, path, out status);
-        status = 200;
-        LateRun prev; lock (lateRuns) lateRuns.TryGetValue(path, out prev);
+        status = 200; var key = who ?? path;
+        LateRun prev; lock (lateRuns) lateRuns.TryGetValue(key, out prev);
         if (prev != null)
         {
             if (!prev.done.WaitOne(TimeSpan.FromSeconds(LateSeconds))) return StillRunning(id, prev.at);
-            lock (lateRuns) if (lateRuns.TryGetValue(path, out var x) && x == prev) lateRuns.Remove(path);
+            lock (lateRuns) if (lateRuns.TryGetValue(key, out var x) && x == prev) lateRuns.Remove(key);
             bool bare = args == null || !new[] { "code", "file", "patch", "play", "recheck", "tests", "stage", "names" }.Any(k => args.ContainsKey(k) && args[k] != null && !(args[k] is string s && s.Trim().Length == 0));
             return Outcome(prev, id, "the run of " + prev.at.ToString("HH:mm:ss") + " that answered \"still running\" finished — its outcome:" + (bare ? "" : " (this call was not run: send it again)"));
         }
         var run = new LateRun { at = DateTime.Now };
         new Thread(() => { try { int st; run.reply = Pass(line, path, out st); } catch (Exception e) { run.reply = Fail(id, method, "the run ended without an answer: " + e.Message); } run.done.Set(); }) { IsBackground = true }.Start();
         if (run.done.WaitOne(TimeSpan.FromSeconds(LateSeconds))) return run.reply;
-        lock (lateRuns) lateRuns[path] = run;
+        lock (lateRuns) lateRuns[key] = run;
         return StillRunning(id, run.at);
     }
 

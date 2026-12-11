@@ -941,6 +941,7 @@ namespace FlexLab.Live
                     (broken == null ? " Write nothing else about this list or this note." : "");
                 if (added != null) reason += (reason.Length > 0 ? "\n\n" : "") + "While you worked the person added: " + added + " — and your task list wasn't sent since. " +
                     "If it is new work, put it into mcp__flexlab__tasks and do it now; if it was a correction or an answer you already followed, write nothing about this and stop.";
+                if (reason.Length == 0) onMain.Enqueue(() => LiveAgent.StopPassed(session));   // FlexLab AI's request ends now, not at its answer
                 return (reason.Length == 0 ? new JObject() : new JObject { ["decision"] = "block", ["reason"] = reason }).ToString(Newtonsoft.Json.Formatting.None);
             }
             var files = WrittenFiles(ev);
@@ -1120,7 +1121,7 @@ namespace FlexLab.Live
         /// chats get in each request by themselves (context, pins) and what the window hands them (recorder, inbox).
         static JArray ToolsFor(bool external)
         {
-            var all = Tools();
+            var all = Tools(external);
             all.Add(Tool("dialog", AgentDialog.Description, AgentDialog.Props));
             all.Add(Tool("video", "An mp4 video of the Game view (with UI) — when the person wants to see or share how something moves, or a bug that a few " +
                 "screenshots don't show. `start` (seconds: up to 300, default 300), do the check (`run`, `input` replay) or let the person play, `stop` → the file " +
@@ -1142,12 +1143,22 @@ namespace FlexLab.Live
                     ["speed"] = new JObject { ["type"] = "number", ["description"] = "0.25–4, default 1" },
                     ["then"] = new JObject { ["type"] = "string", ["description"] = "C# lines run right after the replay ends, in the same check (e.g. return Hot.Find(\"Player\").transform.position;)" },
                 }));
+            // unused tools stay out of the list (their descriptions cost every request) but still answer if called: `input` until the
+            // person has recorded their play, `recorder` while Replay is off
+            if (!HasInputRecordings()) all.Remove(all.Last());
             try { foreach (var t in ProjectTools.List()) all.Add(t); }   // the project's own [FlexLabTool] methods, for every agent
             catch (Exception e) { FlexLog.LogWarning("[flexlab] project tools: " + e.Message); }
             if (!external) return all;
             foreach (var t in all.Where(t => (string)t["name"] is "tasks" or "chats" or "message" || (string)t["name"] == AgentPermission.Tool).ToList()) t.Remove();
-            foreach (var t in ExternalTools()) all.Add(t);
+            foreach (var t in ExternalTools()) if ((string)t["name"] != "recorder" || FlightRecorder.Enabled) all.Add(t);
             return all;
+        }
+
+        static bool HasInputRecordings()
+        {
+            // HotRecord.Dir: HotRecord lives in FlexLab.Live.Input, which this assembly does not reference
+            var dir = Path.Combine("Library", "FlexLabLive", "input");
+            try { return Directory.Exists(dir) && Directory.EnumerateFiles(dir, "*.json").Any(); } catch { return true; }
         }
 
         static JObject[] ExternalTools() => new[]
@@ -1163,10 +1174,9 @@ namespace FlexLab.Live
                 "now (\"this\", \"these\" in their words) with its components and values, or the prefab open in Prefab Mode; whether Unity is in Play, the " +
                 "scene, waiting Scene marks, parcels and a caught Replay clip. Call it at the start of each request the person makes about the game.",
                 new JObject()),
-            Tool("pins", "The marks the person placed in the Scene view (\"put it HERE\", \"a path like THIS\", \"fill THIS area\"): each with its number, kind " +
-                "(pin, path, area), its name if they gave one, world coordinates (a path or area: up to 12 points along it and its length) and the object it sits on. " +
-                "`action:\"clear\"` removes all, or one with `n`. Your own marks for the person (\"here\", \"this way\"): `action:\"add\"` puts a numbered violet " +
-                "mark (A1, A2…) with a caption in the Scene view and turns the view to it; the list shows them too.",
+            Tool("pins", "The person's marks in the Scene view (\"put it HERE\", \"a path like THIS\", \"fill THIS area\"): number, kind (pin, path, " +
+                "area), name, world points (a path or area: up to 12, and its length) and the object under it. `action:\"add\"`: your own numbered mark (A1, " +
+                "A2…) with a caption, the Scene view turned to it. `action:\"clear\"`: all, or one with `n`.",
                 new JObject
                 {
                     ["action"] = new JObject { ["type"] = "string", ["enum"] = new JArray("list", "add", "clear"), ["description"] = "list (default), add (your mark) or clear" },
@@ -1190,17 +1200,21 @@ namespace FlexLab.Live
                 new JObject { ["again"] = new JObject { ["type"] = "boolean", ["description"] = "the last parcel again, even if taken" } }),
         };
 
-        static JArray Tools() => new JArray
+        static JArray Tools(bool external)
+        {
+            var tools = new JArray
         {
             new JObject
             {
                 ["name"] = "run",
                 ["_meta"] = new JObject { ["anthropic/alwaysLoad"] = true },
-                ["description"] = "Run C# lines in the open Unity game (in Play) or editor, like `unity command flexlab run`: code just saved is applied first " +
-                    "(outside Play it waits for Unity to compile the saved scripts and says how it went; no separate wait needed); " +
-                    "`yield return` waits (seconds of game time, Hot.Until, Hot.Step; a wait of 5 s or more runs stepped by itself when that's safe); Hot.* helpers. Returns the result text and the screenshots the check took, as images. " +
-                    "Without code: `recheck:true` reruns the kept checks, `play:\"on\"|\"restart\"` enters or restarts Play (FlexLab leaves it by itself when your request ends in Claude Code or FlexLab AI; from another app leave it with `play:\"off\"` when you're done), nothing else gives the last code edit's outcome (OK / ERROR with the compile errors / RESTART) and whether the game is in Play. " +
-                    "Aim for 1–2 runs per task: read everything needed in one run, setup in Hot.Require rows (SETUP = fix the test), then Hot.Expect rows; a check with Hot.Expect in Play starts from the savepoint by itself (fresh:false to go on from the last run).",
+                // what it is for and what it returns; how to use it well is in the rules (AGENT.md) and `help`
+                ["description"] = "Run C# lines in the open Unity game (in Play) or editor: code just saved is applied first (outside Play it waits for " +
+                    "Unity to compile and says how it went). `yield return` waits (game seconds, Hot.Until, Hot.Step); Hot.* helpers. Returns the result " +
+                    "text and the check's screenshots as images. Without code: `recheck:true`, `play:\"on\"|\"off\"|\"restart\"`, or nothing — the last " +
+                    "code edit's outcome and whether the game is in Play. A check with Hot.Expect in Play starts from the savepoint (fresh:false goes on " +
+                    "from the last run)." + (external ? " Aim for 1–2 runs per task: read everything needed in one run, setup in Hot.Require rows (SETUP = " +
+                    "fix the test), then Hot.Expect rows." : ""),
                 ["inputSchema"] = new JObject
                 {
                     ["type"] = "object",
@@ -1208,19 +1222,20 @@ namespace FlexLab.Live
                     {
                         ["code"] = new JObject { ["type"] = "string", ["description"] = "C# lines, like a method body" },
                         ["file"] = new JObject { ["type"] = "string", ["description"] = "or a path to a file with these lines" },
-                        ["fresh"] = new JObject { ["type"] = "boolean", ["description"] = "put the scene back to the savepoint (Hot.Save) before running; the first fresh run takes the savepoint. Default: on for a check with Hot.Expect in Play, off otherwise" },
-                        ["name"] = new JObject { ["type"] = "string", ["description"] = "keep this check under a name, so `run {recheck:true}` can rerun it; once it fully passes in Play it is saved to FlexLabChecks/<name>.check for later Plays and teammates" },
+                        ["fresh"] = new JObject { ["type"] = "boolean", ["description"] = "start from the savepoint (default for a check with Hot.Expect in Play)" },
+                        ["name"] = new JObject { ["type"] = "string", ["description"] = "keep this check under a name for `recheck`; saved to FlexLabChecks once it fully passes in Play" },
                         ["done"] = new JObject { ["description"] = "FlexLab AI: the task (its text in `tasks`) this check proves, or a list of them — marked completed when all its rows pass, the next one goes in progress; no `tasks` call needed" },
-                        ["stage"] = new JObject { ["type"] = "string", ["description"] = "save `code` as a stage — a named state checks start from (`yield return Hot.Stage(\"name\");`): run fresh; saved when it ends OK with a Hot.Require that held. Its first // line describes the state" },
+                        ["stage"] = new JObject { ["type"] = "string", ["description"] = "save `code` as a named starting state for checks (`yield return Hot.Stage(\"name\");`); its first // line describes it" },
                         ["patch"] = new JObject { ["type"] = "array", ["items"] = new JObject { ["type"] = "object", ["properties"] = new JObject { ["old"] = new JObject { ["type"] = "string" }, ["new"] = new JObject { ["type"] = "string" } } },
-                            ["description"] = "instead of code: [{old, new}] exact text replacements applied to the last run's code (or to the check kept as `name`), then it runs — fix a small error without sending the whole check again; `old` must be found once" },
-                        ["play"] = new JObject { ["type"] = new JArray("boolean", "string"), ["description"] = "true (with code, outside Play): enter Play and run the check there; the game stays on (paused between checks) so the .cs edits you save next apply in it in about half a second; FlexLab leaves this Play when your request ends in Claude Code or FlexLab AI — no need to turn it off; from another app (Claude Desktop, Cursor) leave it with play:\"off\" when you're done (a Play no agent used for 10 minutes is left). " +
-                            "\"on\" | \"off\" | \"restart\" without code: enter, leave or restart Play; answers once the first frames have run (or the editor is back, scripts recompiled), with the console errors on the way; restart is a fresh start, the game's state is not kept. \"restart\" with code: restart, then run the check on the fresh game" },
+                            ["description"] = "instead of code: [{old, new}] exact replacements in the last run's code (or the check kept as `name`), then it runs; `old` must be found once" },
+                        ["play"] = new JObject { ["type"] = new JArray("boolean", "string"), ["description"] = "true (with code, outside Play): enter Play and run the check there; the game stays on, paused between checks, and saved .cs edits apply in it. " +
+                            "\"on\"|\"off\"|\"restart\" without code: enter, leave or restart Play (restart: a fresh game, its state not kept); \"restart\" with code " +
+                            "restarts, then runs the check. FlexLab leaves this Play when your request ends" + (external ? "; from an app without a turn end (Claude Desktop, Cursor) leave it with play:\"off\"" : "") },
                         ["recheck"] = new JObject { ["type"] = "boolean", ["description"] = "rerun the checks kept by name (all, or `names`) against the current code, each as it was run; one table of their Hot.Expect rows, marking rows that changed since the previous run" },
                         ["names"] = new JObject { ["type"] = "array", ["items"] = new JObject { ["type"] = "string" }, ["description"] = "with recheck: check names (kept in this Play or saved); all kept when left out" },
-                        ["saved"] = new JObject { ["type"] = "boolean", ["description"] = "with recheck: every saved check (FlexLabChecks/*.check — a named check that fully passed in Play is saved there): the mechanics' regression suite, in Play" },
+                        ["saved"] = new JObject { ["type"] = "boolean", ["description"] = "with recheck: every check saved in FlexLabChecks" },
                         ["confirm"] = new JObject { ["type"] = "boolean", ["description"] = "required for code that deletes or overwrites project data (assets, files, a new scene) — only when the person asked for it" },
-                        ["tests"] = new JObject { ["type"] = "string", ["enum"] = new JArray("editmode", "playmode"), ["description"] = "instead of code: run the project's Unity tests (Test Runner) and get passed/failed/skipped, each failure's message and first stack line; `filter`: a namespace, class or test (\"MyGame.Tests.InventoryTests\")" },
+                        ["tests"] = new JObject { ["type"] = "string", ["enum"] = new JArray("editmode", "playmode"), ["description"] = "instead of code: run the project's Unity tests; `filter`: a namespace, class or test" },
                         ["filter"] = new JObject { ["type"] = "string", ["description"] = "with tests: only tests whose full name starts with this" },
                         ["everywhere"] = new JObject { ["type"] = "boolean", ["description"] = "with code, in a FlexLab room: run the same lines for everyone (host and guests) and get each one's result by name — \"did the door open for the guest too?\"" },
                     },
@@ -1298,11 +1313,9 @@ namespace FlexLab.Live
             Tool("help", "FlexLab's rules on one topic, on demand (the core rules list the topics). Read a topic before the work it covers. " +
                 "Without `topic`: the list of topics.",
                 new JObject { ["topic"] = new JObject { ["type"] = "string", ["description"] = "one of: rules, " + AgentHelp.TopicNames() + " (several: comma-separated; this project's own tools too)" } }),
-            Tool("pausepoint", "A breakpoint that reads without editing (Play only): puts a probe before the statement at file:line — in memory, the file on disk " +
-                "is never changed — and answers when the game reaches it, with the parameters, locals assigned there, the fields of `this`, the watch values, " +
-                "the call path and the frame. The probe goes after `hits` hits (default 1) or `timeout` s of game time (default 20; then it says the line " +
-                "wasn't reached). A line without a statement (comment, brace) takes the next statement and says so. `run`: a check run meanwhile to drive the " +
-                "game there (hold a key). A .cs edit you save replaces the probed version. action list/clear: probes set and what they caught.",
+            Tool("pausepoint", "A breakpoint that reads without editing (Play only): a probe before the statement at file:line, in memory. Answers " +
+                "when the game reaches it with the parameters, locals, fields of `this`, the watch values, the call path and the frame; gone after `hits` " +
+                "hits or `timeout` s of game time. `run`: check lines run meanwhile to drive the game there. More: help `pausepoint`.",
                 new JObject
                 {
                     ["file"] = new JObject { ["type"] = "string", ["description"] = "a game script: its Assets/… path or file name" },
@@ -1318,6 +1331,11 @@ namespace FlexLab.Live
                     ["id"] = new JObject { ["type"] = "integer", ["description"] = "for list/clear: one pause point (#id)" },
                 }),
         };
+            var props = (JObject)tools[0]["inputSchema"]["properties"];
+            if (external) props.Remove("done");   // FlexLab AI's task list: outside agents have no `tasks`
+            if (!LiveSession.Active) props.Remove("everywhere");   // only in a FlexLab room
+            return tools;
+        }
 
         // tools that only read: Claude Code may call several of them at once (api + inspect + probe in one step)
         // the agent's last text in its transcript (Claude Code writes it before the Stop hook runs); null when unreadable

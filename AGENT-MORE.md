@@ -195,6 +195,9 @@ FlexLab AI gives one topic with the tool `mcp__flexlab__help {topic:"<name>"}`; 
 ## pausepoint — a bug only the person can reproduce by playing
 - `pausepoint {file, line, condition?, watch?, run?}` (Play): the locals, fields and call path at that line when the game reaches
   it, without editing the file — instead of adding Debug.Log.
+- The probe goes after `hits` hits (default 1) or `timeout` s of game time (default 20; then it says the line wasn't reached). A line
+  without a statement (comment, brace) takes the next statement and says so. A .cs edit you save replaces the probed version.
+  `action:"list"` / `"clear"`: the probes set and what they caught.
 - Never ask the person to copy logs. They are in Play (if not: ask them to press Play and write "go" — don't enter it yourself): arm
   `pausepoint` at the suspect line (`condition`, `watch`, `hits` up to 50, `timeout:600`) and wait — you answer when it's caught;
   `wait:false` + `action:"list"` if they want to chat meanwhile. Don't save that file while armed.

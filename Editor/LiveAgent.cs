@@ -183,6 +183,9 @@ namespace FlexLab.Live
             public long pidStart;   // the process's start time (UTC ticks): a pid alone may be another program's after a reboot
             public float startedAt, idleSince;
             public bool working, gotResult, answeredEarly;
+            // with hooks the request ends when FlexLab's Stop hook lets it, not at the answer: the hook may send it on (tasks left,
+            // the project broken), and "done", the files and the Play must not be given up before that
+            public bool hooks, endSeen, stopPassed;   // hooks: its process was started with FlexLab's hooks
             public bool clean;   // started without Unity's handles (0.6.81 on): Windows replaces one that isn't (see LoadRuns)
             public int helpers;   // background helpers still at work: the request isn't done until they are and the agent has put it together
             public float stopping;   // Stop asked it to interrupt (when): the process stays for the next request
@@ -1218,7 +1221,7 @@ namespace FlexLab.Live
             var run = RunOf(chat);
             if (run != null && Alive(run) && run.setup == setup)
             {   // its process is still there (the chat was used a moment ago): the request goes straight into it
-                run.working = true; run.gotResult = false; run.answeredEarly = false; run.lastRaw = null; run.now = "thinking"; run.stopping = 0; run.thinkTok = 0; run.outTok = run.msgTok = 0; run.partial = null;
+                run.working = true; run.gotResult = false; run.answeredEarly = false; run.endSeen = run.stopPassed = false; run.lastRaw = null; run.now = "thinking"; run.stopping = 0; run.thinkTok = 0; run.outTok = run.msgTok = 0; run.partial = null;
                 run.startedAt = (float)EditorApplication.timeSinceStartup; SaveRuns();
                 if (!SendAsk(run, text, files, chat, raw)) { run.working = false; run.now = null; SaveRuns(); throw new IOException("couldn't write the message where Claude Code reads it"); }
                 NotePrep(prep, tCheck);
@@ -1266,6 +1269,7 @@ namespace FlexLab.Live
             // commits are the person's: no "Co-Authored-By: Claude" or "Generated with Claude" lines
             var settings = new JObject { ["includeCoAuthoredBy"] = false, ["attribution"] = new JObject { ["commit"] = "", ["pr"] = "" } };
             // two chats at once never change one file: before each edit Claude Code asks this editor (a hook) whether another chat holds it
+            run.hooks = AgentMcp.HookCommand() != null;
             if (AgentMcp.HookCommand() is string hook)
                 settings["hooks"] = new JObject { ["PreToolUse"] = new JArray { new JObject { ["matcher"] = "Edit|Write|NotebookEdit|Bash",
                     ["hooks"] = new JArray { new JObject { ["type"] = "command", ["command"] = hook } } } },
@@ -1970,6 +1974,7 @@ foreach ($p in $all) {
                     {   // it goes on after its answer (a message that came in at the end): working again
                         run.working = true; run.startedAt = (float)EditorApplication.timeSinceStartup;
                     }
+                    if (run.endSeen) run.endSeen = run.stopPassed = false;   // it goes on after an answer the Stop hook sent back
                     run.thinkTok = 0;
                     if (chat != null && ev["message"]?["usage"] is JObject u)
                     {
@@ -2011,12 +2016,10 @@ foreach ($p in $all) {
                         var answer = string.Join("\n", (ev["message"]?["content"] as JArray ?? new JArray()).Where(b => (string)b["type"] == "text").Select(b => (string)b["text"])).Trim();
                         if (answer.Length > 0) { Add(chat, Kind.Ai, answer); run.answeredEarly = true; }
                         if (run.helpers == 0 && run.stopping == 0)
-                        {   // the request is done: no need to wait 2–3 s for the result line (its numbers are read when it comes)
-                            run.gotResult = true;
-                            var took = EditorApplication.timeSinceStartup - run.startedAt;
-                            if (took > 0) Add(chat, Kind.Done, took < 60 ? $"{took:0} s" : $"{(int)took / 60} min {(int)took % 60} s");
-                            FinishTurn(run, null, read: false);
-                            return;
+                        {   // the request is done: no need to wait 2–3 s for the result line (its numbers are read when it comes) —
+                            // with hooks, once FlexLab's Stop hook has let it end (StopPassed), which may come before or after this line
+                            run.endSeen = true;
+                            if (!run.hooks || run.stopPassed) { EndAtAnswer(run, chat); return; }
                         }
                     }
                     Changed?.Invoke();
@@ -2079,6 +2082,27 @@ foreach ($p in $all) {
                     FinishTurn(run, null, read: false);   // this request is done; the process waits for the next one
                     break;
             }
+        }
+
+        static void EndAtAnswer(Run run, Chat chat)
+        {
+            run.gotResult = true;
+            var took = EditorApplication.timeSinceStartup - run.startedAt;
+            if (took > 0) Add(chat, Kind.Done, took < 60 ? $"{took:0} s" : $"{(int)took / 60} min {(int)took % 60} s");
+            FinishTurn(run, null, read: false);
+        }
+
+        /// FlexLab's Stop hook let the agent of `session` end its turn (main thread): the request ends now if its answer has come,
+        /// else at the answer. A hook that sends it on doesn't come here; with no hook at all the result line ends it as before.
+        internal static void StopPassed(string session)
+        {
+            if (string.IsNullOrEmpty(session)) return;
+            var chat = All.Values.FirstOrDefault(x => x.session == session && Runs.ContainsKey(x.id));
+            var run = RunOf(chat);
+            if (run == null || !run.working) return;
+            run.stopPassed = true;
+            if (run.endSeen && run.helpers == 0 && run.stopping == 0) EndAtAnswer(run, chat);
+            SaveRuns(); Changed?.Invoke();
         }
 
         /// The result's text is the last thing the agent wrote, already shown in place as it came.
