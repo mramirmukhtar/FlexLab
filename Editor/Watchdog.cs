@@ -64,6 +64,9 @@ while kill -0 $PID 2>/dev/null; do
   ans=$(osascript -e 'display dialog ""Unity looks stuck in a script reload for '$((age/60))' min. Restart it? (Your scenes are kept.)"" with title ""FlexLab"" buttons {""Wait"", ""Restart""} default button ""Restart"" giving up after 60' 2>/dev/null)
   case ""$ans"" in *Wait*) idle=0; touch ""$MARK""; echo ""$(date '+%F %T') the person chose to wait"" >> ""$LOG""; continue;; esac
   [ -f ""$MARK"" ] || { idle=0; continue; }   # the reload finished meanwhile
+  # FlexLab's tools front restarts this frozen Unity itself (McpRelay~: Reopen), or it already ended: never a second Unity
+  [ -f ""$D/restarting"" ] && exit 0
+  kill -0 $PID 2>/dev/null || exit 0
   echo ""$(date '+%F %T') Unity $PID hung in a script reload for ${age} s (processor ${cpu}%): opening the project again"" >> ""$LOG""
   kill -9 $PID; sleep 2
   if [ -d ""$PROJ/Temp/__Backupscenes"" ]; then mkdir -p ""$D/scene-backups""; mv ""$PROJ/Temp/__Backupscenes"" ""$D/scene-backups/$(date +%Y%m%d-%H%M%S)""; fi

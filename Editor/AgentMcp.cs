@@ -113,8 +113,9 @@ namespace FlexLab.Live
             EditorApplication.quitting += Stop;
             AssemblyReloadEvents.beforeAssemblyReload += () => { watch?.Dispose(); watch = null; };
             watch = new System.Threading.Timer(Watch, null, 1000, 1000);
-            // always on in the editor (the person's own Claude Code may use it); after a script reload the same address comes back
-            if (!Application.isBatchMode || SessionState.GetInt(PortKey, 0) > 0) Start();
+            // always on in the editor (the person's own Claude Code may use it); after a script reload the same address comes back;
+            // in a batchmode editor FlexLab's tools front reopened after a freeze too: the agents waiting there go on with it
+            if (!Application.isBatchMode || SessionState.GetInt(PortKey, 0) > 0 || File.Exists(Path.Combine("Library", "FlexLabLive", "restarting"))) Start();
         }
 
         /// The "flexlab" entry for --mcp-config, or null when the server can't start.
@@ -269,8 +270,9 @@ namespace FlexLab.Live
                 // a `run` had begun, no dialog was read and Unity isn't compiling, reloading or importing: its own code is the likely cause
                 if (why == null && silent >= MainStopSeconds && UnityPhase.Phase == null && open.Values.Any(o => o.started && o.name == "run"))
                     why = $"Unity's main thread stopped while a `run` was under way and hasn't run for {silent:0} s: that code itself most likely hangs " +
-                          "(a native call, a blocking wait, an endless loop). It can't be stopped from here — Unity stays frozen until the person ends it and opens it again. " +
-                          "Tell them so; don't send that code again.";
+                          "(a native call, a blocking wait, an endless loop). It can't be stopped from inside Unity. If Unity stays frozen, FlexLab force-quits it and " +
+                          "opens the project again by itself in a few minutes (macOS); run {play:\"restart-editor\"} does it now. Scene edits not saved are lost then. " +
+                          "Don't send that code again.";
                 if (why == null && silent >= MainStopSeconds)
                     why = $"{UnityPhase.Describe()} — a dialog{(AgentDialog.Supported ? " FlexLab can't read" : "")}, a long import or a step that hangs. Ask the person to look at the Unity window.";
                 if (why == null) return;
@@ -1211,7 +1213,7 @@ namespace FlexLab.Live
                 // what it is for and what it returns; how to use it well is in the rules (AGENT.md) and `help`
                 ["description"] = "Run C# lines in the open Unity game (in Play) or editor: code just saved is applied first (outside Play it waits for " +
                     "Unity to compile and says how it went). `yield return` waits (game seconds, Hot.Until, Hot.Step); Hot.* helpers. Returns the result " +
-                    "text and the check's screenshots as images. Without code: `recheck:true`, `play:\"on\"|\"off\"|\"restart\"`, or nothing — the last " +
+                    "text and the check's screenshots as images. Without code: `recheck:true`, `play:\"on\"|\"off\"|\"restart\"|\"restart-editor\"`, or nothing — the last " +
                     "code edit's outcome and whether the game is in Play. A check with Hot.Expect in Play starts from the savepoint (fresh:false goes on " +
                     "from the last run)." + (external ? " Aim for 1–2 runs per task: read everything needed in one run, setup in Hot.Require rows (SETUP = " +
                     "fix the test), then Hot.Expect rows." : ""),
@@ -1230,7 +1232,8 @@ namespace FlexLab.Live
                             ["description"] = "instead of code: [{old, new}] exact replacements in the last run's code (or the check kept as `name`), then it runs; `old` must be found once" },
                         ["play"] = new JObject { ["type"] = new JArray("boolean", "string"), ["description"] = "true (with code, outside Play): enter Play and run the check there; the game stays on, paused between checks, and saved .cs edits apply in it. " +
                             "\"on\"|\"off\"|\"restart\" without code: enter, leave or restart Play (restart: a fresh game, its state not kept); \"restart\" with code " +
-                            "restarts, then runs the check. FlexLab leaves this Play when your request ends" + (external ? "; from an app without a turn end (Claude Desktop, Cursor) leave it with play:\"off\"" : "") },
+                            "restarts, then runs the check. FlexLab leaves this Play when your request ends" + (external ? "; from an app without a turn end (Claude Desktop, Cursor) leave it with play:\"off\"" : "") +
+                            ". \"restart-editor\": Unity is frozen (calls get no answer, its main thread stuck): FlexLab force-quits this project's Unity and opens it again — only when it really is frozen; unsaved scene edits are lost" },
                         ["recheck"] = new JObject { ["type"] = "boolean", ["description"] = "rerun the checks kept by name (all, or `names`) against the current code, each as it was run; one table of their Hot.Expect rows, marking rows that changed since the previous run" },
                         ["names"] = new JObject { ["type"] = "array", ["items"] = new JObject { ["type"] = "string" }, ["description"] = "with recheck: check names (kept in this Play or saved); all kept when left out" },
                         ["saved"] = new JObject { ["type"] = "boolean", ["description"] = "with recheck: every check saved in FlexLabChecks" },
@@ -1450,8 +1453,12 @@ namespace FlexLab.Live
             string playState = playArg == null || playArg.Type == JTokenType.Null ? null
                 : playArg.Type == JTokenType.Boolean ? ((bool)playArg ? "on" : null) : ((string)playArg).Trim().ToLowerInvariant();
             if (playState == "true" || playState == "false" || playState == "") playState = playState == "true" ? "on" : null;
+            // reaches Unity only when no tools front runs here (the front does it, outside Unity): an editor that answers isn't frozen
+            if (playState == "restart-editor")
+                return Text("Unity answers, so it isn't frozen and wasn't restarted. play:\"restart-editor\" is for a Unity that gives no answer at all " +
+                    "(FlexLab's tools front does it from outside Unity); a call that hangs waits for something in Unity: " + UnityPhase.Describe() + ".", true);
             if (playState != null && playState != "on" && playState != "off" && playState != "restart")
-                return Text($"play: \"{playArg}\" — use true, \"on\", \"off\" or \"restart\"", true);
+                return Text($"play: \"{playArg}\" — use true, \"on\", \"off\", \"restart\" or \"restart-editor\"", true);
             if (string.IsNullOrWhiteSpace(code))
             {
                 if (playState != null)

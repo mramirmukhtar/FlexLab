@@ -14,7 +14,8 @@ using System.Web.Script.Serialization;
 /// - `--front <port> <inner port> <editor pid>`: holds the project's tools address (the port every agent knows) for as long as the
 ///   editor runs, and passes each request on to the editor's server behind it. A request that can't get through while Unity reloads
 ///   waits and goes when the server is back, so any agent on the plain address (an open Claude Code chat, Cursor, Codex…) never
-///   sees a reload. Ends with the editor.
+///   sees a reload. Ends with the editor — unless it is restarting a frozen editor itself: then it holds the address until the new
+///   editor takes it over (Frozen editor, below).
 /// - `<address> [<mcp.json>]`: a stdio MCP server for one agent process (Claude Desktop, FlexLab AI's chats) doing the same, for
 ///   agents that only start programs. With the project's Library/FlexLabLive/mcp.json it follows FlexLab's port when that moves
 ///   (another program took it while Unity restarted): the agent's config keeps the old address, the relay reads the new one.
@@ -25,7 +26,7 @@ static class McpRelay
     static Stream stdout;
     static readonly UTF8Encoding utf8 = new UTF8Encoding(false);
     static int waitSeconds = 60;   // the longest a message waits for Unity to come back
-    static int editorPid; static volatile bool editorGone; static bool front;
+    static volatile int editorPid; static volatile bool editorGone; static bool front;
 
     static string ownSession;   // a stdio relay: its agent's session id, sent to the front with each request
     class Waiting { public bool carried, hook; public long staleAt; public volatile bool lost, silent; }
@@ -35,6 +36,14 @@ static class McpRelay
     {
         if (args.Length == 1 && args[0] == "--ping") { Console.Out.WriteLine("ok"); return 0; }   // FlexLab's start-up check
         if (args.Length == 4 && args[0] == "--front") return Front(int.Parse(args[1]), int.Parse(args[2]), int.Parse(args[3]));
+        // a look only, from the project's folder: would this editor count as frozen? (the restart's own test, a person's question)
+        if (args.Length >= 2 && args[0] == "--frozen")
+        {
+            editorPid = int.Parse(args[1]);
+            var c = Frozen(args.Length > 2 ? int.Parse(args[2]) : AskedWatchSeconds, strict: args.Length > 3 && args[3] == "strict");
+            Console.Out.WriteLine((c.frozen ? "frozen: " : "not frozen: ") + c.why);
+            return c.frozen ? 0 : 1;
+        }
         var u = new Uri(args[0]); host = u.Host; port = u.Port; bootPath = u.AbsolutePath + "/boot";
         ownSession = Guid.NewGuid().ToString("N");   // this agent's own at the front, which every client reaches at the same address
         if (args.Length >= 2) cfg = args[1];
@@ -70,12 +79,14 @@ static class McpRelay
         }
         new Thread(() =>
         {
-            while (Alive(editorPid)) Thread.Sleep(500);
+            // a restart of a frozen editor: the new one takes this front over; one that wasn't reopened (no memory) is waited for a while
+            while (Alive(editorPid) || restarting || DateTime.UtcNow < holdUntil) Thread.Sleep(500);
             editorGone = true;   // waiting requests end with "Unity was closed"
             Thread.Sleep(1500);
             Environment.Exit(0);
         }) { IsBackground = true }.Start();
         new Thread(Watch) { IsBackground = true }.Start();
+        new Thread(Guard) { IsBackground = true }.Start();
         for (;;)
         {
             HttpListenerContext c;
@@ -96,6 +107,7 @@ static class McpRelay
             if (!string.IsNullOrEmpty(q.Headers["Origin"])) { Reply(c, 403, ""); return; }
             var path = q.RawUrl; var abs = q.Url.AbsolutePath;
             if (q.HttpMethod == "GET" && abs == "/flexlab-front") { Reply(c, 200, "flexlab-front " + editorPid); return; }   // the editor's check
+            if (q.HttpMethod == "GET" && abs.StartsWith("/flexlab-front/adopt/")) { Reply(c, 200, Adopt(abs)); return; }   // a reopened editor takes this front over
             // a stdio relay behind this front sees no restarts: the front itself never goes away during a reload
             if (q.HttpMethod == "GET" && abs.EndsWith("/boot")) { Reply(c, 200, frontBoot); return; }
             string body; using (var r = new StreamReader(q.InputStream, utf8)) body = r.ReadToEnd();
@@ -739,7 +751,10 @@ static class McpRelay
             }
         }
         catch { }
-        if (method != "tools/call" || tool != "run" || id == null) return Pass(line, path, out status);
+        if (method == "tools/call" && id != null) Interlocked.Exchange(ref lastCallAt, DateTime.UtcNow.Ticks);
+        // run {play:"restart-editor"}: done here, outside Unity — the Unity it is for may be frozen
+        bool restartAsked = front && tool == "run" && args != null && args.TryGetValue("play", out var pv) && pv is string ps && ps.Trim().ToLowerInvariant() == "restart-editor";
+        if (method != "tools/call" || tool != "run" || id == null) return Told(who ?? path, method, Pass(line, path, out status));
         status = 200; var key = who ?? path;
         LateRun prev; lock (lateRuns) lateRuns.TryGetValue(key, out prev);
         if (prev != null)
@@ -747,21 +762,35 @@ static class McpRelay
             if (!prev.done.WaitOne(TimeSpan.FromSeconds(LateSeconds))) return StillRunning(id, prev.at);
             lock (lateRuns) if (lateRuns.TryGetValue(key, out var x) && x == prev) lateRuns.Remove(key);
             bool bare = args == null || !new[] { "code", "file", "patch", "play", "recheck", "tests", "stage", "names" }.Any(k => args.ContainsKey(k) && args[k] != null && !(args[k] is string s && s.Trim().Length == 0));
-            return Outcome(prev, id, "the run of " + prev.at.ToString("HH:mm:ss") + " that answered \"still running\" finished — its outcome:" + (bare ? "" : " (this call was not run: send it again)"));
+            return Told(key, method, Outcome(prev, id, "the run of " + prev.at.ToString("HH:mm:ss") + " that answered \"still running\" finished — its outcome:" + (bare ? "" : " (this call was not run: send it again)")));
         }
         var run = new LateRun { at = DateTime.Now };
-        new Thread(() => { try { int st; run.reply = Pass(line, path, out st); } catch (Exception e) { run.reply = Fail(id, method, "the run ended without an answer: " + e.Message); } run.done.Set(); }) { IsBackground = true }.Start();
-        if (run.done.WaitOne(TimeSpan.FromSeconds(LateSeconds))) return run.reply;
+        new Thread(() =>
+        {
+            try { int st; run.reply = restartAsked ? Result(id, RestartAsked(), false) : Pass(line, path, out st); }
+            catch (Exception e) { run.reply = Fail(id, method, "the run ended without an answer: " + e.Message); }
+            if (restartAsked) lock (told) told.Add(key);   // its own answer tells it
+            run.done.Set();
+        }) { IsBackground = true }.Start();
+        if (run.done.WaitOne(TimeSpan.FromSeconds(LateSeconds))) return Told(key, method, run.reply);
         lock (lateRuns) lateRuns[key] = run;
         return StillRunning(id, run.at);
     }
 
     static string StillRunning(object id, DateTime at)
     {
+        var text = restarting
+            ? "Still going after " + (DateTime.Now - at).TotalSeconds.ToString("0") + " s: FlexLab is restarting this project's frozen Unity (" + restartNote +
+              "). Call run {} (no arguments) for the outcome: it waits up to " + LateSeconds + " s more."
+            : "Still running after " + (DateTime.Now - at).TotalSeconds.ToString("0") + " s" + Why() + " — the run goes on in Unity. Call run {} (no arguments) " +
+              "for its outcome: it waits up to " + LateSeconds + " s more. Meanwhile read or edit files; any other run waits for this one.";
+        return Result(id, text, false);
+    }
+
+    static string Result(object id, string text, bool error)
+    {
         var js = new JavaScriptSerializer();
-        var text = "Still running after " + (DateTime.Now - at).TotalSeconds.ToString("0") + " s" + Why() + " — the run goes on in Unity. Call run {} (no arguments) " +
-                   "for its outcome: it waits up to " + LateSeconds + " s more. Meanwhile read or edit files; any other run waits for this one.";
-        return "{\"jsonrpc\":\"2.0\",\"id\":" + js.Serialize(id) + ",\"result\":{\"content\":[{\"type\":\"text\",\"text\":" + js.Serialize(text) + "}],\"isError\":false}}";
+        return "{\"jsonrpc\":\"2.0\",\"id\":" + js.Serialize(id) + ",\"result\":{\"content\":[{\"type\":\"text\",\"text\":" + js.Serialize(text) + "}],\"isError\":" + (error ? "true" : "false") + "}}";
     }
 
     /// A late run's answer under this call's id, with a line on top saying which run it is.
@@ -772,15 +801,35 @@ static class McpRelay
             var js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
             var m = js.Deserialize<Dictionary<string, object>>(run.reply);
             m["id"] = id;
-            if (m.TryGetValue("result", out var r) && r is Dictionary<string, object> res && res.TryGetValue("content", out var c) && c is System.Collections.IEnumerable items)
-            {
-                var list = items.Cast<object>().ToList();
-                list.Insert(0, new Dictionary<string, object> { ["type"] = "text", ["text"] = note });
-                res["content"] = list;
-            }
-            return js.Serialize(m);
+            return Prepend(js.Serialize(m), note) ?? Fail(id, "tools/call", note + " no answer came back from Unity (it may have taken effect: look before running it again).");
         }
         catch { return Fail(id, "tools/call", note + " no answer came back from Unity (it may have taken effect: look before running it again)."); }
+    }
+
+    /// A tool's answer with a text line put on top; null when it isn't a tool answer.
+    static string Prepend(string reply, string note)
+    {
+        try
+        {
+            var js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+            var m = js.Deserialize<Dictionary<string, object>>(reply);
+            if (!(m.TryGetValue("result", out var r) && r is Dictionary<string, object> res && res.TryGetValue("content", out var c) && c is System.Collections.IEnumerable items)) return null;
+            var list = items.Cast<object>().ToList();
+            list.Insert(0, new Dictionary<string, object> { ["type"] = "text", ["text"] = note });
+            res["content"] = list;
+            return js.Serialize(m);
+        }
+        catch { return null; }
+    }
+
+    /// After FlexLab restarted a frozen Unity, each client's first tool answer says so once (its own call may have ended before).
+    static readonly HashSet<string> told = new HashSet<string>();
+    static string Told(string who, string method, string reply)
+    {
+        var last = lastRestart;
+        if (last == null || method != "tools/call" || reply == null || DateTime.UtcNow - lastRestartAt > TimeSpan.FromMinutes(30)) return reply;
+        lock (told) if (!told.Add(who)) return reply;
+        return Prepend(reply, "FlexLab notice (" + lastRestartAt.ToLocalTime().ToString("HH:mm") + "): " + last) ?? reply;
     }
 
     /// One message passed on to Unity, waiting over its script reloads as each kind of call should.
@@ -825,7 +874,13 @@ static class McpRelay
             catch (Exception e)
             {
                 if (editorGone) return Fail(id, method, "Unity was closed while this call was running. Open the project in Unity; look before calling it again.");
-                if (w.silent) return Fail(id, method, "Unity hasn't answered at all for 2 minutes" + Why() + ", so this call was ended. Check that Unity isn't stuck; the call may have taken effect: look before calling it again.");
+                if (closedNote != null && !restarting && !Alive(editorPid)) return Fail(id, method, closedNote);
+                // a frozen Unity force-quit under this call: its answer is gone with it
+                if ((restarting || DateTime.UtcNow - lastRestartAt < TimeSpan.FromMinutes(2)) && w.staleAt != -1 && method == "tools/call")
+                    return Fail(id, method, "Unity froze while this call was running, and FlexLab " + (restarting ? "is restarting it (" + restartNote + ")" : "restarted it") +
+                        ". Its answer was lost; it may have taken effect in part, and scene edits not saved before the freeze are lost. Call run {} to wait for Unity, then look before calling it again.");
+                if (w.silent) return Fail(id, method, "Unity hasn't answered at all for 2 minutes" + Why() + ", so this call was ended. The call may have taken effect: look before calling it again. " +
+                    (Mac ? "If Unity is frozen (its main thread stuck, no processor use) FlexLab force-quits and reopens it by itself in a few minutes; run {play:\"restart-editor\"} does it now." : "Check that Unity isn't stuck."));
                 if (w.lost) return Fail(id, method, "Unity reloaded scripts and this call's answer was lost. It may have taken effect: look before calling it again.");
                 // written and then cut: it may have begun — not sent twice; not even connected: Unity is reloading, wait and send
                 if (w.staleAt != -1 && method == "tools/call") return Fail(id, method, "Unity reloaded scripts while this call was running, so its answer was lost. It may have taken effect: look before calling it again.");
@@ -857,7 +912,322 @@ static class McpRelay
         }
     }
 
-    static string Why() { var p = front ? Phase() : null; return p == null ? "" : " (" + p + ")"; }
+    // ---- a frozen editor (macOS): found from here, force-quit and the project opened again ----
+    // Unity's main thread can deadlock for good (2026-12-11: ProfilerRecorder → MemoryManager::Allocate → __psynch_mutexwait at 0%
+    // processor): every call then waits and nothing inside Unity can help. The front runs outside it and looks for itself:
+    // - Unity's main thread touches Library/FlexLabLive/main-beat every second (UnityPhase): silent = it doesn't run;
+    // - Unity with its own helper processes (import workers, compilers) uses almost no processor for the whole watch = nothing is
+    //   being worked on: not a compile, a script reload or an import, however long those take;
+    // - `sample` shows its main thread waiting on a lock in every sample — not in a dialog (a person's answer), no debugger attached.
+    // Then only this editor is killed (its pid, its -projectPath; its own import workers too), and with enough free memory the project
+    // opens in the same Unity. The new editor takes this front over (McpRelay.cs: Adopt), so every agent keeps its address and the
+    // calls waiting here go on with it. Automatic when a call came in the last 10 min and the main thread stayed silent
+    // AutoSilentSeconds (a dialog asks the person first; nobody there for a minute: restart); now with run {play:"restart-editor"}.
+    const int AutoSilentSeconds = 90, AutoWatchSeconds = 20, AskedWatchSeconds = 10, AskSeconds = 60, ReopenMinutes = 10;
+    const double MinFreeGb = 3, MinDiskGb = 1, IdleCpuPercent = 5;
+    static volatile bool restarting;
+    static volatile string restartNote;            // what the restart does now ("opening the project — 40 s")
+    static volatile string lastRestart;            // the outcome of the last one, told once to each client
+    static DateTime lastRestartAt = DateTime.MinValue, noAutoUntil = DateTime.MinValue, holdUntil = DateTime.MinValue;
+    static volatile string closedNote;            // the frozen editor was ended and not reopened: calls get this at once
+    static long lastCallAt;
+    static volatile int adoptedPid;
+    static readonly object restartLock = new object();
+    static ManualResetEvent restartDone; static string restartResult;
+
+    static bool Mac => !Win && File.Exists("/usr/bin/sample");
+    static string ProjectDir => Environment.CurrentDirectory;   // the front runs in the project's folder (started by its editor)
+    static string LiveDir => Path.Combine(ProjectDir, "Library", "FlexLabLive");
+    static string BeatFile => Path.Combine(LiveDir, "main-beat");
+    static string RestartMark => Path.Combine(LiveDir, "restarting");   // the editor's own watchdog (Watchdog.cs) keeps out meanwhile
+
+    static void Log(string s) { try { File.AppendAllText(Path.Combine(LiveDir, "restart.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss ") + s + "\n"); } catch { } }
+
+    /// Seconds since Unity's main thread last ran; 0 when not known (an editor without the beat yet).
+    static double BeatAge() { try { var f = BeatFile; return File.Exists(f) ? Math.Max(0, (DateTime.UtcNow - File.GetLastWriteTimeUtc(f)).TotalSeconds) : 0; } catch { return 0; } }
+    static long BeatStamp() { try { return File.GetLastWriteTimeUtc(BeatFile).Ticks; } catch { return 0; } }
+
+    static void Guard()
+    {
+        for (;;)
+        {
+            Thread.Sleep(5000);
+            try
+            {
+                if (restarting || editorGone || !Mac || DateTime.UtcNow < noAutoUntil) continue;
+                bool used; lock (waiting) used = waiting.Count > 0;
+                used |= DateTime.UtcNow.Ticks - Interlocked.Read(ref lastCallAt) < TimeSpan.TicksPerMinute * 10;
+                if (!used || BeatAge() < AutoSilentSeconds) continue;
+                var c = Frozen(AutoWatchSeconds, strict: true);
+                if (!c.frozen) { Log("Unity's main thread silent " + c.silent.ToString("0") + " s, not restarted: " + c.why); noAutoUntil = DateTime.UtcNow.AddMinutes(c.dialog || c.debugger ? 10 : 1); continue; }
+                // someone at the computer decides (a debugger they forgot, a reason of their own); nobody there for a minute: restart
+                // (a self-test's editor, FLEXLAB_RESTART_NO_ASK=1: no dialog on the person's screen)
+                if (Environment.GetEnvironmentVariable("FLEXLAB_RESTART_NO_ASK") == "1") { Log("not asked (FLEXLAB_RESTART_NO_ASK)"); if (BeatStamp() == c.beat) RestartEditor(c); continue; }
+                // the script from a file: an -e argument would go through Mono's own argument splitting
+                var ask = Path.Combine(LiveDir, "ask-restart.applescript");
+                File.WriteAllText(ask, "display dialog \"Unity (" + Path.GetFileName(ProjectDir) + ") is frozen: " + c.why.Replace("\"", "'").Replace("\\", "/") +
+                    ".\n\nFlexLab will force-quit it and open the project again. Scene edits not saved are lost.\" with title \"FlexLab\" buttons {\"Wait\", \"Restart\"} default button \"Restart\" giving up after " + AskSeconds + "\n");
+                var ans = RunOut("/usr/bin/osascript", Q(ask), (AskSeconds + 15) * 1000).Trim();
+                Log("asked the person: " + (ans.Length > 0 ? ans : "no dialog could be shown"));
+                if (ans.Contains("Wait")) { noAutoUntil = DateTime.UtcNow.AddMinutes(10); continue; }
+                if (BeatStamp() != c.beat) { Log("Unity came back while asking: not restarted"); continue; }
+                RestartEditor(c);
+            }
+            catch (Exception e) { Log("guard: " + e.Message); }
+        }
+    }
+
+    /// run {play:"restart-editor"}: an agent asks — restarted when Unity is frozen, else why not.
+    static string RestartAsked()
+    {
+        if (!Mac) return "FlexLab restarts a frozen Unity only on macOS so far. Ask the person to end Unity and open the project again.";
+        if (restarting) return RestartEditor(null);   // one already runs: its outcome
+        var age = BeatAge();
+        if (age < 3) return "Unity isn't frozen: its editor ran " + age.ToString("0.#") + " s ago, so it wasn't restarted. If a call hangs, it waits for something in Unity (" + (Phase() ?? "a dialog, a long step") + ").";
+        var c = Frozen(AskedWatchSeconds, strict: false);
+        if (!c.frozen) return "Unity wasn't restarted: " + c.why + "." + (c.dialog ? " Read it with dialog {}; press a button only when you know the person's answer, else ask them." : "");
+        Log("restart asked by an agent");
+        return RestartEditor(c);
+    }
+
+    class Check { public bool frozen, dialog, debugger; public string why, stack; public double cpu, silent; public long beat; }
+
+    /// Is this editor frozen: watched for `seconds`, then its main thread sampled. strict: only a lock wait counts (automatic restarts).
+    static Check Frozen(int seconds, bool strict)
+    {
+        var c = new Check(); int pid = editorPid;
+        if (!Alive(pid)) { c.why = "Unity isn't running"; return c; }
+        c.beat = BeatStamp(); double cpu0 = CpuSeconds(pid); var t0 = DateTime.UtcNow;
+        Thread.Sleep(seconds * 1000);
+        double cpu1 = CpuSeconds(pid);
+        c.silent = BeatAge(); var ph = Phase(); var phase = ph == null ? "" : ", " + ph.Replace("Unity is ", "");
+        if (BeatStamp() != c.beat) { c.why = "Unity's editor ran again meanwhile"; return c; }
+        if (cpu0 < 0 || cpu1 < 0) { c.why = "its processor use couldn't be read"; return c; }
+        c.cpu = Math.Max(0, cpu1 - cpu0) / (DateTime.UtcNow - t0).TotalSeconds * 100;
+        if (c.cpu > IdleCpuPercent) { c.why = "Unity is busy, not frozen (it and its import workers and compilers use " + c.cpu.ToString("0") + "% processor" + phase + ")"; return c; }
+        if (Debugger(pid)) { c.debugger = true; c.why = "a debugger is attached to Unity (stopped at a breakpoint?)"; return c; }
+        var (stack, waits, modal) = MainStack(pid);
+        c.stack = stack;
+        if (modal) { c.dialog = true; c.why = "Unity waits in a dialog for an answer"; return c; }
+        if (stack == null) { c.why = "Unity's main thread couldn't be read (sample)"; return c; }
+        if (strict && !waits) { c.why = "Unity's main thread isn't waiting on a lock (" + stack + ")"; return c; }
+        c.frozen = true;
+        c.why = "its main thread hasn't run for " + c.silent.ToString("0") + " s and " + (waits ? "waits on a lock" : "is stuck") + " (" + stack + "), at " + c.cpu.ToString("0.#") + "% processor" + phase;
+        return c;
+    }
+
+    // processor seconds used so far by Unity and every process under it (import workers, compilers, the shader compiler); -1 unknown
+    static double CpuSeconds(int pid)
+    {
+        var all = RunOut("/bin/ps", "-axo pid=,ppid=,time=", 5000);
+        if (all.Length == 0) return -1;
+        var kids = new Dictionary<int, List<int>>(); var time = new Dictionary<int, double>();
+        foreach (var l in all.Split('\n'))
+        {
+            var f = l.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            if (f.Length < 3 || !int.TryParse(f[0], out var p) || !int.TryParse(f[1], out var pp)) continue;
+            time[p] = Clock(f[2]);
+            if (!kids.TryGetValue(pp, out var k)) kids[pp] = k = new List<int>();
+            k.Add(p);
+        }
+        if (!time.ContainsKey(pid)) return -1;
+        double sum = 0; var todo = new Stack<int>(); todo.Push(pid); var seen = new HashSet<int>();
+        while (todo.Count > 0) { var p = todo.Pop(); if (!seen.Add(p)) continue; sum += time.TryGetValue(p, out var t) ? t : 0; if (kids.TryGetValue(p, out var k)) foreach (var x in k) todo.Push(x); }
+        return sum;
+    }
+
+    // ps time: [[dd-]hh:]mm:ss.ss
+    static double Clock(string s)
+    {
+        double days = 0; var d = s.IndexOf('-');
+        if (d > 0) { double.TryParse(s.Substring(0, d), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out days); s = s.Substring(d + 1); }
+        double sum = 0;
+        foreach (var part in s.Split(':')) { double.TryParse(part, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v); sum = sum * 60 + v; }
+        return days * 86400 + sum;
+    }
+
+    // Unity's debugger listens on 56000 + pid % 1000: a connection to it = an IDE attached (a breakpoint stops the main thread too)
+    static bool Debugger(int pid) => RunOut("/usr/sbin/lsof", "-nP -a -p " + pid + " -iTCP -sTCP:ESTABLISHED", 10000).Contains(":" + (56000 + pid % 1000) + "->");
+
+    static readonly string[] LockWaits = { "__psynch_mutexwait", "_pthread_mutex_firstfit_lock_wait", "__psynch_cvwait", "__psynch_rw_", "__ulock_wait", "semaphore_wait_trap", "__semwait_signal" };
+    static readonly string[] Modal = { "runModal", "RunModal", "ModalSession", "modalSession", "NSAlert", "DisplayDialog", "NSSavePanel", "NSOpenPanel" };
+
+    /// The main thread's stack over 2 s of samples (kept in Library/FlexLabLive/frozen-sample.txt): its deepest frames present in
+    /// (nearly) every sample, leaf first; whether that leaf is a lock wait; whether a modal dialog is anywhere on it.
+    static (string stack, bool waits, bool modal) MainStack(int pid)
+    {
+        var f = Path.Combine(LiveDir, "frozen-sample.txt");
+        try { File.Delete(f); } catch { }
+        RunOut("/usr/bin/sample", pid + " 2 -mayDie -f " + Q(f), 30000);
+        string[] lines; try { lines = File.ReadAllLines(f); } catch { return (null, false, false); }
+        int at = Array.FindIndex(lines, l => l.Contains("com.apple.main-thread"));
+        if (at < 0) return (null, false, false);
+        var head = System.Text.RegularExpressions.Regex.Match(lines[at], @"^\s*(\d+)\s");
+        if (!head.Success) return (null, false, false);
+        int total = int.Parse(head.Groups[1].Value);
+        var frames = new List<string>(); bool modal = false;
+        for (int i = at + 1; i < lines.Length; i++)
+        {
+            var l = lines[i];
+            if (l.Trim().Length == 0 || System.Text.RegularExpressions.Regex.IsMatch(l, @"^\s*\d+\s+Thread_")) break;
+            if (Modal.Any(l.Contains)) modal = true;
+            var m = System.Text.RegularExpressions.Regex.Match(l, @"^[\s+!:|]*(\d+)\s+(.+?)\s+\(in [^)]+\)");
+            if (m.Success && int.Parse(m.Groups[1].Value) >= total * 0.9) frames.Add(m.Groups[2].Value);
+        }
+        if (frames.Count == 0) return (null, false, modal);
+        bool waits = LockWaits.Any(frames[frames.Count - 1].Contains);
+        var shown = Enumerable.Reverse(frames).Where(x => !x.StartsWith("???")).Take(5).Select(x => { var p = x.IndexOf('('); return p > 0 ? x.Substring(0, p) : x; });
+        return (string.Join(" ← ", shown), waits, modal);
+    }
+
+    /// One restart at a time: a second asker gets the same outcome. c == null: only waits for the one running.
+    static string RestartEditor(Check c)
+    {
+        ManualResetEvent mine;
+        lock (restartLock)
+        {
+            if (restartDone != null && !restartDone.WaitOne(0)) mine = null;
+            else if (c == null) return lastRestart ?? "No restart is running.";
+            else { mine = restartDone = new ManualResetEvent(false); restarting = true; restartNote = "force-quitting it"; }
+        }
+        if (mine == null) { restartDone.WaitOne(); return restartResult; }
+        try
+        {
+            restartResult = Reopen(c);
+            // not reopened: the front keeps the address 10 min (the person may open the project: it takes the front over)
+            if (!Alive(editorPid)) { closedNote = restartResult; holdUntil = DateTime.UtcNow.AddMinutes(10); }
+        }
+        catch (Exception e) { restartResult = "FlexLab's restart of the frozen Unity failed: " + e.Message + ". Ask the person to look at Unity."; }
+        finally
+        {
+            try { File.Delete(RestartMark); } catch { }
+            lastRestart = restartResult; lastRestartAt = DateTime.UtcNow; lock (told) told.Clear();
+            Log(restartResult);
+            restartNote = null; restarting = false; mine.Set();
+        }
+        return restartResult;
+    }
+
+    static string Reopen(Check c)
+    {
+        int pid = editorPid; var proj = ProjectDir; var t0 = DateTime.UtcNow;
+        // only this project's own editor: its pid, its command line naming this folder, not one of its import workers
+        var cmd = RunOut("/bin/ps", "-o command= -p " + pid, 5000).Trim();
+        if (!OwnEditor(cmd, proj, pid)) return "Unity wasn't restarted: process " + pid + " isn't this project's Unity (" + (cmd.Length > 160 ? cmd.Substring(0, 160) + "…" : cmd) + ").";
+        int mac = cmd.IndexOf(".app/Contents/MacOS/", StringComparison.Ordinal);
+        if (mac < 0) return "Unity wasn't restarted: its app couldn't be told from its command line.";
+        var app = cmd.Substring(0, mac + 4);
+        var version = System.Text.RegularExpressions.Regex.Match(app, @"/(\d+\.\d+\.\d+[a-z]\d+)/").Groups[1].Value;
+        bool batch = cmd.IndexOf("-batchmode", StringComparison.OrdinalIgnoreCase) >= 0, nographics = cmd.IndexOf("-nographics", StringComparison.OrdinalIgnoreCase) >= 0;
+        Directory.CreateDirectory(LiveDir); File.WriteAllText(RestartMark, pid.ToString());
+        Log("Unity " + pid + " frozen: " + c.why + "; force-quitting it");
+        RunOut("/bin/kill", "-9 " + pid, 5000);
+        for (var until = DateTime.UtcNow.AddSeconds(20); Alive(pid) && DateTime.UtcNow < until; ) Thread.Sleep(250);
+        if (Alive(pid)) return "Unity (pid " + pid + ") is frozen (" + c.why + ") and didn't end when force-quit. Ask the person to end it in Activity Monitor and open the project again.";
+        // its import workers, now orphaned (they would hold the project's import database)
+        foreach (var l in RunOut("/bin/ps", "-axo pid=,ppid=,command=", 5000).Split('\n'))
+        {
+            var f = l.Trim().Split(new[] { ' ' }, 3, StringSplitOptions.RemoveEmptyEntries);
+            if (f.Length == 3 && (f[1] == pid.ToString() || f[1] == "1") && f[2].Contains("AssetImportWorker") && (Names(f[2], proj) || Cwd(int.Parse(f[0])) == proj.TrimEnd('/'))) RunOut("/bin/kill", "-9 " + f[0], 5000);
+        }
+        // no recovery question on the next start: Unity's scene backups go aside (nothing is deleted); a phase or reload mark of the
+        // dead editor ("entering Play") must not outlive it; the lock file of a killed editor would stop the new one
+        string backups = null;
+        try
+        {
+            var b = Path.Combine(proj, "Temp", "__Backupscenes");
+            if (Directory.Exists(b)) { backups = Path.Combine(LiveDir, "scene-backups", DateTime.Now.ToString("yyyyMMdd-HHmmss")); Directory.CreateDirectory(Path.GetDirectoryName(backups)); Directory.Move(b, backups); }
+        }
+        catch { }
+        foreach (var x in new[] { Path.Combine(proj, "Temp", "UnityLockfile"), Path.Combine(LiveDir, "phase.json"), Path.Combine(LiveDir, "reloading"), BeatFile })
+            try { File.Delete(x); } catch { }
+        var froze = "Unity froze: " + c.why + ". FlexLab force-quit this project's Unity (pid " + pid + ")";
+        var lost = " Scene and prefab edits not saved before the freeze are lost" + (backups != null ? " (Unity's own scene backup was put aside in " + backups.Substring(proj.Length + 1) + ")" : "") +
+                   "; files on disk are kept, and the game is out of Play. A call that was running when it froze may have taken effect in part: look before calling it again.";
+        // memory: the frozen editor's is given back over a few seconds; a new one needs room (the freeze came with ~120 MB free)
+        restartNote = "waiting for free memory";
+        double gb = FreeGb();
+        for (var until = DateTime.UtcNow.AddSeconds(60); gb >= 0 && gb < MinFreeGb && DateTime.UtcNow < until; gb = FreeGb()) Thread.Sleep(2000);
+        if (gb >= 0 && gb < MinFreeGb)
+            return froze + ", but did NOT open the project again: only " + gb.ToString("0.0") + " GB of memory is free (it needs " + MinFreeGb + " GB). Tell the person: close something, then open the project; FlexLab's address stays the same." + lost;
+        double disk = -1; try { disk = new DriveInfo(proj).AvailableFreeSpace / 1073741824.0; } catch { }
+        if (disk >= 0 && disk < MinDiskGb)
+            return froze + ", but did NOT open the project again: only " + disk.ToString("0.0") + " GB of disk is free. Tell the person to free disk space, then open the project." + lost;
+        // the same Unity, the same way it ran (a window, or batchmode for a test editor); never the Hub's one-time arguments
+        restartNote = "opening the project";
+        adoptedPid = 0;
+        var t1 = DateTime.UtcNow;
+        if (batch)
+        {
+            var psi = new ProcessStartInfo(app + "/Contents/MacOS/Unity", "-batchmode" + (nographics ? " -nographics" : "") + " -projectPath " + Q(proj) + " -logFile " + Q(Path.Combine(proj, "Logs", "editor-restarted.log"))) { UseShellExecute = false, CreateNoWindow = true };
+            psi.EnvironmentVariables.Remove("MONO_PATH");   // the front's own: not Unity's
+            Process.Start(psi);
+        }
+        else
+        {   // FlexLab's own switches the frozen editor ran with (a test editor's FLEXLAB_NO_VOICE…) go along; `open` passes no other
+            var env = new StringBuilder();
+            foreach (System.Collections.DictionaryEntry e in Environment.GetEnvironmentVariables())
+                if (((string)e.Key).StartsWith("FLEXLAB_", StringComparison.Ordinal)) env.Append(" --env " + Q(e.Key + "=" + e.Value));
+            RunOut("/usr/bin/open", "-na " + Q(app) + env + " --args -projectPath " + Q(proj), 30000);
+        }
+        // the new editor takes this front over once FlexLab starts in it, then answers
+        for (var until = t1.AddMinutes(ReopenMinutes); DateTime.UtcNow < until; Thread.Sleep(1000))
+        {
+            restartNote = "opening the project — " + (DateTime.UtcNow - t1).TotalSeconds.ToString("0") + " s";
+            if (adoptedPid == 0 || !Alive(adoptedPid)) continue;
+            string r = null; var bp = bootPath;
+            if (bp != null) try { if (Post("GET", bp, null, null, 1000, out r) != 200) r = null; } catch { r = null; }
+            if (string.IsNullOrEmpty(r) && bp != null || BeatAge() > 10 || !File.Exists(BeatFile)) continue;
+            return froze + " and opened the project again in Unity " + version + " (pid " + adoptedPid + "): it answers again after " + (DateTime.UtcNow - t0).TotalSeconds.ToString("0") + " s." + lost;
+        }
+        return froze + " and started it again (Unity " + version + "), but it hasn't come back in " + ReopenMinutes + " min. Ask the person to look at the Unity window (a license, a safe-mode or a crash dialog)." + lost;
+    }
+
+    static bool Names(string cmd, string proj)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(cmd, @"-projectpath\s+(""[^""]+""|\S+(?:\s(?!-)\S+)*)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (!m.Success) return false;
+        var p = m.Groups[1].Value.Trim('"').TrimEnd('/');
+        return string.Equals(p, proj.TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
+    }
+    // an editor of this project, not one of its import workers: -projectPath names this folder, or (a path through a link, /tmp →
+    // /private/tmp) its working folder is this one
+    static bool OwnEditor(string cmd, string proj, int pid) => cmd.Contains("/Contents/MacOS/Unity") && !cmd.Contains("AssetImportWorker") && (Names(cmd, proj) || Cwd(pid) == proj.TrimEnd('/'));
+    static string Cwd(int pid)
+    {
+        foreach (var l in RunOut("/usr/sbin/lsof", "-a -p " + pid + " -d cwd -Fn", 10000).Split('\n')) if (l.StartsWith("n/")) return l.Substring(1).TrimEnd('/');
+        return null;
+    }
+
+    // free + inactive + speculative memory in GB (vm_stat); -1 unknown
+    static double FreeGb()
+    {
+        var s = RunOut("/usr/bin/vm_stat", "", 5000);
+        var ps = System.Text.RegularExpressions.Regex.Match(s, @"page size of (\d+)");
+        if (!ps.Success) return -1;
+        double pages = 0;
+        foreach (var k in new[] { "Pages free", "Pages inactive", "Pages speculative" })
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(s, k + @":\s+(\d+)");
+            if (m.Success) pages += double.Parse(m.Groups[1].Value);
+        }
+        return pages * double.Parse(ps.Groups[1].Value) / 1073741824.0;
+    }
+
+    /// GET /flexlab-front/adopt/<editor pid>/<inner port>: the editor that just opened this project takes the front over, once its
+    /// last editor is gone (a restart from here, or one not reopened that the person opens) — the same public address for every agent.
+    static string Adopt(string abs)
+    {
+        var p = abs.Substring("/flexlab-front/adopt/".Length).Split('/');
+        if (p.Length < 2 || !int.TryParse(p[0], out var pid) || !int.TryParse(p[1], out var inner)) return "no";
+        if (Alive(editorPid) && editorPid != pid) return "busy";
+        if (!OwnEditor(RunOut("/bin/ps", "-o command= -p " + pid, 5000).Trim(), ProjectDir, pid)) return "no";
+        port = inner; editorPid = pid; adoptedPid = pid; closedNote = null; holdUntil = DateTime.MinValue;
+        Log("Unity " + pid + " took the front over (inner port " + inner + ")");
+        return "adopted " + Process.GetCurrentProcess().Id + " " + System.Reflection.Assembly.GetEntryAssembly().Location;
+    }
+
+    static string Why() { var p = front ? (restarting ? "FlexLab is restarting the frozen Unity: " + restartNote : Phase()) : null; return p == null ? "" : " (" + p + ")"; }
 
     static string Fail(object id, string method, string text)
     {

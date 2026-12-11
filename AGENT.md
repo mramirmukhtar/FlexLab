@@ -105,6 +105,10 @@ topic (read only the topic you need).
   `api` (a project class's members before using or extending it; `usages:["Health.TakeDamage"]` — every caller/reader/writer; its blind spots: help `tools`),
   `inspect` (an object's or asset's real setup, an asset's users, `lights:true`), `help {topic}` (the rules below, one topic at a time).
 - A permission the person denied is final: go on without it or ask.
+- **Unity frozen** (calls get no answer, a `run` says Unity's main thread stopped, `dialog` finds nothing to answer): FlexLab force-quits
+  this project's Unity and opens it again by itself after about 2–3 min (macOS); `run {play:"restart-editor"}` does it now. It refuses a
+  Unity that is only busy (compiling, importing, a long step), waits in a dialog or is stopped by a debugger. Its answer says what
+  happened: scene edits not saved before the freeze are lost — tell the person, look at the scene, don't resend the code that froze it.
 - **A bug only the person can reproduce by playing**: never ask them to copy logs — arm `pausepoint` at the suspect line and wait (help `pausepoint`).
 - **Several separate things in one message**: don't split by default, never switch the branch or scene for one; read help `big-list` before opening sub-chats.
 - **Outside FlexLab AI's window** (your own Claude Code, Claude Desktop, Cursor): call `context` at the start of each request about the

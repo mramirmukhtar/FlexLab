@@ -43,6 +43,9 @@ namespace FlexLab.Live
         public static double Seconds => (DateTime.UtcNow.Ticks - Interlocked.Read(ref phaseAt)) / (double)TimeSpan.TicksPerSecond;
 
         static readonly string file = Path.GetFullPath(Path.Combine("Library", "FlexLabLive", "phase.json"));
+        /// Touched by the main thread every second: FlexLab's tools front (outside Unity) tells a frozen editor by its age.
+        static readonly string beatFile = Path.GetFullPath(Path.Combine("Library", "FlexLabLive", "main-beat"));
+        static double beatWritten;
 
         static UnityPhase()
         {
@@ -63,6 +66,14 @@ namespace FlexLab.Live
 
         static void Tick()
         {
+            var now = EditorApplication.timeSinceStartup;
+            if (now - beatWritten >= 1)
+            {
+                beatWritten = now;
+                try { File.SetLastWriteTimeUtc(beatFile, DateTime.UtcNow); }
+                catch (FileNotFoundException) { try { File.WriteAllText(beatFile, ""); } catch { } }
+                catch { }
+            }
             var p = phase;
             if (p == "entering Play" && EditorApplication.isPlaying || p == "leaving Play" && !EditorApplication.isPlayingOrWillChangePlaymode) Set(null);
             else if (p == null && EditorApplication.isUpdating) Set("importing assets");

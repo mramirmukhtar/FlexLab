@@ -51,6 +51,16 @@ namespace FlexLab.Live
             if (!Ready()) return 0;
             inner = FreePort();
             if (inner == 0 || !listen(inner)) return 0;
+            // the front left by this project's last editor, which FlexLab force-quit after it froze (McpRelay~: Reopen): taken over,
+            // so every agent keeps the same address and the calls waiting in it go on here
+            var first = ports.FirstOrDefault();
+            if (first > 0 && Get(first, $"/flexlab-front/adopt/{Process.GetCurrentProcess().Id}/{inner}", 3000) is string took && took.StartsWith("adopted "))
+            {
+                var t = took.Split(new[] { ' ' }, 3);
+                SessionState.SetInt(FrontPid, int.Parse(t[1])); SessionState.SetInt(FrontPort, first); SessionState.SetInt(FrontInner, inner); SessionState.SetString(FrontExe, t.Length > 2 ? t[2].Trim() : "");
+                FlexLog.Log("[live] FlexLab: Unity was restarted after it froze — the tools front on port " + first + " goes on with this editor");
+                return first;
+            }
             foreach (var p in ports.Take(5))
             {
                 // a port another program holds is passed over at once (the front would try it for 4 s while Unity waits); only the
@@ -98,21 +108,26 @@ namespace FlexLab.Live
             catch { return 0; }
         }
 
-        static bool Says(int port, string what)
+        static bool Says(int port, string what) => Get(port, "/flexlab-front")?.EndsWith(what) == true;
+
+        // a GET to a local port: the answer's body, or null
+        static string Get(int port, string path, int readMs = 500)
         {
             try
             {
                 using var tcp = new System.Net.Sockets.TcpClient();
-                if (!tcp.ConnectAsync("127.0.0.1", port).Wait(300)) return false;
-                tcp.ReceiveTimeout = 500;
+                if (!tcp.ConnectAsync("127.0.0.1", port).Wait(300)) return null;
+                tcp.ReceiveTimeout = readMs;
                 var s = tcp.GetStream();
-                var req = System.Text.Encoding.ASCII.GetBytes($"GET /flexlab-front HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+                var req = System.Text.Encoding.ASCII.GetBytes($"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
                 s.Write(req, 0, req.Length);
                 var all = new System.IO.MemoryStream(); var buf = new byte[1024]; int n;
                 while ((n = s.Read(buf, 0, buf.Length)) > 0) all.Write(buf, 0, n);
-                return System.Text.Encoding.UTF8.GetString(all.ToArray()).EndsWith(what);
+                var text = System.Text.Encoding.UTF8.GetString(all.ToArray());
+                var at = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                return at < 0 ? null : text.Substring(at + 4);
             }
-            catch { return false; }
+            catch { return null; }
         }
 
         /// Where this FlexLab version's relay is built (cheap: no build, no start).
