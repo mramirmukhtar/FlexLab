@@ -184,7 +184,14 @@ namespace FlexLab.Live.Hot
         public static I[] GetComponentsInParent<I>(object recv, bool inactive = false) { var g = GO(recv); return g ? All<I>(g.GetComponentsInParent<UnityEngine.Component>(inactive)) : new I[0]; }
 
         // ── protection against infinite loops and infinite recursion in hot code (inserted by the compiler) ──
-        public static double LoopSeconds = 5;
+        /// A limit of one's own for the running check (0: 5 s in Play — a frozen game — and 20 s outside it, where heavy asset work in one loop is normal;
+        /// under the 30 s after which a silent main thread ends the agent's call without this error).
+        public static double LoopSeconds = 0;
+        static bool inPlay;
+        static double LoopLimit => LoopSeconds > 0 ? LoopSeconds : inPlay ? 5 : 20;
+        /// The loop clock starts again, without a new game frame: a check's code is entered (its start, each time it goes on after a wait).
+        /// Outside Play nothing else restarts it, so the check's own compile and its earlier steps would count as one loop.
+        public static void LoopClock() { frameStart = System.Diagnostics.Stopwatch.GetTimestamp(); inPlay = UnityEngine.Application.isPlaying; }
         static long frameStart = System.Diagnostics.Stopwatch.GetTimestamp();
         [ThreadStatic] static int loopTick;
         [ThreadStatic] static int depth;
@@ -192,13 +199,13 @@ namespace FlexLab.Live.Hot
         public static void Loop()
         {
             if ((++loopTick & 1023) != 0) return;
-            if ((System.Diagnostics.Stopwatch.GetTimestamp() - frameStart) > LoopSeconds * System.Diagnostics.Stopwatch.Frequency)
+            if ((System.Diagnostics.Stopwatch.GetTimestamp() - frameStart) > LoopLimit * System.Diagnostics.Stopwatch.Frequency)
             {
                 frameStart = System.Diagnostics.Stopwatch.GetTimestamp();
-                throw new InvalidOperationException($"FlexLab: loop ran longer than {LoopSeconds:0} s in one frame — stopped (infinite loop?)");
+                throw new InvalidOperationException($"FlexLab: loop ran longer than {LoopLimit:0} s without a break — stopped (infinite loop?). A long job on purpose: `yield return null;` inside the loop, or `FlexLab.Live.Hot.HotFields.LoopSeconds = 120;` at the top of the check (it lasts for that check)");
             }
         }
-        public static void NewFrame() { frameStart = System.Diagnostics.Stopwatch.GetTimestamp(); global::Hot.RaiseFrame(); }
+        public static void NewFrame() { LoopClock(); global::Hot.RaiseFrame(); }
         /// Enter/exit of a recursive method in hot code: deeper than 3000 — stop it (otherwise the stack overflows and Unity crashes).
         public static void Enter() { if (++depth > 3000) { depth = 0; throw new InvalidOperationException("FlexLab: recursion deeper than 3000 — stopped (infinite recursion?)"); } }
         public static void Exit() { if (depth > 0) depth--; }

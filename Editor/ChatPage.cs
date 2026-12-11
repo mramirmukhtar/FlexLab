@@ -985,7 +985,7 @@ namespace FlexLab.Live
                 ["back"] = seqBack > 0 ? new JObject { ["seq"] = seqBack, ["text"] = backText, ["files"] = Files(backFiles), ["by"] = byBack } : null,
                 ["add"] = seqAdd > 0 ? new JObject { ["seq"] = seqAdd, ["files"] = Files(addFiles), ["by"] = byAdd } : null,
                 // the header: Replay (the recorder runs in Play: red and blinking) or Last replay (paused, or the clip kept after Play); Commit
-                ["replay"] = EditorApplication.isPlaying && FlightRecorder.Enabled || FlightRecorder.Fresh || FlightRecorder.Caught != null
+                ["replay"] = FlightRecorder.ShowButton
                     ? new JObject { ["rec"] = EditorApplication.isPlaying && !EditorApplication.isPaused } : null,
                 // a new FlexLab: a bar at the very top until it is updated
                 ["update"] = FlexUpdate.Available != null || FlexUpdate.Updating

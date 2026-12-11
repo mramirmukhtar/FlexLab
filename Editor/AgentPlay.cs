@@ -76,7 +76,7 @@ namespace FlexLab.Live
             tick = () =>
             {
                 if (!EditorApplication.isPlaying || EditorApplication.timeSinceStartup > until) { EditorApplication.update -= tick; return; }
-                if (EditorApplication.timeSinceStartup < from || AgentMcp.CheckBusy || Busy) return;
+                if (EditorApplication.timeSinceStartup < from || AgentMcp.CheckBusy || Busy || TypingHold.Holding) return;   // not while someone types in the chat
                 EditorApplication.update -= tick;
                 if (!SessionState.GetBool(AgentPlayKey, false) || AgentMcp.LastOutsideCheck > at || OthersIn("outside") != null) return;
                 SessionState.SetBool(AgentMcp.PausedKey, false); EditorApplication.isPaused = false; EditorApplication.ExitPlaymode();

@@ -64,6 +64,9 @@ namespace FlexLab.Live
         static string ClipDir => Path.Combine("Library", "FlexLabLive", "replay-clip");
         /// Off by default; the "Replay" switch in the FlexLab window (off: nothing is captured, the Clip button doesn't show).
         public static bool Enabled { get => on; set { EditorPrefs.SetBool(EnabledKey, value); on = value; if (!value) Free(true); } }
+        /// The Replay / Last replay button of the chat and the send window: only with Replay switched on (off: nothing of it shows,
+        /// a clip kept from before included).
+        public static bool ShowButton => Enabled && (EditorApplication.isPlaying || Fresh || Caught != null);
         const string EnabledKey = "FlexLab.Live.Replay";   // a new key: off for everyone at first, whatever the old Black Box switch said
         static volatile bool on;   // Enabled for the log and worker threads (EditorPrefs is main-thread only)
         /// An agent asked for the recorder in this Play: a Play an agent entered records from then on (cleared when Play ends).

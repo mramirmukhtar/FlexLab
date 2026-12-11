@@ -117,7 +117,7 @@ namespace FlexLab.Live
 
             bool said = status != null && EditorApplication.timeSinceStartup < statusUntil;
             // in Play, as in FlexLab AI's header: Replay at the top right
-            bool rec = EditorApplication.isPlaying && FlightRecorder.Enabled || FlightRecorder.Fresh || FlightRecorder.Caught != null;
+            bool rec = FlightRecorder.ShowButton;
             float top = pad;
             if (rec) { ReplayButton(new Rect(W - pad, 6, 0, 28)); top = 40; }
             // the message box sits at the bottom and grows with its text, as FlexLab AI's input does

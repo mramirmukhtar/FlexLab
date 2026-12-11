@@ -178,7 +178,7 @@ namespace FlexLab.Live
         // Run state lives in SessionState (survives script reloads): process, its input and output files, how much was read.
         [Serializable] class Run
         {
-            public string chat, inFile, outFile, now, setup, lastRaw;
+            public string chat, inFile, outFile, now, setup, lastRaw; public bool lostSession;
             public int pid, readPos;
             public long pidStart;   // the process's start time (UTC ticks): a pid alone may be another program's after a reboot
             public float startedAt, idleSince;
@@ -1870,6 +1870,25 @@ foreach ($p in $all) {
             SaveRuns();
         }
 
+        /// What a chat kept of its talk, for a new conversation that replaces a deleted one: the person's messages and the agent's
+        /// answers before `upTo`, the latest ones first in line for the room there is, each shortened.
+        static string Digest(Chat chat, Line upTo)
+        {
+            const int Room = 8000, Each = 700;
+            var parts = new List<string>(); int used = 0;
+            for (int i = chat.lines.IndexOf(upTo) - 1; i >= 0 && used < Room; i--)
+            {
+                var l = chat.lines[i];
+                if (l.kind != Kind.Me && l.kind != Kind.Ai || l.queued || string.IsNullOrWhiteSpace(l.text)) continue;
+                var t = l.text.Trim(); if (t.Length > Each) t = t.Substring(0, Each) + " …";
+                parts.Add((l.kind == Kind.Me ? "Person: " : "You: ") + t); used += t.Length;
+            }
+            if (parts.Count == 0) return "";
+            parts.Reverse();
+            return "[The earlier conversation of this chat was deleted, so you don't remember it. What the chat kept of it — the person's messages and your answers, shortened, oldest first. The project's files are as that work left them.]\n"
+                 + string.Join("\n", parts) + "\n[End of what was kept. The person's message now:]\n";
+        }
+
         static void OnLine(Run run, string line)
         {
             if (line.Length == 0) return;
@@ -1881,12 +1900,13 @@ foreach ($p in $all) {
                 var said = run.lastRaw; bool working = run.working;
                 Kill(run);
                 if (!working) { Forget(run); SaveRuns(); return; }
-                if (chat != null && !string.IsNullOrEmpty(chat.session) && Regex.IsMatch(said ?? "", "No conversation found", RegexOptions.IgnoreCase))
-                {   // the earlier conversation is gone (cleaned up, project moved): the same request in a new one
+                if (chat != null && !string.IsNullOrEmpty(chat.session) && (run.lostSession || Regex.IsMatch(said ?? "", "No conversation found", RegexOptions.IgnoreCase)))
+                {   // the earlier conversation is gone (deleted in the Claude app, cleaned up, project moved): the same request in a new
+                    // one, which gets what this chat itself kept of the talk
                     chat.session = null; run.working = false; Forget(run); SaveRuns();
                     var last = chat.lines.FindLast(x => x.kind == Kind.Me && !x.queued);
-                    Add(chat, Kind.Step, "the earlier conversation is gone — starting a new one");
-                    if (last != null) { Start(chat, last.text, new List<string>()); return; }
+                    Add(chat, Kind.Step, "the earlier conversation was deleted — continuing in a new one with a summary of this chat");
+                    if (last != null) { Start(chat, Digest(chat, last) + last.text, new List<string>(last.files ?? new List<string>())); return; }
                 }
                 FinishTurn(run, null, read: false);
                 return;
@@ -2018,6 +2038,11 @@ foreach ($p in $all) {
                     if (chat != null && ev["modelUsage"] is JObject mu0)
                         foreach (var kv in mu0) if ((int?)kv.Value?["contextWindow"] is int cw0 && cw0 > 0) { chat.ctxMax = cw0; EditorPrefs.SetInt("FlexLab.Live.CtxWindow." + Model, cw0); }
                     if (!run.working) break;   // the request was finished at its answer, or a background helper's own result after it
+                    // the conversation to go on with was deleted: Claude Code says so in the result's errors and exits — the request is
+                    // sent again in a new conversation when it has (flexlab_exit above), not ended here as "Not sent"
+                    if ((bool?)ev["is_error"] == true && chat != null && !string.IsNullOrEmpty(chat.session)
+                        && Regex.IsMatch(((string)ev["result"] ?? "") + " " + string.Join(" ", (ev["errors"] as JArray)?.Select(x => x.ToString()) ?? new string[0]) + " " + run.lastRaw, "No conversation found", RegexOptions.IgnoreCase))
+                    { run.lostSession = true; break; }
                     if (run.stopping > 0) { FinishTurn(run, "stopped", read: false); break; }   // interrupted by Stop: the process waits for the next request
                     if (run.helpers > 0)
                     {   // the agent paused for its helpers (or its own background waits): it goes on (puts the parts together, checks) when they are done
@@ -2490,6 +2515,7 @@ foreach ($p in $all) {
         // ── Cmd/Ctrl+Z in the chat: like any chat app it undoes typing, not the scene. Unity's Edit ▸ Undo is a global shortcut;
         // one bound to this window wins while the window is in front. Outside the input it is Unity's Undo as usual. ──
         [SerializeField] List<string> undoText = new(), redoText = new();
+        internal bool InInput => inputFocusedNow; internal bool HasDraft => !string.IsNullOrWhiteSpace(input);
         string prevInput = ""; double lastTypeAt; bool inputFocusedNow; int caretAt = -1; string caretFor; bool ownFull;
         void NoteTyping()
         {
@@ -3149,7 +3175,7 @@ foreach ($p in $all) {
             // in Play the recorder runs (a blinking red dot, like a camera's REC): "Clip 20 s" pauses the game and opens its last 20 s
             // in Replay to paint over what's wrong; after Play the last clip reopens
             float catchW = 0;
-            if (EditorApplication.isPlaying && FlightRecorder.Enabled || FlightRecorder.Fresh || FlightRecorder.Caught != null)
+            if (FlightRecorder.ShowButton)
             {
                 // it lights and blinks only while it records (in Play, not paused); paused or after Play it is the quiet "Last clip"
                 bool playing = EditorApplication.isPlaying && !EditorApplication.isPaused, live = EditorApplication.isPlaying || FlightRecorder.Fresh;

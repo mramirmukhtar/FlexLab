@@ -390,7 +390,7 @@ namespace FlexLab.Live.Hot
             try { code = File.ReadAllText(RunFile); File.Delete(RunFile); } catch { return; }
             runBody = "";
             bool fresh = nextFresh; runName = nextName; runStage = nextStage; nextFresh = false; nextName = null; nextStage = null;
-            runLog.Clear(); global::Hot.Out.Clear(); global::Hot.ClearChecks(); global::Hot.PendingShots.Clear(); global::Hot.Shots.Clear(); global::Hot.VarsSet.Clear(); HotFields.NewFrame(); runFrame0 = Time.frameCount; global::Hot.ResetFast(); fastSlowAt = -1; handS = 0; nullAt = -1;
+            runLog.Clear(); global::Hot.Out.Clear(); global::Hot.ClearChecks(); global::Hot.PendingShots.Clear(); global::Hot.Shots.Clear(); global::Hot.VarsSet.Clear(); HotFields.NewFrame(); HotFields.LoopSeconds = 0; runFrame0 = Time.frameCount; global::Hot.ResetFast(); fastSlowAt = -1; handS = 0; nullAt = -1;
             runHead = ""; restoreS = compileS = 0; var restore0 = EditorApplication.timeSinceStartup;
             if (fresh)
             {
@@ -500,6 +500,7 @@ namespace FlexLab.Live.Hot
                 Application.logMessageReceived += RunLog;
                 object result;
                 ConsoleWatch.InCheck = true;
+                HotFields.LoopClock();   // the compile above is not the check's loop
                 try { result = asm.GetType(cls).GetMethod("Run").Invoke(null, null); }
                 finally { Application.logMessageReceived -= RunLog; ConsoleWatch.InCheck = false; global::Hot.World.Absorb(); }
                 if (result is System.Collections.IEnumerator e) { running = e; runWaitUntil = 0; runWaitGame = -1; return; }
@@ -943,6 +944,7 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
             try
             {
                 waitWhat = null;
+                HotFields.LoopClock();
                 if (!running.MoveNext()) { running = null; WriteRun("OK", ""); return; }
                 var c = running.Current; waited = true;
                 if (c is global::Hot.UntilWait || c is global::Hot.StepWait || c is global::Hot.FilmWait)
