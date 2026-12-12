@@ -51,8 +51,10 @@ public static partial class Hot
             PendingShots.Add(path); Shots.Add(path);
             return path;
         }
+        bool named = cam;
         cam = cam ? cam : Camera.main ? Camera.main : Object.FindFirstObjectByType<Camera>();
         if (!cam) return "no camera";
+        if (named) Say($"shot {name}: the view of camera {PathOf(cam.gameObject)} at {cam.transform.position}, looking {cam.transform.forward}");
         var rt = new RenderTexture(width, height, 24);
         var prev = cam.targetTexture; var prevActive = RenderTexture.active;
         cam.targetTexture = rt; cam.Render();
@@ -72,7 +74,7 @@ public static partial class Hot
     static string Framed(object target, float size, bool effect, Camera main, out Bounds b, out GameObject tgo, out Vector3 from, out float away)
     {
         Physics.SyncTransforms();
-        b = default; tgo = null; from = default; away = 0;
+        b = default; tgo = null; from = default; away = 0; framedEmpty = false; framedOpen = true; framedSight = null;
         if (target is Bounds tb) b = tb;
         else if (target is Vector3 v) b = new Bounds(v, Vector3.one * (size > 0 ? size : 4));
         else
@@ -99,19 +101,20 @@ public static partial class Hot
             }
             if (parts.Count == 0) parts = tgo.GetComponentsInChildren<Collider>().Where(x => x.enabled && !x.isTrigger).Select(x => x.bounds).ToList();
             if (parts.Count == 0) parts = tgo.GetComponentsInChildren<Renderer>().Where(r => r.enabled).Select(r => r.bounds).ToList();
+            framedEmpty = parts.Count == 0;
             b = parts.Count > 0 ? parts[0] : new Bounds(tgo.transform.position, Vector3.one);
             foreach (var x in parts) b.Encapsulate(x);
             if (size > 0) b.size = Vector3.one * size;
         }
         float radius = Mathf.Max(b.extents.magnitude, 0.25f);
         float near = radius / Mathf.Sin(ShotFov * 0.5f * Mathf.Deg2Rad) * 1.15f;
-        var own = tgo; var centre = b.center;
-        bool Own(Collider x) => own && x.transform.IsChildOf(own.transform);
-        // how far a camera can stand from the target along dir before something is in the way (0: right at it)
+        var centre = b.center;
+        var sight = framedSight = new Sight(tgo, main);
+        // how far a camera can stand from the target along dir before something is in the way (0: right at it); meshes without colliders count
         float Clear(Vector3 dir, float want)
         {
-            var hits = Physics.RaycastAll(centre, dir, want, ~0, QueryTriggerInteraction.Ignore).Where(h => !Own(h.collider) && h.distance > radius * 0.3f);
-            return hits.Any() ? hits.Min(h => h.distance) * 0.9f : want;
+            float hit = sight.Hit(centre, centre + dir * want, radius * 0.3f, ~0, out _);
+            return hit >= 0 ? hit * 0.9f : want;
         }
         // which sides are open: rays toward the centre; a side whose ray reaches the target (or the surface the target lies on) is open,
         // and a side that meets that surface right at the target is its front
@@ -121,9 +124,10 @@ public static partial class Hot
         var open = new List<(Vector3 d, bool front)>();
         foreach (var d in dirs)
         {
-            var hits = Physics.RaycastAll(centre + d * R, -d, R * 2, ~0, QueryTriggerInteraction.Ignore).Where(h => !Own(h.collider)).OrderBy(h => h.distance).ToList();
-            if (hits.Count == 0 || hits[0].distance >= R - radius * 0.6f) open.Add((d, hits.Count > 0 && hits[0].distance <= R + radius * 0.6f));
+            float hit = sight.Hit(centre + d * R, centre - d * R, 0, ~0, out _);
+            if (hit < 0 || hit >= R - radius * 0.6f) open.Add((d, hit >= 0 && hit <= R + radius * 0.6f));
         }
+        framedOpen = open.Count > 0;
         var toCam = main ? (main.transform.position - centre).normalized : Vector3.back;
         var pool = open.Any(o => o.front) ? open.Where(o => o.front).Select(o => o.d).ToList() : open.Select(o => o.d).ToList();
         if (pool.Count == 0) pool = dirs;
@@ -136,14 +140,29 @@ public static partial class Hot
         var side = (pool.Where(d => Vector3.Angle(d, face) >= 35 && Vector3.Angle(d, face) <= 70).OrderByDescending(d => Vector3.Dot(d, toCam)).FirstOrDefault());
         if (side == Vector3.zero) side = Vector3.Slerp(face, Vector3.Cross(face, Mathf.Abs(face.y) > 0.9f ? Vector3.forward : Vector3.up).normalized, 0.5f).normalized;
         from = (open.Any(o => o.front) ? face : side).normalized;   // on a surface: straight on from in front of it; a free thing: at an angle, to show its shape
-        away = Mathf.Max(radius * 0.6f, Clear(from, near * 1.3f));
+        away = Clear(from, near * 1.3f);
+        if (away < near)
+        {   // it doesn't fit from there (a wall, a neighbour, a closed room): the side with room for it, else the side with the most room
+            foreach (var dd in pool.OrderByDescending(x => Vector3.Dot(x, toCam) + (Mathf.Abs(x.y) > 0.9f ? -0.3f : 0)))
+            {
+                float a = Clear(dd, near * 1.3f);
+                if (a > away) { from = dd; away = a; }
+                if (a >= near) break;
+            }
+        }
+        away = Mathf.Max(radius * 0.6f, away);
         return null;
     }
+    // what Framed found besides the view: the target has no meshes or colliders (a 1 m box was framed), some side was open, what blocks sight
+    static bool framedEmpty, framedOpen;
+    static Sight framedSight;
     static void Aim(Camera cam, Camera main, Bounds b, Vector3 d, float away)
     {
         float radius = Mathf.Max(b.extents.magnitude, 0.25f);
         if (main) cam.CopyFrom(main);
-        cam.fieldOfView = ShotFov; cam.nearClipPlane = Mathf.Min(0.05f, radius * 0.1f); cam.farClipPlane = Mathf.Max(radius * 40, 200);
+        // closer than it fits at the usual angle (no room further away): a wider lens, up to 90°
+        float fit = 2 * Mathf.Asin(Mathf.Min(1, radius * 1.15f / Mathf.Max(away, 0.01f))) * Mathf.Rad2Deg;
+        cam.fieldOfView = Mathf.Clamp(fit, ShotFov, 90); cam.nearClipPlane = Mathf.Min(0.05f, radius * 0.1f); cam.farClipPlane = Mathf.Max(radius * 40, 200);
         cam.transform.position = b.center + d * away;
         cam.transform.LookAt(b.center, Mathf.Abs(d.y) > 0.9f ? (main ? main.transform.forward : Vector3.forward) : Vector3.up);
     }
@@ -159,11 +178,14 @@ public static partial class Hot
     {
         if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
             return "screenshot unavailable: Unity is running without graphics (-nographics) — check with numbers instead (positions, values)";
+        // a camera of the agent's own (Hot.Shot("name", cam)): its view, not a picture of the camera object
+        var asCam = target as Camera ?? (target is GameObject g0 && g0 ? g0.GetComponent<Camera>() : target is Component c0 && c0 ? c0.GetComponent<Camera>() : null);
+        if (asCam && !asCam.GetComponentsInChildren<Renderer>().Any(r => r.enabled)) return Shot(name, false, asCam);
         var main = Camera.main ? Camera.main : Object.FindFirstObjectByType<Camera>();
         var err = Framed(target, size, false, main, out var b, out var tgo, out var d, out var away);
         if (err != null) return "ShotOf: " + err;
         float radius = Mathf.Max(b.extents.magnitude, 0.25f);
-        bool Own(Collider x) => tgo && x.transform.IsChildOf(tgo.transform);
+        var sight = framedSight; bool empty = framedEmpty, openSide = framedOpen;
         // does the game camera see it: how much of its view, or why not (words only: the picture is the thing itself)
         string seen = "no game camera";
         if (main)
@@ -178,11 +200,11 @@ public static partial class Hot
             }
             float area = front ? Mathf.Max(0, Mathf.Clamp01(x1) - Mathf.Clamp01(x0)) * Mathf.Max(0, Mathf.Clamp01(y1) - Mathf.Clamp01(y0)) : 0;
             var to = b.center - from;
-            bool hit = Physics.Raycast(from, to.normalized, out var h, Mathf.Max(0, to.magnitude - radius * 0.3f), main.cullingMask, QueryTriggerInteraction.Ignore) && !Own(h.collider)
-                && !(tgo && tgo.transform.IsChildOf(h.transform));
+            float hd = sight.Hit(from, b.center, 0, main.cullingMask, out var by);
+            bool hit = hd >= 0 && hd < to.magnitude - radius * 0.3f && !(tgo && tgo.transform.IsChildOf(by.transform));
             if (b.Contains(from)) seen = "the game camera is inside it";
             else if (!GeometryUtility.TestPlanesAABB(planes, b)) seen = "the game camera doesn't see it (out of its view)";
-            else if (hit) seen = $"the game camera doesn't see it (behind {PathOf(h.collider.gameObject)}, {to.magnitude:0.#} m away)";
+            else if (hit) seen = $"the game camera doesn't see it (behind {PathOf(by)}, {to.magnitude:0.#} m away)";
             else seen = $"the game camera sees it ({area * 100:0.#}% of view, {to.magnitude:0.#} m away)";
         }
         const int W = 960, Hh = 540;
@@ -203,13 +225,89 @@ public static partial class Hot
             var path = Path.GetFullPath(Path.Combine(dir, name + ".png"));
             File.WriteAllBytes(path, pic.EncodeToPNG());
             Shots.Add(path);
-            Say($"shot {name}: framed from its open side, {away:0.#} m from its centre" + (away < radius ? $" (cramped: the view is inside its bounds, {radius:0.#} m round)" : "") + "; " + seen);
+            Say($"shot {name}: " + Judge(sight, cam, b, tgo, main, name, away, openSide, empty) + "; " + seen);
             return path;
         }
         finally { Object.DestroyImmediate(tmp); Object.DestroyImmediate(pic); rt.Release(); Object.DestroyImmediate(rt); }
     }
 
+    /// Does the picture show its target: sight lines from the camera to its centre and to its biggest parts. The result line says so —
+    /// "in clear view", "partly hidden … by X", or "BAD PICTURE" (hidden: not proof of the look).
+    static string Judge(Sight sight, Camera cam, Bounds b, GameObject tgo, Camera main, string name, float away, bool openSide, bool empty)
+    {
+        float radius = Mathf.Max(b.extents.magnitude, 0.25f);
+        var eye = cam.transform.position;
+        var points = new List<Vector3> { b.center };
+        if (tgo) points.AddRange(tgo.GetComponentsInChildren<Renderer>().Where(r => r.enabled && r.gameObject.activeInHierarchy && r is not ParticleSystemRenderer)
+            .OrderByDescending(r => r.bounds.size.sqrMagnitude).Take(8).Select(r => r.bounds.center));
+        else for (int i = 0; i < 8; i++) points.Add(b.center + Vector3.Scale(b.extents * 0.5f, new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1)));
+        int mask = main ? main.cullingMask : ~0, blocked = 0; bool centre = false;
+        var blockers = new Dictionary<GameObject, int>();
+        for (int i = 0; i < points.Count; i++)
+        {
+            float dist = Vector3.Distance(eye, points[i]);
+            float hd = sight.Hit(eye, points[i], 0, mask, out var by);
+            if (hd < 0 || hd >= dist - radius * 0.3f) continue;   // nothing, or the surface it lies on
+            blocked++; if (i == 0) centre = true;
+            if (by) blockers[by] = blockers.TryGetValue(by, out var n) ? n + 1 : 1;
+        }
+        string what = tgo ? PathOf(tgo) : "the spot", top = blockers.Count > 0 ? PathOf(blockers.OrderByDescending(x => x.Value).First().Key) : "something";
+        string where = (openSide ? "framed from its open side" : "framed from the side with the most room (no open side: it is closed in)") + $", {away:0.#} m from its centre";
+        string line = centre && blocked * 2 >= points.Count
+            ? $"BAD PICTURE — {what} is hidden in it by {top} ({where}). Not proof of the look: put your own camera where a person would stand — Hot.Shot(\"{name}\", cam) — or hide the blocker"
+            : blocked > 0 ? $"{where}; partly hidden: {blocked} of {points.Count} sight lines blocked by {top}"
+            : $"{where}; {what} in clear view ({points.Count}/{points.Count} sight lines)";
+        if (radius * 1.15f / Mathf.Max(away, 0.01f) > 0.71f) line += $"; shows only part of it: the view is {away:0.#} m from it and it is {radius:0.#} m round";
+        if (tgo && !tgo.activeInHierarchy) line += "; it is inactive — not drawn, so the picture can't show it";
+        else if (empty) line += "; it has no meshes or colliders — framed a 1 m box at its position";
+        return line;
+    }
+
+    /// What stands between two points: colliders and the meshes the game camera draws (a mesh without a collider hides a view just as well).
+    /// The target's own parts don't count. Not seen: skinned meshes (characters) and, in Play, meshes merged by static batching.
+    sealed class Sight
+    {
+        static readonly System.Reflection.MethodInfo rayMesh = typeof(UnityEditor.HandleUtility).GetMethod("IntersectRayMesh", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        readonly List<(MeshRenderer r, Mesh m)> meshes = new();
+        readonly GameObject own;
+        public Sight(GameObject own, Camera main)
+        {
+            this.own = own;
+            int mask = main ? main.cullingMask : ~0;
+            if (rayMesh == null) return;
+            foreach (var r in Object.FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
+            {
+                if (!r.enabled || !r.gameObject.activeInHierarchy || r.forceRenderingOff || r.isPartOfStaticBatch
+                    || r.shadowCastingMode == UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly || (mask & (1 << r.gameObject.layer)) == 0) continue;
+                if (own && r.transform.IsChildOf(own.transform)) continue;
+                var mf = r.GetComponent<MeshFilter>();
+                if (mf && mf.sharedMesh) meshes.Add((r, mf.sharedMesh));
+            }
+        }
+        /// Distance from a toward b to the first thing in the way further than skip, or -1; by: what it is.
+        public float Hit(Vector3 a, Vector3 b, float skip, int mask, out GameObject by)
+        {
+            by = null;
+            var d = b - a; float len = d.magnitude;
+            if (len < 1e-4f) return -1;
+            var ray = new Ray(a, d / len); float best = float.MaxValue;
+            foreach (var h in Physics.RaycastAll(ray, len, mask, QueryTriggerInteraction.Ignore))
+                if (h.distance > skip && h.distance < best && !(own && h.collider.transform.IsChildOf(own.transform))) { best = h.distance; by = h.collider.gameObject; }
+            foreach (var (r, m) in meshes)
+            {
+                if ((mask & (1 << r.gameObject.layer)) == 0 || !r.bounds.IntersectRay(ray, out var e) || e > Mathf.Min(len, best)) continue;
+                var args = new object[] { ray, m, r.transform.localToWorldMatrix, null };
+                if (!(bool)rayMesh.Invoke(null, args)) continue;
+                var h = (RaycastHit)args[3];
+                if (h.distance > skip && h.distance <= len && h.distance < best) { best = h.distance; by = r.gameObject; }
+            }
+            return by ? best : -1;
+        }
+    }
+
     /// The game view framed on a target, without moving the player: Hot.Shot("door", door) = Hot.ShotOf(door, "door").
+    /// Your own camera: Hot.Shot("aisle", cam) — that camera's view (a room, an aisle, several things together).
+    public static string Shot(string name, Camera cam) => Shot(name, false, cam);
     public static string Shot(string name, GameObject target) => ShotOf(target, name);
     public static string Shot(string name, Component target) => ShotOf(target, name);
     public static string Shot(string name, Vector3 point, float size = 4) => ShotOf(point, name, size);

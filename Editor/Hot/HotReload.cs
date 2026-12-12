@@ -501,8 +501,15 @@ namespace FlexLab.Live.Hot
                 object result;
                 ConsoleWatch.InCheck = true;
                 HotFields.LoopClock();   // the compile above is not the check's loop
+                bool wasPlaying = EditorApplication.isPlayingOrWillChangePlaymode;
                 try { result = asm.GetType(cls).GetMethod("Run").Invoke(null, null); }
-                finally { Application.logMessageReceived -= RunLog; ConsoleWatch.InCheck = false; global::Hot.World.Absorb(); }
+                finally
+                {
+                    Application.logMessageReceived -= RunLog; ConsoleWatch.InCheck = false; global::Hot.World.Absorb();
+                    // the agent's own code entered Play (EditorApplication.EnterPlaymode / isPlaying = true): an agent's Play, not the
+                    // person's — no restart window there, left when the agents are done, like a Play FlexLab entered for them
+                    if (!wasPlaying && EditorApplication.isPlayingOrWillChangePlaymode) SessionState.SetBool(AgentPlay.AgentPlayKey, true);
+                }
                 if (result is System.Collections.IEnumerator e) { running = e; runWaitUntil = 0; runWaitGame = -1; return; }
                 WriteRun("OK", Show(result));
             }
@@ -531,15 +538,18 @@ namespace FlexLab.Live.Hot
             return sb.ToString();
         }
         // instance field initializers per class (`float speed = 5;` at class level, not static/const): objects already made keep the old values
-        static HashSet<string> Defaults(string text)
+        // "Class|field" → its initializer: only a field kept with another initializer is stale (a new field gets its own value at once)
+        static Dictionary<string, string> Defaults(string text)
         {
-            var found = new HashSet<string>(); var classes = new Stack<(string name, int depth)>(); string next = null; int depth = 0;
+            var found = new Dictionary<string, string>(); var classes = new Stack<(string name, int depth)>(); string next = null; int depth = 0;
             foreach (var raw in text.Split('\n'))
             {
                 var line = System.Text.RegularExpressions.Regex.Replace(raw.Split(new[] { "//" }, StringSplitOptions.None)[0], @"\s+", " ").Trim();
+                System.Text.RegularExpressions.Match f;
                 if (classes.Count > 0 && depth == classes.Peek().depth + 1 && line.EndsWith(";") && !line.Contains("=>")
-                    && System.Text.RegularExpressions.Regex.IsMatch(line, @"^(\[[^\]]*\]\s*)*([\w<>\[\],.? ]+\s)\w+\s*=[^=]") && !System.Text.RegularExpressions.Regex.IsMatch(line, @"\b(static|const)\b"))
-                    found.Add(classes.Peek().name + "|" + line);
+                    && (f = System.Text.RegularExpressions.Regex.Match(System.Text.RegularExpressions.Regex.Replace(line, @"^(\[[^\]]*\]\s*)*", ""), @"^[\w<>\[\],.? ]+\s(\w+)\s*=(?!=)(.*)$")).Success
+                    && !System.Text.RegularExpressions.Regex.IsMatch(line, @"\b(static|const)\b"))
+                    found[classes.Peek().name + "|" + f.Groups[1].Value] = f.Groups[2].Value.Trim();
                 var c = System.Text.RegularExpressions.Regex.Match(line, @"\bclass\s+(\w+)");
                 if (c.Success) next = c.Groups[1].Value;
                 foreach (var ch in line)
@@ -1315,7 +1325,7 @@ var h = System.Text.RegularExpressions.Regex.Match(first, @"hitches (\d+)");
                             foreach (System.Text.RegularExpressions.Match c in System.Text.RegularExpressions.Regex.Matches(after, @"\bclass\s+(\w+)"))
                                 startupChanged.Add(c.Groups[1].Value + "." + life);
                     var d0 = Defaults(before); var d1 = Defaults(after);
-                    foreach (var d in d0.Except(d1).Concat(d1.Except(d0))) startupChanged.Add(d.Split('|')[0] + ".fields");
+                    foreach (var d in d0.Where(kv => d1.TryGetValue(kv.Key, out var v) && v != kv.Value)) startupChanged.Add(d.Key.Split('|')[0] + ".fields");
                 }
             undoingApplied = undoing; undoing = false; prevText.Clear();
             var files = pending.ToList(); pending.Clear();

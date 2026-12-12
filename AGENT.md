@@ -85,8 +85,9 @@ topic (read only the topic you need).
   - Waits: `yield return 0.3f;` (game time) · `yield return Hot.Until(() => cond, 3);` · `yield return Hot.Step(5)` (frames).
     Long waits speed up by themselves when that is safe: never set `Time.timeScale` or wait in a hand loop.
   - **Numbers first, pixels last:** visible / where / overlap → `Hot.Look()` (what the camera sees, as text), `Hot.UI()`, `Hot.Expect`;
-    a picture only for how it looks: `Hot.Shot("name", target)` — the thing itself, close (not the player's view); `Hot.Shot("name")` — the player's view with UI:
-    for a seat or sight view, be there first. One picture per question.
+    a picture only for how it looks: `Hot.Shot("name", target)` — the thing itself, close (not the player's view); `Hot.Shot("name")` — the player's view with UI;
+    `Hot.Shot("name", cam)` — your own camera's view (a room, an aisle, several things together). For a seat or sight view, be there first.
+    A shot's line saying BAD PICTURE or "partly hidden" means the picture doesn't show it — not proof of the look. One picture per question.
   - `Hot.Keep(go)` after a change in Play — kept on the scene object after Play (help `prefabs-keep`).
 
 ## FlexLab AI's own tools (MCP)

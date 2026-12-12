@@ -9,9 +9,10 @@ FlexLab AI gives one topic with the tool `mcp__flexlab__help {topic:"<name>"}`; 
   `Hot.PathOf(go)`, `Hot.Say(x)`; **what is on screen, as text: `Hot.Look()`** (game camera; `Hot.Look("scene")` — the Scene view) —
   objects biggest first with screen rect, % of view, distance, what hides them, material: use it for "is it visible / where / what
   overlaps" instead of a picture; **to see how what you built looks: `Hot.Shot("name", target)`** — one picture of the thing itself, framed on its
-  body from its open side without moving the player (a thing on a surface — a hole, a decal — from in front of that surface, never from inside
-  a wall or hull); its result line says whether the game camera sees it. Two views of one thing = two calls (they come as one sheet).
-  `Hot.Shot("name")` — the game view as the player sees it, with UI; `Hot.Shot("name", cam: c)` — that camera's view; only when that view is the point: a `fresh` check starts at the start of Play (the player at spawn), so aim at the thing
+  body from its open side without moving the player (a thing on a surface — a hole, a decal — from in front of that surface; in a closed room
+  from the side with the most room, with a wider lens); its result line says whether it is in clear view, partly hidden or a BAD PICTURE
+  (hidden by what), and whether the game camera sees it. Two views of one thing = two calls (they come as one sheet).
+  `Hot.Shot("name")` — the game view as the player sees it, with UI; `Hot.Shot("name", cam)` — that camera's view; only when that view is the point: a `fresh` check starts at the start of Play (the player at spawn), so aim at the thing
   (frame it, or `Hot.Place` the player facing it) — not a raycast from the player's camera hoping it is where the person was; `Color Hot.ColorAt(Vector3 worldPoint)` — the colour the game camera shows there (materials, shaders) instead of hand-made pixel reads
   (it says when the point is out of view); `Hot.ColorAtScreen(x, y)` — at a screen point (0–1), with the object there (vignette, UI, fog);
   `yield return Hot.Trace(() => value, 2);` — a value over 2 s of game time in one line, with min, max and period for a

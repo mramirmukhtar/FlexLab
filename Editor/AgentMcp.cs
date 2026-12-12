@@ -1700,6 +1700,8 @@ namespace FlexLab.Live
                 var lagNote = hitchN + spikeN > 0 ? $" — but lag: {(hitchN > 0 ? $"{hitchN} hitch{(hitchN == 1 ? "" : "es")}" : "")}{(hitchN > 0 && spikeN > 0 ? ", " : "")}{(spikeN > 0 ? $"{spikeN} GC spike{(spikeN == 1 ? "" : "s")}" : "")} (above): if your change causes it, fix it (pool, spread the work over frames) or report it" : "";
                 text = Passing(text) + (errs.Success && errs.Groups[1].Value != "0"
                     ? $"\nall {all.Groups[1].Value} rows pass, but {errs.Groups[1].Value} new error(s) were logged while the check ran (console during the check) — a requirement is not proven while its code throws: fix it, or say why it is unrelated."
+                    : check.Contains("BAD PICTURE")
+                    ? $"\nall {all.Groups[1].Value} rows pass, but a shot does not show its target (BAD PICTURE above) — don't report the look from it."
                     : $"\nall {all.Groups[1].Value} requirements pass — values the request named, read back, are the proof; a look check is only for requests about the look.") + lagNote;
             }
             var shots0 = DateTime.UtcNow;
